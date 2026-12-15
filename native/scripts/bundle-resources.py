@@ -3,10 +3,13 @@
 
 From the "resources" directory of Bambu Studio only these parts are taken:
 
-  * the printer, process and filament profiles of the supported printer model(s), together
-    with everything they inherit from or include (a few hundred of about 2900 files)
+  * the printer, process and filament profiles of the Bambu Lab printer models, together with
+    everything they inherit from or include. By default that is every model of the vendor
+    file; --model restricts the bundle to the named model(s)
   * the small data tables in info/, flush/ and filament_mixing/
   * the translations of the setting names and messages
+
+Pictures and 3D models of the desktop application (covers, bed models) are left out.
 
 Usage:
     bundle-resources.py <Bambu Studio resources dir> <output dir> [--zip <file>] [--model <name>]...
@@ -24,7 +27,6 @@ import sys
 import zipfile
 from pathlib import Path
 
-DEFAULT_MODELS = ["Bambu Lab H2D"]
 LANGUAGES = ["de", "en"]
 SECTIONS = ["machine_list", "process_list", "filament_list"]
 EXTRA_PROFILE_FILES = ["filament/filament_name_map.json", "filament/support_recommended_params.json"]
@@ -56,9 +58,8 @@ def main() -> int:
     parser.add_argument("resources", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--zip", type=Path)
-    parser.add_argument("--model", action="append", help="printer model to include (default: %s)" % ", ".join(DEFAULT_MODELS))
+    parser.add_argument("--model", action="append", help="printer model to include (default: every model of the vendor file)")
     args = parser.parse_args()
-    models = args.model or DEFAULT_MODELS
 
     source = args.resources
     vendor_file = source / "profiles" / "BBL.json"
@@ -91,10 +92,11 @@ def main() -> int:
             todo += names_of(data.get("inherits")) + names_of(data.get("include"))
         return keep
 
-    known_models = {entry["name"] for entry in vendor["machine_model_list"]}
+    known_models = [entry["name"] for entry in vendor["machine_model_list"]]
+    models = args.model or known_models
     for model in models:
         if model not in known_models:
-            raise SystemExit(f"error: unknown printer model '{model}'")
+            raise SystemExit(f"error: unknown printer model '{model}' (known: {', '.join(known_models)})")
 
     machines = {name for name, (_, data) in presets["machine_list"].items() if data.get("printer_model") in models}
     if not machines:
