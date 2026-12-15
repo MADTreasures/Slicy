@@ -150,10 +150,13 @@ ohne den langen Engine-Build bauen lässt.
 Gebraucht werden Linux, JDK 21 und das Android-SDK:
 
 ```sh
-scripts/setup-android-sdk.sh                  # SDK, Build-Tools und NDK nach ~/android-sdk
+scripts/setup-android-sdk.sh --without-ndk    # SDK und Build-Tools nach ~/android-sdk
 echo "sdk.dir=$HOME/android-sdk" > local.properties
 ./gradlew :app:assembleRelease                # app/build/outputs/apk/release/app-release.apk
 ```
+
+Das NDK braucht nur, wer die Engine neu baut; dafür das Skript ohne `--without-ndk`
+aufrufen.
 
 Signiert wird mit dem Schlüssel aus `keystore.properties` im Projektverzeichnis (nicht im
 Repository):
