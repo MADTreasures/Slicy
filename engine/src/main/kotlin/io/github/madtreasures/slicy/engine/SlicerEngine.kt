@@ -1,0 +1,195 @@
+package io.github.madtreasures.slicy.engine
+
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** A filament for [EngineSession.setFilaments]. */
+data class FilamentChoice(val preset: String, val color: String, val extruder: Int)
+
+/**
+ * The engine's functions with typed arguments and results. Everything here blocks and must run on
+ * the engine thread: get an instance through [SlicerEngine.run].
+ */
+class EngineSession internal constructor() {
+    val isInitialized: Boolean get() = NativeEngine.nativeInitialized()
+
+    /**
+     * Loads the printer, process and filament presets. Must be called once before anything else.
+     * @param resourcesDir the unpacked resources (profiles, translations)
+     * @param dataDir a private directory that the engine may write to
+     * @param logLevel 0 fatal .. 5 trace
+     * @param threads worker threads, 0 = one per CPU core
+     */
+    fun initialize(resourcesDir: File, dataDir: File, language: String, logLevel: Int = 2, threads: Int = 0) {
+        dataDir.mkdirs()
+        NativeEngine.nativeInit(resourcesDir.absolutePath, dataDir.absolutePath, language, logLevel, threads)
+    }
+
+    fun setLanguage(language: String) = NativeEngine.nativeSetLanguage(language)
+
+    /** Text of the engine's own catalogue (titles of setting groups and the like) in the current language. */
+    fun localize(text: String): String = NativeEngine.nativeLocalize(text)
+
+    // --- presets ---
+
+    fun catalog(): Catalog = Catalog.parse(NativeEngine.nativeCatalog())
+
+    fun selectPrinter(name: String) = NativeEngine.nativeSelectPrinter(name)
+
+    fun selectProcess(name: String) = NativeEngine.nativeSelectProcess(name)
+
+    fun setBedType(key: String) = NativeEngine.nativeSetBedType(key)
+
+    /** Kind of hotend on a nozzle (1 = left, 2 = right): "Standard", "High Flow", ... */
+    fun setNozzleVolumeType(extruder: Int, key: String) = NativeEngine.nativeSetNozzleVolumeType(extruder, key)
+
+    /** Replaces the filaments of the project. The first one is filament 1. */
+    fun setFilaments(filaments: List<FilamentChoice>) {
+        val json = JsonArray(
+            filaments.map {
+                JsonObject(
+                    mapOf(
+                        "preset" to JsonPrimitive(it.preset),
+                        "color" to JsonPrimitive(it.color),
+                        "extruder" to JsonPrimitive(it.extruder),
+                    )
+                )
+            }
+        )
+        NativeEngine.nativeSetFilaments(json.toString())
+    }
+
+    // --- settings ---
+
+    /** Describes the options that exist; unknown keys are left out. The order follows [keys]. */
+    fun describeSettings(scope: String, keys: List<String>): List<SettingInfo> {
+        if (keys.isEmpty()) return emptyList()
+        val found = SettingInfo.parseList(NativeEngine.nativeDescribeSettings(scope, keys.toTypedArray())).associateBy { it.key }
+        return keys.mapNotNull { found[it] }
+    }
+
+    fun setSetting(scope: String, key: String, value: String) = NativeEngine.nativeSetSetting(scope, key, value)
+
+    /** Back to the values of the selected preset. */
+    fun resetSettings(scope: String) = NativeEngine.nativeResetSettings(scope)
+
+    // --- scene ---
+
+    /** Reads a model file (STL, 3MF, OBJ) without putting it onto the plate yet. */
+    fun openFile(file: File, progress: ProgressListener? = null): ImportInfo =
+        ImportInfo.parse(NativeEngine.nativeOpenFile(file.absolutePath, progress?.let(::safe)))
+
+    /** Puts the file read by [openFile] onto the plate. */
+    fun importPending(options: ImportOptions = ImportOptions()): Scene = Scene.parse(NativeEngine.nativeImportPending(options.toJson()))
+
+    fun discardPending() = NativeEngine.nativeDiscardPending()
+
+    fun clearScene() = NativeEngine.nativeClearScene()
+
+    fun scene(): Scene = Scene.parse(NativeEngine.nativeScene())
+
+    fun objectMesh(objectIndex: Int): MeshData = NativeEngine.nativeObjectMesh(objectIndex)
+
+    fun removeObject(objectIndex: Int) = NativeEngine.nativeRemoveObject(objectIndex)
+
+    /**
+     * Sets the number of copies. New copies are put beside what is on the plate; if there is no room for
+     * all of them, fewer are made. Returns the resulting number.
+     */
+    fun setInstanceCount(objectIndex: Int, count: Int): Int = NativeEngine.nativeSetInstanceCount(objectIndex, count)
+
+    /** @param rotation radians, XYZ euler angles */
+    fun setInstanceTransform(objectIndex: Int, instanceIndex: Int, offset: Vec3, rotation: Vec3, scale: Vec3) =
+        NativeEngine.nativeSetInstanceTransform(
+            objectIndex,
+            instanceIndex,
+            doubleArrayOf(offset.x, offset.y, offset.z, rotation.x, rotation.y, rotation.z, scale.x, scale.y, scale.z),
+        )
+
+    /** Assigns a filament (1-based) to the whole object ([partIndex] < 0) or to one part. */
+    fun setObjectFilament(objectIndex: Int, partIndex: Int, filament: Int) =
+        NativeEngine.nativeSetObjectFilament(objectIndex, partIndex, filament)
+
+    /** Turns all copies around a plate axis (0 = X, 1 = Y, 2 = Z) and puts the object back onto the bed. */
+    fun rotateObject(objectIndex: Int, axis: Int, angleRad: Double) = NativeEngine.nativeRotateObject(objectIndex, axis, angleRad)
+
+    fun dropToBed(objectIndex: Int) = NativeEngine.nativeDropToBed(objectIndex)
+
+    /** Lays the object onto the face that suits printing best. */
+    fun autoOrient(objectIndex: Int) = NativeEngine.nativeAutoOrient(objectIndex)
+
+    /** Distributes all objects over the plate. False if they do not all fit. */
+    fun arrange(): Boolean = NativeEngine.nativeArrange()
+
+    // --- slicing ---
+
+    /**
+     * Slices the plate and writes the print file. Throws [EngineException] with the code
+     * [EngineException.CANCELED] if [SlicerEngine.cancel] was called meanwhile.
+     */
+    fun slice(output: File, progress: ProgressListener? = null): SliceResult {
+        output.parentFile?.mkdirs()
+        return SliceResult.parse(NativeEngine.nativeSlice(output.absolutePath, progress?.let(::safe)))
+    }
+
+    /** Tool paths of the last successful slice. Large: fetch once and call [releaseToolpaths] afterwards. */
+    fun toolpaths(): ToolpathData = NativeEngine.nativeToolpaths()
+
+    fun releaseToolpaths() = NativeEngine.nativeReleaseToolpaths()
+
+    val engineVersion: String get() = NativeEngine.nativeEngineVersion()
+
+    /** The engine calls back from its own threads, where nobody could handle an exception. */
+    private fun safe(listener: ProgressListener) = ProgressListener { percent, message ->
+        try {
+            listener.onProgress(percent, message)
+        } catch (_: Throwable) {
+        }
+    }
+
+    companion object {
+        const val SCOPE_PROCESS = "process"
+        const val SCOPE_PRINTER = "printer"
+
+        /** Scope of the settings of a project filament (0-based). */
+        fun filamentScope(index: Int) = "filament:$index"
+    }
+}
+
+/**
+ * Access to the slicing engine. There is one engine per process, and it must be used from one
+ * thread at a time: all calls run on a dedicated thread with a large stack.
+ */
+object SlicerEngine {
+    // Some of the engine's algorithms recurse deeply; the default stack of a Java thread is too small for them.
+    private const val STACK_SIZE = 64L * 1024 * 1024
+
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(null, runnable, "slicy-engine", STACK_SIZE).apply { isDaemon = true }
+    }
+
+    /** The thread that all engine calls run on. */
+    val dispatcher: CoroutineDispatcher = executor.asCoroutineDispatcher()
+
+    private val session by lazy { EngineSession() }
+    private val loaded = AtomicBoolean(false)
+
+    /** Runs [block] on the engine thread. Calls from several coroutines queue up. */
+    suspend fun <T> run(block: EngineSession.() -> T): T = withContext(dispatcher) {
+        loaded.set(true)
+        session.block()
+    }
+
+    /** Stops a running [EngineSession.slice] as soon as possible. May be called from any thread. */
+    fun cancel() {
+        // without the library there is nothing that could be running
+        if (loaded.get()) NativeEngine.nativeCancel()
+    }
+}

@@ -1,0 +1,523 @@
+package io.github.madtreasures.slicy.engine
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+
+// Typed views of the JSON documents that the engine returns. Parsing is lenient: a missing or
+// unexpected value becomes an empty default instead of an error.
+
+internal fun parseObject(text: String): JsonObject = Json.parseToJsonElement(text) as? JsonObject ?: JsonObject(emptyMap())
+
+internal fun parseArray(text: String): JsonArray = Json.parseToJsonElement(text) as? JsonArray ?: JsonArray(emptyList())
+
+private fun JsonObject.primitive(key: String): JsonPrimitive? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }
+
+internal fun JsonObject.str(key: String, default: String = ""): String = primitive(key)?.content ?: default
+
+internal fun JsonObject.strOrNull(key: String): String? = primitive(key)?.content
+
+internal fun JsonObject.int(key: String, default: Int = 0): Int =
+    primitive(key)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() } ?: default
+
+internal fun JsonObject.long(key: String, default: Long = 0): Long =
+    primitive(key)?.let { it.longOrNull ?: it.doubleOrNull?.toLong() } ?: default
+
+internal fun JsonObject.double(key: String, default: Double = 0.0): Double = primitive(key)?.doubleOrNull ?: default
+
+internal fun JsonObject.doubleOrNull(key: String): Double? = primitive(key)?.doubleOrNull
+
+internal fun JsonObject.bool(key: String, default: Boolean = false): Boolean = primitive(key)?.booleanOrNull ?: default
+
+internal fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+
+internal fun JsonObject.objects(key: String): List<JsonObject> = (this[key] as? JsonArray)?.filterIsInstance<JsonObject>() ?: emptyList()
+
+internal fun JsonObject.strings(key: String): List<String> =
+    (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content } ?: emptyList()
+
+internal fun JsonObject.ints(key: String): List<Int> =
+    (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.let { p -> p.intOrNull ?: p.doubleOrNull?.toInt() } } ?: emptyList()
+
+private fun JsonElement?.doubles(): List<Double> =
+    (this as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: 0.0 } ?: emptyList()
+
+private fun JsonElement?.vec3(): Vec3 {
+    val v = doubles()
+    return Vec3(v.getOrElse(0) { 0.0 }, v.getOrElse(1) { 0.0 }, v.getOrElse(2) { 0.0 })
+}
+
+private fun JsonElement?.points(): List<Point2> =
+    (this as? JsonArray)?.map { p -> p.doubles().let { Point2(it.getOrElse(0) { 0.0 }, it.getOrElse(1) { 0.0 }) } } ?: emptyList()
+
+data class Vec3(val x: Double, val y: Double, val z: Double) {
+    operator fun get(axis: Int): Double = when (axis) {
+        0 -> x
+        1 -> y
+        else -> z
+    }
+
+    companion object {
+        val ZERO = Vec3(0.0, 0.0, 0.0)
+        val ONE = Vec3(1.0, 1.0, 1.0)
+    }
+}
+
+data class Point2(val x: Double, val y: Double)
+
+// --- presets ------------------------------------------------------------------------------------
+
+data class PrinterPreset(val name: String, val model: String, val nozzle: String)
+
+data class ProcessPreset(val name: String, val label: String, val layerHeight: Double, val isDefault: Boolean)
+
+data class FilamentPreset(
+    val name: String,
+    val label: String,
+    val type: String,
+    val vendor: String,
+    /** Bambu's id of the material (e.g. "GFA00"), which the printer knows as well */
+    val id: String,
+    val isSupport: Boolean,
+    val tempMin: Int,
+    val tempMax: Int,
+)
+
+/** A nozzle of the printer. [index] 1 is the left nozzle of a dual nozzle printer, 2 the right one. */
+data class ExtruderInfo(val index: Int, val nozzleDiameter: Double, val nozzleType: String, val nozzleTypes: List<String>)
+
+data class BedTypeInfo(val key: String, val label: String)
+
+/** A filament of the project: what the objects on the plate are printed with. */
+data class ProjectFilament(
+    val preset: String,
+    val label: String,
+    val type: String,
+    val id: String,
+    /** "#RRGGBB" */
+    val color: String,
+    /** nozzle that prints the filament (1 = left, 2 = right) */
+    val extruder: Int,
+    val modified: Boolean,
+)
+
+data class Catalog(
+    val engineVersion: String,
+    val printers: List<PrinterPreset>,
+    val printer: String,
+    val printerModelId: String,
+    val processes: List<ProcessPreset>,
+    val process: String,
+    val processModified: Boolean,
+    val filaments: List<FilamentPreset>,
+    val projectFilaments: List<ProjectFilament>,
+    val extruders: List<ExtruderInfo>,
+    val mainExtruder: Int,
+    val bedTypes: List<BedTypeInfo>,
+    val bedType: String,
+) {
+    val currentPrinter: PrinterPreset? get() = printers.firstOrNull { it.name == printer }
+    val currentProcess: ProcessPreset? get() = processes.firstOrNull { it.name == process }
+
+    fun filamentPreset(name: String): FilamentPreset? = filaments.firstOrNull { it.name == name }
+
+    companion object {
+        val EMPTY = Catalog("", emptyList(), "", "", emptyList(), "", false, emptyList(), emptyList(), emptyList(), 1, emptyList(), "")
+
+        fun parse(text: String): Catalog {
+            val o = parseObject(text)
+            return Catalog(
+                engineVersion = o.str("engine_version"),
+                printers = o.objects("printers").map { PrinterPreset(it.str("name"), it.str("model"), it.str("nozzle")) },
+                printer = o.str("printer"),
+                printerModelId = o.str("printer_model_id"),
+                processes = o.objects("processes").map {
+                    ProcessPreset(it.str("name"), it.str("label", it.str("name")), it.double("layer_height"), it.bool("default"))
+                },
+                process = o.str("process"),
+                processModified = o.bool("process_modified"),
+                filaments = o.objects("filaments").map {
+                    FilamentPreset(
+                        name = it.str("name"),
+                        label = it.str("label", it.str("name")),
+                        type = it.str("type"),
+                        vendor = it.str("vendor"),
+                        id = it.str("id"),
+                        isSupport = it.bool("support"),
+                        tempMin = it.int("temp_min"),
+                        tempMax = it.int("temp_max"),
+                    )
+                },
+                projectFilaments = o.objects("project_filaments").map {
+                    ProjectFilament(
+                        preset = it.str("preset"),
+                        label = it.str("label", it.str("preset")),
+                        type = it.str("type"),
+                        id = it.str("id"),
+                        color = it.str("color", "#FFFFFF"),
+                        extruder = it.int("extruder", 1),
+                        modified = it.bool("modified"),
+                    )
+                },
+                extruders = o.objects("extruders").map {
+                    ExtruderInfo(it.int("index", 1), it.double("nozzle_diameter", 0.4), it.str("nozzle_type"), it.strings("nozzle_types"))
+                },
+                mainExtruder = o.int("main_extruder", 1),
+                bedTypes = o.objects("bed_types").map { BedTypeInfo(it.str("key"), it.str("label", it.str("key"))) },
+                bedType = o.str("bed_type"),
+            )
+        }
+    }
+}
+
+// --- settings -----------------------------------------------------------------------------------
+
+enum class SettingType { FLOAT, INT, BOOL, PERCENT, FLOAT_OR_PERCENT, ENUM, STRING, POINT, OTHER }
+
+/** One option of the engine with its current value in the engine's text form ("0.2", "1", "15%", "grid"). */
+data class SettingInfo(
+    val key: String,
+    val label: String,
+    val tooltip: String,
+    val unit: String,
+    val type: SettingType,
+    val value: String,
+    /** value of the selected preset */
+    val default: String,
+    val modified: Boolean,
+    val nullable: Boolean,
+    val min: Double?,
+    val max: Double?,
+    val enumValues: List<String>,
+    val enumLabels: List<String>,
+) {
+    val isOn: Boolean get() = value == "1" || value == "true"
+
+    /** Text for the value as the user reads it. */
+    fun displayValue(value: String = this.value): String = when (type) {
+        SettingType.ENUM -> enumValues.indexOf(value).let { if (it >= 0 && it < enumLabels.size) enumLabels[it] else value }
+        else -> value
+    }
+
+    companion object {
+        fun parseList(text: String): List<SettingInfo> = parseArray(text).filterIsInstance<JsonObject>().map { o ->
+            SettingInfo(
+                key = o.str("key"),
+                label = o.str("label", o.str("key")),
+                tooltip = o.str("tooltip"),
+                unit = o.str("unit"),
+                type = when (o.str("type")) {
+                    "float" -> SettingType.FLOAT
+                    "int" -> SettingType.INT
+                    "bool" -> SettingType.BOOL
+                    "percent" -> SettingType.PERCENT
+                    "float_or_percent" -> SettingType.FLOAT_OR_PERCENT
+                    "enum" -> SettingType.ENUM
+                    "string" -> SettingType.STRING
+                    "point" -> SettingType.POINT
+                    else -> SettingType.OTHER
+                },
+                value = o.str("value"),
+                default = o.str("default"),
+                modified = o.bool("modified"),
+                nullable = o.bool("nullable"),
+                min = o.doubleOrNull("min"),
+                max = o.doubleOrNull("max"),
+                enumValues = o.strings("enum_values"),
+                enumLabels = o.strings("enum_labels"),
+            )
+        }
+    }
+}
+
+// --- scene --------------------------------------------------------------------------------------
+
+/** The build plate. Coordinates in mm. */
+data class Bed(
+    val min: Point2,
+    val max: Point2,
+    val height: Double,
+    val area: List<Point2>,
+    /** per nozzle the part of the plate that it reaches (dual nozzle printers), left nozzle first */
+    val extruderAreas: List<List<Point2>>,
+    val extruderHeights: List<Double>,
+    /** corners of rectangles that the printer needs for itself, four points each */
+    val exclude: List<Point2>,
+) {
+    val width: Double get() = max.x - min.x
+    val depth: Double get() = max.y - min.y
+    val center: Point2 get() = Point2((min.x + max.x) / 2, (min.y + max.y) / 2)
+
+    companion object {
+        val DEFAULT = Bed(Point2(0.0, 0.0), Point2(350.0, 320.0), 325.0, emptyList(), emptyList(), emptyList(), emptyList())
+    }
+}
+
+/** One copy of an object on the plate. */
+class SceneInstance(
+    val index: Int,
+    /** completely inside the printable volume */
+    val inside: Boolean,
+    /** 4x4 transformation from object to plate coordinates, column-major */
+    val matrix: FloatArray,
+    val min: Vec3,
+    val max: Vec3,
+    val offset: Vec3,
+    /** radians, XYZ euler angles */
+    val rotation: Vec3,
+    val scale: Vec3,
+)
+
+data class ScenePart(val index: Int, val name: String, val filament: Int, val painted: Boolean)
+
+class SceneObject(
+    val index: Int,
+    val name: String,
+    /** filament of the object (1-based); parts may use other ones */
+    val filament: Int,
+    /** all filaments that the object is printed with */
+    val filaments: List<Int>,
+    val painted: Boolean,
+    /** size of the first copy in mm */
+    val size: Vec3,
+    val triangles: Long,
+    val instances: List<SceneInstance>,
+    val parts: List<ScenePart>,
+)
+
+/** Space on the plate that is reserved for the prime tower of a multi filament print. */
+data class WipeTower(val x: Double, val y: Double, val width: Double, val depth: Double, val height: Double, val brim: Double)
+
+class Scene(
+    val bed: Bed,
+    val objects: List<SceneObject>,
+    val allInside: Boolean,
+    /** filaments (1-based) that the objects on the plate use */
+    val filamentsUsed: List<Int>,
+    val triangles: Long,
+    val wipeTower: WipeTower?,
+) {
+    val isEmpty: Boolean get() = objects.isEmpty()
+
+    companion object {
+        val EMPTY = Scene(Bed.DEFAULT, emptyList(), true, emptyList(), 0, null)
+
+        fun parse(text: String): Scene {
+            val o = parseObject(text)
+            val b = o.obj("bed")
+            val bed = if (b == null) Bed.DEFAULT else Bed(
+                min = b["min"].points1(),
+                max = b["max"].points1(),
+                height = b.double("height"),
+                area = b["area"].points(),
+                extruderAreas = (b["extruder_areas"] as? JsonArray)?.map { it.points() } ?: emptyList(),
+                extruderHeights = b["extruder_heights"].doubles(),
+                exclude = b["exclude"].points(),
+            )
+            val objects = o.objects("objects").map { obj ->
+                SceneObject(
+                    index = obj.int("index"),
+                    name = obj.str("name"),
+                    filament = obj.int("filament", 1),
+                    filaments = obj.ints("filaments"),
+                    painted = obj.bool("painted"),
+                    size = obj["size"].vec3(),
+                    triangles = obj.long("triangles"),
+                    instances = obj.objects("instances").map { inst ->
+                        val m = inst["matrix"].doubles()
+                        SceneInstance(
+                            index = inst.int("index"),
+                            inside = inst.bool("inside", true),
+                            matrix = FloatArray(16) { i -> m.getOrElse(i) { if (i % 5 == 0) 1.0 else 0.0 }.toFloat() },
+                            min = inst["min"].vec3(),
+                            max = inst["max"].vec3(),
+                            offset = inst["offset"].vec3(),
+                            rotation = inst["rotation"].vec3(),
+                            scale = inst["scale"].let { if (it is JsonArray) it.vec3() else Vec3.ONE },
+                        )
+                    },
+                    parts = obj.objects("parts").map { ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted")) },
+                )
+            }
+            val tower = o.obj("wipe_tower")?.let {
+                WipeTower(it.double("x"), it.double("y"), it.double("width"), it.double("depth"), it.double("height"), it.double("brim"))
+            }
+            return Scene(bed, objects, o.bool("all_inside", true), o.ints("filaments_used"), o.long("triangles"), tower)
+        }
+
+        private fun JsonElement?.points1(): Point2 = doubles().let { Point2(it.getOrElse(0) { 0.0 }, it.getOrElse(1) { 0.0 }) }
+    }
+}
+
+// --- import -------------------------------------------------------------------------------------
+
+data class ImportPlate(val index: Int, val name: String, val objects: Int)
+
+data class ImportFilament(val color: String, val type: String, val preset: String)
+
+/**
+ * A setting of a project file that differs from the profile it is based on.
+ *
+ * @param value as the file has it ("0", "arachne")
+ * @param display the name of the value, if it is one of a list of choices ("Arachne"), else ""
+ */
+data class ImportSetting(
+    val key: String,
+    val label: String,
+    val value: String,
+    val isSwitch: Boolean = false,
+    val display: String = "",
+    val unit: String = "",
+)
+
+/** What a file contains, before it is put onto the plate. */
+data class ImportInfo(
+    /** a 3MF project with settings, as opposed to plain geometry */
+    val isProject: Boolean,
+    val name: String,
+    val objects: Int,
+    val triangles: Long,
+    val plates: List<ImportPlate>,
+    val filaments: List<ImportFilament>,
+    /** settings of the project that differ from the defaults */
+    val settings: List<ImportSetting>,
+    /** "m" or "in" if the size suggests that the file is not in millimetres */
+    val unitHint: String,
+    val printer: String,
+    val process: String,
+    val layerHeight: Double?,
+) {
+    companion object {
+        fun parse(text: String): ImportInfo {
+            val o = parseObject(text)
+            return ImportInfo(
+                isProject = o.bool("project"),
+                name = o.str("name"),
+                objects = o.int("objects"),
+                triangles = o.long("triangles"),
+                plates = o.objects("plates").map { ImportPlate(it.int("index"), it.str("name"), it.int("objects")) },
+                filaments = o.objects("filaments").map { ImportFilament(it.str("color", "#FFFFFF"), it.str("type"), it.str("preset")) },
+                settings = o.objects("settings").map {
+                    ImportSetting(it.str("key"), it.str("label", it.str("key")), it.str("value"), it.bool("bool"), it.str("display"), it.str("unit"))
+                },
+                unitHint = o.str("unit_hint"),
+                printer = o.str("printer"),
+                process = o.str("process"),
+                layerHeight = o.doubleOrNull("layer_height"),
+            )
+        }
+    }
+}
+
+/** How a pending import is put onto the plate. */
+data class ImportOptions(
+    /** 0 = everything, otherwise only the objects of this plate of a project with several plates */
+    val plate: Int = 0,
+    /** factor for plain geometry in another unit (1000 for metres, 25.4 for inches) */
+    val scale: Double = 1.0,
+    val useFilaments: Boolean = true,
+    val useSettings: Boolean = true,
+) {
+    fun toJson(): String = """{"plate":$plate,"scale":$scale,"use_filaments":$useFilaments,"use_settings":$useSettings}"""
+}
+
+// --- slicing ------------------------------------------------------------------------------------
+
+data class SliceFilament(
+    /** 0-based index into the project filaments */
+    val index: Int,
+    val preset: String,
+    val type: String,
+    val id: String,
+    val color: String,
+    /** nozzle that prints it (1 = left, 2 = right) */
+    val extruder: Int,
+    val usedGrams: Double,
+    val usedMeters: Double,
+    val forObject: Boolean,
+    val forSupport: Boolean,
+)
+
+/** A kind of line in the preview (outer wall, infill, support, ...). */
+data class SliceRole(val id: Int, val name: String, val timeSeconds: Double)
+
+data class SliceResult(
+    /** the .gcode.3mf file */
+    val output: String,
+    val size: Long,
+    /** false if the result must not be printed; [errors] says why */
+    val printable: Boolean,
+    val errors: List<String>,
+    val warnings: List<String>,
+    val timeSeconds: Long,
+    val prepareTimeSeconds: Long,
+    val firstLayerTimeSeconds: Long,
+    val weightGrams: Double,
+    val lengthMeters: Double,
+    val cost: Double,
+    val layers: Int,
+    val height: Double,
+    val filaments: List<SliceFilament>,
+    val filamentChanges: Int,
+    val roles: List<SliceRole>,
+    /** plate type as the printer calls it ("textured_plate", ...) */
+    val bedType: String,
+    val nozzleDiameter: Double,
+    val printerModelId: String,
+    val supportUsed: Boolean,
+    val wipeTower: Boolean,
+) {
+    fun roleName(id: Int): String = roles.firstOrNull { it.id == id }?.name ?: ""
+
+    companion object {
+        /** Lines of this kind are machine movements (start and end sequence), hidden in the preview by default. */
+        const val ROLE_CUSTOM = 19
+
+        fun parse(text: String): SliceResult {
+            val o = parseObject(text)
+            return SliceResult(
+                output = o.str("output"),
+                size = o.long("size"),
+                printable = o.bool("printable"),
+                errors = o.strings("errors"),
+                warnings = o.strings("warnings"),
+                timeSeconds = o.long("time_s"),
+                prepareTimeSeconds = o.long("prepare_time_s"),
+                firstLayerTimeSeconds = o.long("first_layer_time_s"),
+                weightGrams = o.double("weight_g"),
+                lengthMeters = o.double("length_m"),
+                cost = o.double("cost"),
+                layers = o.int("layers"),
+                height = o.double("height"),
+                filaments = o.objects("filaments").map {
+                    SliceFilament(
+                        index = it.int("index"),
+                        preset = it.str("preset"),
+                        type = it.str("type"),
+                        id = it.str("id"),
+                        color = it.str("color", "#FFFFFF"),
+                        extruder = it.int("extruder", 1),
+                        usedGrams = it.double("used_g"),
+                        usedMeters = it.double("used_m"),
+                        forObject = it.bool("for_object", true),
+                        forSupport = it.bool("for_support"),
+                    )
+                },
+                filamentChanges = o.int("filament_changes"),
+                roles = o.objects("roles").map { SliceRole(it.int("id"), it.str("name"), it.double("time_s")) },
+                bedType = o.str("bed_type"),
+                nozzleDiameter = o.double("nozzle_diameter", 0.4),
+                printerModelId = o.str("printer_model_id"),
+                supportUsed = o.bool("support_used"),
+                wipeTower = o.bool("wipe_tower"),
+            )
+        }
+    }
+}

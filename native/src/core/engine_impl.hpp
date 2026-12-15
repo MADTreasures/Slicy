@@ -1,0 +1,168 @@
+// Internal state of slicy::Engine. Not part of the public interface.
+#pragma once
+
+#include "slicy_core.hpp"
+
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+#include <tbb/global_control.h>
+
+#include "libslic3r/libslic3r.h"
+#include "libslic3r/AppConfig.hpp"
+#include "libslic3r/BuildVolume.hpp"
+#include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/PrintConfig.hpp"
+
+namespace slicy {
+
+using json = nlohmann::json;
+
+// Geometry of the build plate of the selected printer.
+struct BedInfo
+{
+    Slic3r::Pointfs              area;             // printable area (mm)
+    double                       height = 0.;      // printable height
+    std::vector<Slic3r::Pointfs> extruder_areas;   // per extruder reachable area (dual nozzle printers)
+    std::vector<double>          extruder_heights; // per extruder printable height
+    Slic3r::Pointfs              exclude;          // area that must stay free (purge / calibration zone)
+    Slic3r::BoundingBoxf         bbox;             // bounding box of `area`
+
+    Slic3r::Vec2d         center() const { return 0.5 * (bbox.min + bbox.max); }
+    Slic3r::BuildVolume   build_volume() const { return Slic3r::BuildVolume(area, height, extruder_areas, extruder_heights); }
+    Slic3r::BoundingBoxf3 volume_box() const
+    {
+        return Slic3r::BoundingBoxf3(Slic3r::Vec3d(bbox.min.x(), bbox.min.y(), 0.), Slic3r::Vec3d(bbox.max.x(), bbox.max.y(), height));
+    }
+};
+
+// Footprint reserved for the prime tower (only present when more than one filament is printed).
+struct WipeTowerBox
+{
+    double x = 0., y = 0.; // lower left corner, relative to the plate origin
+    double width = 0., depth = 0.;
+    double brim   = 0.;    // width of the brim around the tower
+    double height = 0.;    // height of the tallest object
+};
+
+// A file that has been read but not yet added to the plate.
+struct PendingImport
+{
+    std::string                path;
+    bool                       is_project = false; // 3MF (objects carry their own placement)
+    Slic3r::Model              model;
+    Slic3r::PlateDataPtrs      plates;
+    Slic3r::DynamicPrintConfig config;           // settings stored in a project file (may be empty)
+    std::vector<std::string>   filament_colors;  // from the project file, if any
+    std::vector<std::string>   filament_presets; // preset names of the project file, if any
+    std::vector<std::string>   filament_types;
+    std::string                unit_hint;        // "m" / "in" if the geometry looks like it is not in millimetres
+
+    ~PendingImport() { Slic3r::release_PlateData_list(plates); }
+};
+
+struct Engine::Impl
+{
+    bool        initialized = false;
+    std::string resources_dir;
+    std::string data_dir;
+    std::string tmp_dir;
+
+    std::unique_ptr<tbb::global_control> tbb_threads;
+    std::unique_ptr<tbb::global_control> tbb_stack;
+
+    Slic3r::AppConfig                     app_config;
+    std::unique_ptr<Slic3r::PresetBundle> bundle;
+
+    // Per filament overrides of filament settings: key -> serialised single value.
+    std::vector<std::map<std::string, std::string>> filament_overrides;
+
+    Slic3r::Model                  model;
+    std::unique_ptr<PendingImport> pending;
+
+    // slicing
+    std::mutex                           print_mutex; // guards `print` against cancel() from other threads
+    std::unique_ptr<Slic3r::Print>       print;
+    bool                                 slicing = false; // guarded by print_mutex
+    std::atomic<bool>                    cancel_requested{false};
+    Slic3r::GCodeProcessorResult         gcode_result;
+    ToolpathData                         toolpaths;
+
+    // --- presets ---
+    Slic3r::DynamicPrintConfig       &printer_config() { return bundle->printers.get_edited_preset().config; }
+    const Slic3r::DynamicPrintConfig &printer_config() const { return bundle->printers.get_edited_preset().config; }
+    Slic3r::DynamicPrintConfig       &process_config() { return bundle->prints.get_edited_preset().config; }
+    const Slic3r::DynamicPrintConfig &process_config() const { return bundle->prints.get_edited_preset().config; }
+    Slic3r::DynamicPrintConfig       &project_config() { return bundle->project_config; }
+    const Slic3r::DynamicPrintConfig &project_config() const { return bundle->project_config; }
+
+    void   require_init() const;
+    size_t filament_count() const { return bundle->filament_presets.size(); }
+    int    extruder_count() const { return bundle->get_printer_extruder_count(); }
+    // 1-based extruder of each filament
+    std::vector<int> filament_map() const;
+    // Makes the state of the bundle consistent after printer / filament changes.
+    void after_printer_change();
+    void sync_filament_selection();
+    void ensure_filament_count(size_t count);
+    void recalc_flush_volumes();
+    std::string default_filament_name() const;
+    std::string default_filament_color(size_t index) const;
+    // Full print configuration as it is handed to the slicer.
+    Slic3r::DynamicPrintConfig build_print_config() const;
+    // Configuration with one value per filament / extruder, for arrangement and estimates.
+    Slic3r::DynamicPrintConfig build_flat_config() const;
+    void apply_filament_overrides(Slic3r::DynamicPrintConfig &config) const;
+    void select_process(const std::string &preset_name);
+    void set_filaments(const json &filaments);
+    void set_setting(const std::string &scope, const std::string &key, const std::string &value);
+    // The filament preset of the selected printer that corresponds to a preset / material of a project file.
+    std::string match_filament_preset(const std::string &project_preset, const std::string &type) const;
+    // Takes over the process preset and the model related settings of a project file.
+    void apply_project_settings(const Slic3r::DynamicPrintConfig &config);
+
+    // --- scene ---
+    BedInfo                     bed() const;
+    void                        update_volume_state();
+    Slic3r::ModelObject        *object_at(int index) const;
+    // Objects must not refer to filaments that do not exist (anymore).
+    void                        clamp_object_filaments();
+    int                         main_extruder() const; // 1-based
+    std::set<int>               used_filaments() const; // 1-based, by the printable objects
+    std::optional<WipeTowerBox> wipe_tower_box() const;
+    void                        place_wipe_tower();
+    // Arranges the given instances (or all if empty); everything else stays where it is. Returns false if something
+    // did not fit: those instances are put beside the plate and reported in `unplaced`.
+    bool arrange_instances(const std::set<const Slic3r::ModelInstance *> &selected, std::vector<Slic3r::ModelInstance *> *unplaced = nullptr);
+    // Finds places for instances that were just added: beside the objects on the plate or, if there is no room, with a
+    // new layout of the whole plate. Returns the instances that fit nowhere (put beside the plate). If the instances
+    // are copies of `copies_of`, any of its copies may be among them.
+    std::vector<Slic3r::ModelInstance *> place_new_instances(const std::set<const Slic3r::ModelInstance *> &added,
+                                                             const Slic3r::ModelObject *copies_of = nullptr);
+    json scene() const;
+
+    // --- slicing ---
+    void build_toolpaths();
+    // Writes the .gcode.3mf and returns the filament usage that is recorded in it.
+    json export_3mf(const std::string &output_path);
+};
+
+// helpers shared by the implementation files
+std::array<uint8_t, 3> parse_color(const std::string &color);
+std::string            normalize_color(const std::string &color);
+json                   points_to_json(const Slic3r::Pointfs &pts);
+// "Bambu PLA Basic @BBL H2D" -> "Bambu PLA Basic"
+std::string            strip_vendor_suffix(const std::string &name);
+
+} // namespace slicy

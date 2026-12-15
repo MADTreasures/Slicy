@@ -1,0 +1,191 @@
+// Slicy core: a small, GUI-free facade over Bambu Studio's slicing engine (libslic3r).
+//
+// The Android app (through JNI) and the host test tool (slicy_cli) talk to the engine
+// exclusively through this header. Structured data crosses the boundary as JSON strings,
+// bulk data (meshes, tool paths) as flat float/byte buffers.
+//
+// All methods must be called from one thread at a time (the app uses a single engine
+// thread). The only exception is Engine::cancel(), which may be called from any thread.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace slicy {
+
+// Thrown for all errors that should be shown to the user.
+//
+// code() tells the caller what kind of problem it is, so that the app can show its own
+// (translated) text for the common cases:
+//   "error"         anything else; what() is the text to show
+//   "canceled"      slice() was stopped by cancel()
+//   "empty_plate"   there is nothing to slice
+//   "outside_plate" an object is not completely on the plate
+//   "validation"    the engine refuses the job; what() explains why (already translated)
+//   "slicing"       the engine failed while slicing
+//   "export"        the print file could not be written
+//   "file"          a model file could not be read
+class Error : public std::runtime_error
+{
+public:
+    explicit Error(const std::string &what, std::string code = "error") : std::runtime_error(what), m_code(std::move(code)) {}
+    const std::string &code() const { return m_code; }
+
+private:
+    std::string m_code;
+};
+
+struct InitOptions
+{
+    // Directory with the read-only resources shipped with the app: profiles/BBL.json, profiles/BBL/...
+    std::string resources_dir;
+    // Writable private directory (temporary G-code, configuration cache).
+    std::string data_dir;
+    // Language of setting names and engine messages ("de", "en", ...).
+    std::string language = "en";
+    // 0 fatal, 1 error, 2 warning, 3 info, 4 debug, 5 trace
+    int log_level = 2;
+    // Number of worker threads, 0 = one per CPU core.
+    int threads = 0;
+};
+
+// Progress of a long running operation. percent is 0..100 or -1 for "unknown".
+using ProgressFn = std::function<void(int percent, const std::string &message)>;
+
+// Geometry of one object for display, in object coordinates (before the instance
+// transformation): indexed triangles. `parts` gives the index ranges of the individual
+// model parts (or painted colour regions) together with the 1-based filament they are
+// printed with. Normals are not stored; the viewer derives flat normals in the shader.
+struct MeshPart
+{
+    int first_index = 0;
+    int index_count = 0;
+    int filament    = 1;
+};
+struct MeshData
+{
+    std::vector<float>    positions; // 3 floats per vertex
+    std::vector<uint32_t> indices;   // 3 per triangle
+    std::vector<MeshPart> parts;
+};
+
+// Tool paths of the sliced plate for the layer preview, stored as line strips.
+//
+// A vertex carries the attributes of the segment that ends at it. `indices` references the
+// vertices as GL line strips, separated by the restart index 0xFFFFFFFF.
+struct ToolpathData
+{
+    std::vector<float>    positions;       // 3 floats per vertex (mm, plate coordinates)
+    std::vector<uint8_t>  roles;           // 1 byte per vertex, index into the role list of the slice result
+    std::vector<uint8_t>  filaments;       // 1 byte per vertex, 0-based filament index
+    std::vector<uint32_t> indices;         // line strips with primitive restart
+    std::vector<int32_t>  layer_index_end; // per layer: one past its last entry in `indices`
+    std::vector<float>    layer_z;         // per layer: print z
+
+    void clear() { *this = ToolpathData(); }
+};
+
+class Engine
+{
+public:
+    Engine();
+    ~Engine();
+    Engine(const Engine &)            = delete;
+    Engine &operator=(const Engine &) = delete;
+
+    // Loads the system presets. Must be called once before anything else.
+    void initialize(const InitOptions &options);
+    bool initialized() const;
+    // Changes the language of setting names and engine messages.
+    void set_language(const std::string &language);
+    // Text of the engine's own user interface catalogue in the current language (e.g. the title of a
+    // group of settings). Returns the text itself if there is no translation.
+    std::string localize(const std::string &text) const;
+
+    // --- presets -------------------------------------------------------------------------
+    // Printers, compatible process and filament presets, bed types, nozzles and the current selection.
+    std::string catalog_json() const;
+    void select_printer(const std::string &preset_name);
+    void select_process(const std::string &preset_name);
+    void set_bed_type(const std::string &bed_type_key);
+    // Flow type of the hotend mounted on an extruder (1 = left, 2 = right): "Standard", "High Flow", ...
+    void set_nozzle_volume_type(int extruder, const std::string &volume_type_key);
+    // JSON array of {"preset": name, "color": "#RRGGBB", "extruder": 1|2}. The array defines the
+    // project filaments (filament 1 is the first entry). "extruder" selects the nozzle that prints
+    // the filament on dual nozzle printers (1 = left, 2 = right).
+    void set_filaments(const std::string &filaments_json);
+
+    // --- settings ------------------------------------------------------------------------
+    // Describes the given option keys (definition, current value, preset default).
+    // scope: "process", "printer" or "filament:<index>" (0-based filament index).
+    std::string describe_settings(const std::string &scope, const std::vector<std::string> &keys) const;
+    // Sets an option. The value uses the engine's text serialisation of a single value
+    // (the same strings that appear in Bambu Studio's JSON presets, e.g. "0.2", "1", "15%", "grid").
+    void set_setting(const std::string &scope, const std::string &key, const std::string &value);
+    // Discards all changes of the scope and returns to the selected system preset.
+    void reset_settings(const std::string &scope);
+
+    // --- scene ---------------------------------------------------------------------------
+    // Reads an STL / 3MF / OBJ file and keeps it as the pending import. Returns a description:
+    // {"project": bool, "objects": 5, "plates": [{"index": 1, "name": "", "objects": 3}],
+    //  "filaments": [{"color": "#RRGGBB", "type": "PLA", "preset": "..."}],
+    //  "settings": [{"key": "...", "label": "...", "value": "..."}], "unit_hint": "" | "m" | "in"}
+    std::string open_file(const std::string &path, const ProgressFn &progress = nullptr);
+    // Adds the pending import to the plate and returns the scene. Options (JSON object, all optional):
+    //   "plate":         0 = all objects, n > 0 = only the objects of that plate of a multi plate project
+    //   "scale":         uniform scale factor for plain geometry files (unit conversion)
+    //   "use_filaments": take over the filament list (colours, materials) of a project file (default true)
+    //   "use_settings":  take over the model related process settings of a project file (default true)
+    // Filaments and settings are only taken over when the plate is empty.
+    std::string import_pending(const std::string &options_json = "{}");
+    void        discard_pending();
+    // open_file() + import_pending()
+    std::string add_model_file(const std::string &path, const ProgressFn &progress = nullptr);
+    void        clear_scene();
+    // Objects on the plate with their transformations and sizes, plus bed information.
+    std::string scene_json() const;
+    MeshData    object_mesh(int object_index) const;
+    void        remove_object(int object_index);
+    // Sets the number of copies of the object. New copies are put beside the objects that are on the plate; copies
+    // that find no place are dropped. Returns the resulting number of copies.
+    int set_instance_count(int object_index, int count);
+    // offset in mm, rotation in radians (XYZ euler angles), scale factors.
+    void set_instance_transform(int object_index, int instance_index, const double offset[3], const double rotation[3],
+                                const double scale[3]);
+    // Assigns a filament (1-based) to the whole object (part_index < 0) or to a single part.
+    void set_object_filament(int object_index, int part_index, int filament);
+    // Rotates all copies of the object around a plate axis (0 = X, 1 = Y, 2 = Z) and puts it back onto the bed.
+    void rotate_object(int object_index, int axis, double angle_rad);
+    // Puts the object back onto the bed after it has been rotated or scaled.
+    void drop_to_bed(int object_index);
+    // Lays the object onto the face that is best suited for printing.
+    void auto_orient(int object_index);
+    // Distributes all objects over the plate. Returns false if they do not all fit.
+    bool arrange();
+
+    // --- slicing -------------------------------------------------------------------------
+    // Slices the plate and writes a printer-ready .gcode.3mf to output_path.
+    // Returns a JSON summary (time, filament usage, warnings, errors ...). "printable" is false
+    // if the result must not be sent to the printer ("errors" says why). Throws slicy::Error on
+    // failure; its code() is "canceled" if cancel() was called.
+    std::string slice(const std::string &output_path, const ProgressFn &progress);
+    // May be called from any thread while slice() is running.
+    void cancel();
+    // Tool paths of the last successful slice.
+    const ToolpathData &toolpaths() const;
+    // Drops the tool path data to free memory.
+    void release_toolpaths();
+
+    // Version of the underlying Bambu Studio engine.
+    static const char *engine_version();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> p;
+};
+
+} // namespace slicy

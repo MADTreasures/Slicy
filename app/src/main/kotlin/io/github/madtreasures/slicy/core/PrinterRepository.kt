@@ -1,0 +1,425 @@
+package io.github.madtreasures.slicy.core
+
+import android.app.Application
+import android.net.wifi.WifiManager
+import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.printerlink.CertificateInfo
+import io.github.madtreasures.slicy.printerlink.DiscoveredPrinter
+import io.github.madtreasures.slicy.printerlink.FilamentSource
+import io.github.madtreasures.slicy.printerlink.FtpException
+import io.github.madtreasures.slicy.printerlink.LanGuard
+import io.github.madtreasures.slicy.printerlink.LinkProblem
+import io.github.madtreasures.slicy.printerlink.LinkState
+import io.github.madtreasures.slicy.printerlink.PrintJob
+import io.github.madtreasures.slicy.printerlink.PrintOptions
+import io.github.madtreasures.slicy.printerlink.PrinterDiscovery
+import io.github.madtreasures.slicy.printerlink.PrinterEndpoint
+import io.github.madtreasures.slicy.printerlink.PrinterSession
+import io.github.madtreasures.slicy.printerlink.PrinterStatus
+import io.github.madtreasures.slicy.printerlink.SessionListener
+import io.github.madtreasures.slicy.printerlink.StartResult
+import io.github.madtreasures.slicy.printerlink.TransferCancelledException
+import java.io.File
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+enum class SendPhase { UPLOADING, STARTING, DONE, FAILED }
+
+enum class SendProblem {
+    /** the printer refused the access code */
+    ACCESS_CODE,
+
+    /** no storage medium in the printer, or it is full or read-only */
+    STORAGE,
+
+    /** the connection failed or broke */
+    CONNECTION,
+
+    /** the printer only takes commands from Bambu Lab's software: Developer Mode is off */
+    NOT_SIGNED,
+
+    /** the printer answered with an error */
+    REFUSED,
+
+    /** the file is on the printer, but the printer did not confirm the start */
+    NO_ANSWER,
+}
+
+data class SendState(
+    val phase: SendPhase,
+    val sent: Long = 0,
+    val total: Long = 0,
+    val problem: SendProblem? = null,
+    val detail: String = "",
+    val fileName: String = "",
+) {
+    val inProgress: Boolean get() = phase == SendPhase.UPLOADING || phase == SendPhase.STARTING
+}
+
+sealed interface ProbeResult {
+    /** [trusted] is false if the certificate is not signed by Bambu Lab and the user has to confirm it. */
+    class Found(val certificate: CertificateInfo, val trusted: Boolean) : ProbeResult
+
+    class Failed(val problem: LinkProblem, val detail: String) : ProbeResult
+}
+
+data class PrintersState(
+    val loaded: Boolean = false,
+    val printers: List<SavedPrinter> = emptyList(),
+    val activeId: String = "",
+    /** connection to the active printer; null while there is none */
+    val link: LinkState? = null,
+    val status: PrinterStatus = PrinterStatus(),
+    val discovering: Boolean = false,
+    val discoveryFailed: Boolean = false,
+    val discovered: List<DiscoveredPrinter> = emptyList(),
+    val send: SendState? = null,
+) {
+    val active: SavedPrinter? get() = printers.firstOrNull { it.id == activeId }
+    val isOnline: Boolean get() = link is LinkState.Online
+}
+
+/**
+ * The printers of the user and the connection to the one that is in use. All connections go to
+ * addresses in the local network only (see LanGuard in :printerlink).
+ */
+class PrinterRepository(private val app: Application, private val prefs: Prefs, private val store: PrinterStore) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val storeWriter = Dispatchers.IO.limitedParallelism(1)
+
+    /** Opening and closing sockets must not happen on the main thread, and must happen in order. */
+    private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "slicy-printers").apply { isDaemon = true } }
+
+    private val mutableState = MutableStateFlow(PrintersState())
+    val state: StateFlow<PrintersState> get() = mutableState
+
+    @Volatile
+    private var session: PrinterSession? = null
+    private var visible = false
+    private var closeJob: Job? = null
+    private var discovery: PrinterDiscovery? = null // worker thread only
+    private var multicastLock: WifiManager.MulticastLock? = null // worker thread only
+    private val cancelSend = AtomicBoolean(false)
+
+    init {
+        scope.launch {
+            val printers = withContext(Dispatchers.IO) { store.load() }
+            val active = prefs.activePrinterId.takeIf { id -> printers.any { it.id == id } } ?: printers.firstOrNull()?.id.orEmpty()
+            mutableState.update { it.copy(loaded = true, printers = printers, activeId = active) }
+            if (visible) openSession()
+        }
+    }
+
+    // --- connection -----------------------------------------------------------------------------
+
+    /** The app came to the screen or left it. Without a reason the connection is not kept open in the background. */
+    fun setVisible(nowVisible: Boolean) {
+        visible = nowVisible
+        closeJob?.cancel()
+        closeJob = null
+        if (nowVisible) {
+            val current = session
+            if (current == null) openSession() else io.launch { runCatching { current.requestFullStatus() } }
+        } else {
+            closeJob = scope.launch {
+                delay(CLOSE_DELAY_MS)
+                while (mutableState.value.send?.inProgress == true) delay(5_000)
+                if (!visible) closeSession()
+            }
+        }
+    }
+
+    private fun openSession() {
+        closeSession()
+        val printer = mutableState.value.active ?: return
+        if (printer.accessCode.isEmpty()) {
+            mutableState.update { it.copy(link = LinkState.Offline(LinkProblem.ACCESS_CODE, "", null, retrying = false)) }
+            return
+        }
+        val created = PrinterSession(printer.toEndpoint())
+        session = created
+        created.addListener(object : SessionListener {
+            override fun onLinkState(state: LinkState) {
+                if (session === created) mutableState.update { it.copy(link = state) }
+            }
+
+            override fun onStatus(status: PrinterStatus) {
+                if (session !== created) return
+                mutableState.update { it.copy(status = status) }
+                val product = status.productName
+                if (product.isNotEmpty() && mutableState.value.printers.any { it.id == printer.id && it.product != product }) {
+                    scope.launch { rememberProduct(printer.id, product) }
+                }
+            }
+        })
+        mutableState.update { it.copy(link = LinkState.Connecting, status = PrinterStatus()) }
+        created.start()
+    }
+
+    private fun closeSession() {
+        val old = session
+        session = null
+        mutableState.update { it.copy(link = null, status = PrinterStatus()) }
+        if (old != null) worker.execute { runCatching { old.close() } }
+    }
+
+    /** Tries again right away, e.g. after the printer was switched on. */
+    fun reconnect() {
+        val current = session
+        if (current == null || current.linkState is LinkState.Closed) openSession() else current.retryNow()
+    }
+
+    // --- printers -------------------------------------------------------------------------------
+
+    /** One after the other, so that the list that was saved last is the one that stays. */
+    private fun persist(printers: List<SavedPrinter>) {
+        io.launch(storeWriter) { store.save(printers) }
+    }
+
+    /** The printer has said what it is: that is its name on the screen until the user gives it one. */
+    private fun rememberProduct(id: String, product: String) {
+        val old = mutableState.value.printers
+        if (old.none { it.id == id && it.product != product }) return
+        val printers = old.map { if (it.id == id) it.copy(product = product) else it }
+        mutableState.update { it.copy(printers = printers) }
+        persist(printers)
+    }
+
+    /** Adds a printer or replaces the one with the same id, and makes it the active one. */
+    fun save(printer: SavedPrinter) {
+        val old = mutableState.value.printers
+        val printers = if (old.any { it.id == printer.id }) old.map { if (it.id == printer.id) printer else it } else old + printer
+        mutableState.update { it.copy(printers = printers, activeId = printer.id) }
+        prefs.activePrinterId = printer.id
+        persist(printers)
+        if (visible) openSession()
+    }
+
+    fun delete(id: String) {
+        val printers = mutableState.value.printers.filter { it.id != id }
+        val wasActive = mutableState.value.activeId == id
+        val active = if (wasActive) printers.firstOrNull()?.id.orEmpty() else mutableState.value.activeId
+        mutableState.update { it.copy(printers = printers, activeId = active) }
+        prefs.activePrinterId = active
+        persist(printers)
+        if (wasActive) {
+            if (visible && active.isNotEmpty()) openSession() else closeSession()
+        }
+    }
+
+    fun setActive(id: String) {
+        if (mutableState.value.activeId == id || mutableState.value.printers.none { it.id == id }) return
+        if (mutableState.value.send?.inProgress == true) return
+        mutableState.update { it.copy(activeId = id, send = null) }
+        prefs.activePrinterId = id
+        if (visible) openSession()
+    }
+
+    /** The user has compared the certificate with the printer and accepts it. */
+    fun acceptCertificate(sha256: String) {
+        val printer = mutableState.value.active ?: return
+        save(printer.copy(pinnedCertificate = sha256))
+    }
+
+    // --- finding printers -----------------------------------------------------------------------
+
+    fun startDiscovery() {
+        if (mutableState.value.discovering) return
+        mutableState.update { it.copy(discovering = true, discoveryFailed = false, discovered = emptyList()) }
+        worker.execute {
+            try {
+                // Without this lock the Wi-Fi chip drops the announcements of the printers.
+                val wifi = app.applicationContext.getSystemService(WifiManager::class.java)
+                multicastLock = runCatching {
+                    wifi?.createMulticastLock("slicy-discovery")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }.getOrNull()
+                val created = PrinterDiscovery(localInterfaces()) { printer ->
+                    mutableState.update { state ->
+                        if (!state.discovering) state else
+                            state.copy(discovered = (state.discovered.filter { it.serial != printer.serial } + printer).sortedBy { it.name.lowercase() })
+                    }
+                }
+                created.start()
+                discovery = created
+            } catch (e: Exception) {
+                releaseDiscovery()
+                mutableState.update { it.copy(discovering = false, discoveryFailed = true) }
+            }
+        }
+    }
+
+    fun stopDiscovery() {
+        mutableState.update { it.copy(discovering = false) }
+        worker.execute { releaseDiscovery() }
+    }
+
+    private fun releaseDiscovery() {
+        runCatching { discovery?.close() }
+        discovery = null
+        runCatching { multicastLock?.takeIf { it.isHeld }?.release() }
+        multicastLock = null
+    }
+
+    private fun localInterfaces(): List<NetworkInterface> = try {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { nif ->
+            runCatching {
+                nif.isUp && !nif.isLoopback && nif.supportsMulticast() &&
+                    nif.inetAddresses.toList().any { it is Inet4Address && LanGuard.isLocal(it) }
+            }.getOrDefault(false)
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    /** Asks the device at [ip] for its certificate: that tells which printer it is. */
+    suspend fun probe(ip: String): ProbeResult = withContext(Dispatchers.IO) {
+        try {
+            val (certificate, trusted) = PrinterSession.probeCertificate(ip.trim())
+            ProbeResult.Found(certificate, trusted)
+        } catch (e: LanGuard.NotLocalException) {
+            ProbeResult.Failed(LinkProblem.NOT_LOCAL, "")
+        } catch (e: SSLException) {
+            ProbeResult.Failed(LinkProblem.OTHER, e.message.orEmpty())
+        } catch (e: IOException) {
+            ProbeResult.Failed(LinkProblem.UNREACHABLE, e.message.orEmpty())
+        } catch (e: Exception) {
+            ProbeResult.Failed(LinkProblem.OTHER, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Logs in once to see whether address, serial number and access code fit together. */
+    suspend fun test(endpoint: PrinterEndpoint, timeoutMs: Long = 25_000): LinkState = withContext(Dispatchers.IO) {
+        val result = CompletableDeferred<LinkState>()
+        val probe = PrinterSession(endpoint)
+        probe.addListener(object : SessionListener {
+            override fun onLinkState(state: LinkState) {
+                if (state is LinkState.Online || state is LinkState.Offline) result.complete(state)
+            }
+        })
+        probe.start()
+        try {
+            withTimeoutOrNull(timeoutMs) { result.await() } ?: LinkState.Offline(LinkProblem.UNREACHABLE, "", null, retrying = true)
+        } finally {
+            runCatching { probe.close() }
+        }
+    }
+
+    fun newPrinterId(): String = UUID.randomUUID().toString()
+
+    // --- commands -------------------------------------------------------------------------------
+
+    private fun command(block: (PrinterSession) -> Unit) {
+        val current = session ?: return
+        io.launch { runCatching { block(current) } }
+    }
+
+    fun pausePrint() = command { it.pausePrint() }
+
+    fun resumePrint() = command { it.resumePrint() }
+
+    fun stopPrint() = command { it.stopPrint() }
+
+    fun refreshStatus() = command { it.requestFullStatus() }
+
+    // --- sending a job --------------------------------------------------------------------------
+
+    /**
+     * Uploads the print file to the printer's storage and starts the print.
+     *
+     * @param filamentCount number of filaments of the project
+     * @param sources spool for each used filament, by its 0-based index
+     */
+    fun send(file: File, jobName: String, filamentCount: Int, sources: Map<Int, FilamentSource>, options: PrintOptions) {
+        val current = session ?: return
+        if (mutableState.value.send?.inProgress == true) return
+        val remoteName = PrintJob.remoteFileName(jobName)
+        val total = file.length()
+        cancelSend.set(false)
+        mutableState.update { it.copy(send = SendState(SendPhase.UPLOADING, 0, total, fileName = remoteName)) }
+        val token = WorkService.begin(app, app.getString(R.string.work_sending))
+        io.launch {
+            fun finish(problem: SendProblem?, detail: String = "") {
+                mutableState.update {
+                    it.copy(send = SendState(if (problem == null) SendPhase.DONE else SendPhase.FAILED, total, total, problem, detail, remoteName))
+                }
+            }
+            try {
+                var lastPercent = -1
+                current.upload(
+                    file,
+                    remoteName,
+                    progress = { sent, size ->
+                        val percent = if (size > 0) (sent * 100 / size).toInt() else 0
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            mutableState.update { it.copy(send = SendState(SendPhase.UPLOADING, sent, size, fileName = remoteName)) }
+                            WorkService.update(token, remoteName, percent)
+                        }
+                    },
+                    cancelled = { cancelSend.get() },
+                )
+                mutableState.update { it.copy(send = SendState(SendPhase.STARTING, total, total, fileName = remoteName)) }
+                WorkService.update(token, remoteName, -1)
+                val jobId = PrintJob.newJobId()
+                val dualNozzle = current.status.isDualNozzle
+                val result = current.startPrint(jobId) { sequenceId ->
+                    PrintJob.startCommand(sequenceId, remoteName, 1, filamentCount, sources, options, dualNozzle, jobId)
+                }
+                when (result) {
+                    is StartResult.Accepted -> finish(null)
+                    is StartResult.NotSigned -> finish(SendProblem.NOT_SIGNED)
+                    is StartResult.Refused -> finish(SendProblem.REFUSED, result.reason)
+                    is StartResult.NoAnswer -> finish(SendProblem.NO_ANSWER)
+                    is StartResult.Disconnected -> finish(SendProblem.CONNECTION)
+                }
+            } catch (e: TransferCancelledException) {
+                mutableState.update { it.copy(send = null) }
+            } catch (e: FtpException) {
+                when (e.code) {
+                    530 -> finish(SendProblem.ACCESS_CODE)
+                    550, 552, 553, 451, 452 -> finish(SendProblem.STORAGE, e.reply)
+                    else -> finish(SendProblem.CONNECTION, e.message.orEmpty())
+                }
+            } catch (e: Exception) {
+                finish(SendProblem.CONNECTION, e.message ?: e.javaClass.simpleName)
+            } finally {
+                WorkService.end(token)
+            }
+        }
+    }
+
+    /** Stops a running upload. A print that has been started is not affected. */
+    fun cancelSend() {
+        cancelSend.set(true)
+    }
+
+    /** Forgets the result of the last job. */
+    fun clearSend() {
+        mutableState.update { if (it.send?.inProgress == true) it else it.copy(send = null) }
+    }
+
+    private companion object {
+        const val CLOSE_DELAY_MS = 120_000L
+    }
+}

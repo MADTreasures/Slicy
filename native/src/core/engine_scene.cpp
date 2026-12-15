@@ -1,0 +1,1323 @@
+// Engine: the objects on the plate (import, placement, arrangement).
+#include "engine_impl.hpp"
+#include "translations.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include <boost/algorithm/string.hpp>
+#include <boost/filesystem.hpp>
+#include <boost/log/trivial.hpp>
+
+#include "libslic3r/Arrange.hpp"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/GCode/WipeTower.hpp"
+#include "libslic3r/Geometry.hpp"
+#include "libslic3r/ModelArrange.hpp"
+#include "libslic3r/Orient.hpp"
+#include "libslic3r/Semver.hpp"
+
+namespace slicy {
+
+using namespace Slic3r;
+namespace fs = boost::filesystem;
+
+namespace {
+
+// Distance that the engine keeps between the prime tower and the plate border.
+const double WIPE_TOWER_BORDER = 15.;
+// Bambu Studio lays the plates of a project out in a grid with this gap (relative to the plate size).
+const double PLATE_GAP = 1. / 5.;
+
+// Process settings that describe how a model should be printed rather than how a specific
+// machine prints. Only these are taken over from a project file.
+const char *const PROJECT_SETTING_KEYS[] = {
+    "enable_support", "support_type", "support_style", "support_threshold_angle", "support_on_build_plate_only",
+    "support_critical_regions_only", "support_remove_small_overhang", "raft_layers",
+    "brim_type", "brim_width", "brim_object_gap",
+    "wall_loops", "top_shell_layers", "bottom_shell_layers", "top_shell_thickness", "bottom_shell_thickness",
+    "sparse_infill_density", "sparse_infill_pattern", "seam_position", "ironing_type", "spiral_mode",
+    "print_sequence", "xy_hole_compensation", "xy_contour_compensation", "elefant_foot_compensation",
+    "enable_prime_tower", "fuzzy_skin", "fuzzy_skin_thickness", "fuzzy_skin_point_distance", "detect_thin_wall",
+    "only_one_wall_top", "wall_generator", "interface_shells", "infill_direction",
+};
+
+int plate_columns(int plate_count)
+{
+    const float value   = std::sqrt(float(plate_count));
+    const float rounded = std::round(value);
+    return int(value > rounded ? rounded + 1 : rounded);
+}
+
+std::string first_value(const ConfigOption &opt)
+{
+    if (opt.is_scalar())
+        return opt.serialize();
+    const std::vector<std::string> values = static_cast<const ConfigOptionVectorBase &>(opt).vserialize();
+    return values.empty() ? std::string() : values.front();
+}
+
+// The process settings of a project file that differ from the preset they were derived from.
+std::vector<std::pair<std::string, std::string>> project_settings(const DynamicPrintConfig &config)
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    const auto *diff = config.option<ConfigOptionStrings>("different_settings_to_system");
+    if (diff == nullptr || diff->values.empty())
+        return out;
+    std::vector<std::string> changed;
+    boost::split(changed, diff->values.front(), boost::is_any_of(";"));
+    const std::set<std::string> changed_keys(changed.begin(), changed.end());
+    for (const char *key : PROJECT_SETTING_KEYS)
+        if (changed_keys.count(key) != 0)
+            if (const ConfigOption *opt = config.option(key))
+                out.emplace_back(key, first_value(*opt));
+    return out;
+}
+
+// Reads a model file. plate_id > 0 restricts a project file to the objects of one plate.
+void read_model_file(const std::string &path, int plate_id, const ProgressFn &progress, Model &model, PlateDataPtrs &plates,
+                     DynamicPrintConfig &config, bool &is_project)
+{
+    is_project = boost::algorithm::iends_with(path, ".3mf");
+    if (!fs::exists(fs::path(path)))
+        throw Error("File not found: " + path, "file");
+
+    std::vector<Preset *>     project_presets;
+    ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    bool                      is_bbl_project = false;
+    Semver                    file_version;
+    LoadStrategy              strategy = LoadStrategy::AddDefaultInstances | LoadStrategy::LoadModel;
+    if (is_project)
+        strategy = strategy | LoadStrategy::LoadConfig;
+
+    int  last_percent = -1;
+    auto report       = [&progress, &last_percent](int percent) {
+        if (progress && percent != last_percent) {
+            last_percent = percent;
+            progress(percent, std::string());
+        }
+    };
+    Import3mfProgressFn project_progress = [&report](int stage, int current, int total, bool &cancel) {
+        const double within = total > 0 ? std::clamp(double(current) / double(total), 0., 1.) : 0.;
+        report(int(std::clamp((double(stage) + within) * 100. / double(IMPORT_STAGE_MAX), 0., 99.)));
+        cancel = false;
+    };
+    ImportstlProgressFn stl_progress = [&report](int current, int total, bool &cancel, std::string &, std::string &, std::string &,
+                                                 std::string &, std::string &) {
+        report(total > 0 ? int(std::clamp(double(current) * 100. / double(total), 0., 99.)) : -1);
+        cancel = false;
+    };
+
+    try {
+        model = Model::read_from_file(path, &config, &substitutions, strategy, &plates, &project_presets, &is_bbl_project, &file_version,
+                                      project_progress, stl_progress, nullptr, plate_id);
+    } catch (const std::exception &e) {
+        for (Preset *preset : project_presets)
+            delete preset;
+        release_PlateData_list(plates);
+        throw Error(e.what(), "file");
+    }
+    for (Preset *preset : project_presets)
+        delete preset;
+
+    // Drop everything that cannot be printed.
+    for (int i = int(model.objects.size()) - 1; i >= 0; --i) {
+        const ModelObject *obj       = model.objects[size_t(i)];
+        const bool         has_parts = std::any_of(obj->volumes.begin(), obj->volumes.end(),
+                                                   [](const ModelVolume *v) { return v->is_model_part() && !v->mesh().empty(); });
+        if (!has_parts)
+            model.delete_object(size_t(i));
+    }
+    if (model.objects.empty())
+        throw Error(translate("The supplied file couldn't be read because it's empty"), "file");
+}
+
+// Highest filament (1-based) that an object refers to.
+int max_filament_of(const ModelObject &object)
+{
+    int out = 1;
+    for (const ModelVolume *volume : object.volumes) {
+        for (int id : volume->get_extruders(GlobalFeatureFilaments()))
+            out = std::max(out, id);
+        for (const char *key : {"support_filament", "support_interface_filament"})
+            if (const ConfigOption *opt = volume->config.option(key))
+                out = std::max(out, opt->getInt());
+    }
+    for (const char *key : {"extruder", "support_filament", "support_interface_filament", "wall_filament", "sparse_infill_filament",
+                            "solid_infill_filament"})
+        if (const ConfigOption *opt = object.config.option(key))
+            out = std::max(out, opt->getInt());
+    return out;
+}
+
+json vec3_json(const Vec3d &v) { return json::array({v.x(), v.y(), v.z()}); }
+
+// A place on the plate that is taken, in scaled plate coordinates.
+struct OccupiedPlace
+{
+    Polygon     shape;
+    BoundingBox box;
+    coord_t     margin = 0; // free space that this item wants around itself
+};
+
+// The arranger keeps at least 1 mm of free space around every item.
+coord_t arrange_margin(const ArrangePolygon &ap) { return std::max<coord_t>(ap.inflation, scaled<coord_t>(1.)); }
+
+OccupiedPlace occupied_place(const ArrangePolygon &ap)
+{
+    OccupiedPlace place;
+    place.shape = ap.poly.contour;
+    place.shape.translate(Point(ap.translation.x(), ap.translation.y()));
+    place.box    = get_extents(place.shape);
+    place.margin = arrange_margin(ap);
+    return place;
+}
+
+// Moves the item to the free place that is closest to where it is now, on a grid of its own size.
+// This is what Bambu Studio does with copies and added models: nothing else is moved.
+bool move_to_nearest_free_place(ArrangePolygon &item, const std::vector<OccupiedPlace> &occupied, const BoundingBox &limits)
+{
+    const Polygon    &shape  = item.poly.contour;
+    const BoundingBox box    = get_extents(shape);
+    const coord_t     margin = arrange_margin(item);
+    const coord_t     slack  = scaled<coord_t>(0.05);
+    const coord_t     pitch_x = box.size().x() + 2 * margin + slack, pitch_y = box.size().y() + 2 * margin + slack;
+    const Point       origin(item.translation.x(), item.translation.y());
+
+    // grid cells in which the footprint and its margin stay inside the limits
+    const long i0 = long(std::ceil(double(limits.min.x() - (origin.x() + box.min.x() - margin)) / double(pitch_x)));
+    const long i1 = long(std::floor(double(limits.max.x() - (origin.x() + box.max.x() + margin)) / double(pitch_x)));
+    const long j0 = long(std::ceil(double(limits.min.y() - (origin.y() + box.min.y() - margin)) / double(pitch_y)));
+    const long j1 = long(std::floor(double(limits.max.y() - (origin.y() + box.max.y() + margin)) / double(pitch_y)));
+    if (i0 > i1 || j0 > j1 || double(i1 - i0 + 1) * double(j1 - j0 + 1) > 250000.)
+        return false;
+
+    struct Cell
+    {
+        long   i, j;
+        double distance;
+    };
+    std::vector<Cell> cells;
+    cells.reserve(size_t(i1 - i0 + 1) * size_t(j1 - j0 + 1));
+    for (long j = j0; j <= j1; ++j)
+        for (long i = i0; i <= i1; ++i) {
+            const double dx = double(i) * double(pitch_x), dy = double(j) * double(pitch_y);
+            cells.push_back({i, j, dx * dx + dy * dy});
+        }
+    // nearest first; of equally distant places the one to the right, then the one in front
+    std::sort(cells.begin(), cells.end(), [](const Cell &a, const Cell &b) {
+        if (a.distance != b.distance)
+            return a.distance < b.distance;
+        return a.i != b.i ? a.i > b.i : a.j < b.j;
+    });
+
+    std::map<coord_t, Polygons> grown; // the footprint plus the distance to keep, by distance
+    for (const Cell &cell : cells) {
+        const Point shift(origin.x() + coord_t(cell.i) * pitch_x, origin.y() + coord_t(cell.j) * pitch_y);
+        const Point lo = box.min + shift, hi = box.max + shift;
+        bool        is_free = true;
+        for (const OccupiedPlace &other : occupied) {
+            const coord_t distance = margin + other.margin;
+            if (lo.x() - distance >= other.box.max.x() || hi.x() + distance <= other.box.min.x() ||
+                lo.y() - distance >= other.box.max.y() || hi.y() + distance <= other.box.min.y())
+                continue;
+            auto it = grown.find(distance);
+            if (it == grown.end())
+                it = grown.emplace(distance, offset(shape, float(distance))).first;
+            Polygons here = it->second;
+            for (Polygon &polygon : here)
+                polygon.translate(shift);
+            if (!intersection(here, Polygons{other.shape}).empty()) {
+                is_free = false;
+                break;
+            }
+        }
+        if (is_free) {
+            item.translation = Vec2crd(shift.x(), shift.y());
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------
+// plate geometry
+// ---------------------------------------------------------------------------------------
+
+BedInfo Engine::Impl::bed() const
+{
+    BedInfo                   info;
+    const DynamicPrintConfig &cfg = printer_config();
+    if (const auto *opt = cfg.option<ConfigOptionPoints>("printable_area"))
+        info.area = opt->values;
+    if (info.area.size() < 3)
+        info.area = {Vec2d(0, 0), Vec2d(256, 0), Vec2d(256, 256), Vec2d(0, 256)};
+    if (const auto *opt = cfg.option<ConfigOptionFloat>("printable_height"))
+        info.height = opt->value;
+    if (const auto *opt = cfg.option<ConfigOptionPointsGroups>("extruder_printable_area"))
+        info.extruder_areas = opt->values;
+    if (const auto *opt = cfg.option<ConfigOptionFloatsNullable>("extruder_printable_height"))
+        info.extruder_heights = opt->values;
+    if (const auto *opt = cfg.option<ConfigOptionPoints>("bed_exclude_area"))
+        info.exclude = opt->values;
+    info.bbox = BoundingBoxf(info.area);
+    return info;
+}
+
+void Engine::Impl::update_volume_state()
+{
+    if (!model.objects.empty())
+        model.update_print_volume_state(bed().build_volume());
+}
+
+int Engine::Impl::main_extruder() const
+{
+    const int count = std::max(1, extruder_count());
+    if (const auto *opt = printer_config().option<ConfigOptionInt>("master_extruder_id"))
+        return std::clamp(opt->value, 1, count);
+    return 1;
+}
+
+ModelObject *Engine::Impl::object_at(int index) const
+{
+    if (index < 0 || size_t(index) >= model.objects.size())
+        throw Error("Invalid object index");
+    return model.objects[size_t(index)];
+}
+
+std::set<int> Engine::Impl::used_filaments() const
+{
+    std::set<int> used;
+    const int     n = int(filament_count());
+    if (n == 0)
+        return used;
+    const DynamicPrintConfig     &process  = process_config();
+    const GlobalFeatureFilaments  features = GlobalFeatureFilaments::from_config(process, size_t(n));
+    auto                          add      = [&used, n](int id) {
+        if (id > 0)
+            used.insert(std::min(id, n));
+    };
+    for (const ModelObject *obj : model.objects) {
+        if (!obj->printable || obj->instances.empty())
+            continue;
+        for (const ModelVolume *volume : obj->volumes)
+            for (int id : volume->get_extruders(features))
+                add(id);
+        auto option = [&](const char *key) -> const ConfigOption * {
+            const ConfigOption *opt = obj->config.option(key);
+            return opt != nullptr ? opt : process.option(key);
+        };
+        const ConfigOption *support = option("enable_support");
+        const ConfigOption *raft    = option("raft_layers");
+        if ((support != nullptr && support->getBool()) || (raft != nullptr && raft->getInt() > 0)) {
+            if (const ConfigOption *opt = option("support_filament"))
+                add(opt->getInt());
+            if (const ConfigOption *opt = option("support_interface_filament"))
+                add(opt->getInt());
+        }
+    }
+    return used;
+}
+
+void Engine::Impl::clamp_object_filaments()
+{
+    const int n = int(filament_count());
+    if (n == 0)
+        return;
+    auto fix = [n](ModelConfig &config) {
+        if (const ConfigOption *opt = config.option("extruder"); opt != nullptr && opt->getInt() > n)
+            config.set_key_value("extruder", new ConfigOptionInt(1));
+        for (const char *key : {"support_filament", "support_interface_filament", "wall_filament", "sparse_infill_filament", "solid_infill_filament"})
+            if (const ConfigOption *opt = config.option(key); opt != nullptr && opt->getInt() > n)
+                config.set_key_value(key, new ConfigOptionInt(0));
+    };
+    for (ModelObject *obj : model.objects) {
+        fix(obj->config);
+        for (ModelVolume *volume : obj->volumes)
+            fix(volume->config);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// prime tower
+// ---------------------------------------------------------------------------------------
+
+// Port of PartPlate::estimate_wipe_tower_size() / estimate_wipe_tower_polygon() of Bambu Studio's GUI:
+// the footprint that has to be kept free for the prime tower before the plate has been sliced.
+std::optional<WipeTowerBox> Engine::Impl::wipe_tower_box() const
+{
+    if (model.objects.empty())
+        return std::nullopt;
+    const DynamicPrintConfig &process = process_config();
+    auto                      flag    = [&process](const char *key) {
+        const auto *opt = process.option<ConfigOptionBool>(key);
+        return opt != nullptr && opt->value;
+    };
+    if (!flag("enable_prime_tower") || flag("spiral_mode"))
+        return std::nullopt;
+
+    bool smooth_timelapse = false;
+    if (const auto *opt = process.option<ConfigOptionEnum<TimelapseType>>("timelapse_type"))
+        smooth_timelapse = opt->value == TimelapseType::tlSmooth;
+    const std::set<int> used  = used_filaments();
+    const int           count = int(used.size());
+    if (count == 0 || (count < 2 && !smooth_timelapse))
+        return std::nullopt;
+
+    const DynamicPrintConfig cfg = build_flat_config();
+    auto number = [&cfg](const char *key, double fallback) {
+        const ConfigOption *opt = cfg.option(key);
+        return opt != nullptr ? opt->getFloat() : fallback;
+    };
+    auto max_of = [&cfg](const char *key, double fallback) {
+        const auto *opt = cfg.option<ConfigOptionFloats>(key);
+        return (opt == nullptr || opt->values.empty()) ? fallback : *std::max_element(opt->values.begin(), opt->values.end());
+    };
+
+    double max_height = 0.;
+    for (const ModelObject *obj : model.objects)
+        for (size_t i = 0; i < obj->instances.size(); ++i)
+            max_height = std::max(max_height, obj->instance_bounding_box(i).max.z());
+
+    const bool wrapping = cfg.option<ConfigOptionBool>("enable_wrapping_detection") != nullptr && cfg.opt_bool("enable_wrapping_detection");
+    const bool need_tower    = smooth_timelapse || wrapping;
+    const double extra_spacing = number("prime_tower_infill_gap", 100.) / 100.;
+    const bool   rib_wall      = cfg.option<ConfigOptionBool>("prime_tower_rib_wall") == nullptr || cfg.opt_bool("prime_tower_rib_wall");
+    double       rib_width     = number("prime_tower_rib_width", 8.);
+    const double tower_width   = number("prime_tower_width", 60.);
+
+    const double diameter               = max_of("filament_diameter", 1.75);
+    const double filament_change_volume = max_of("filament_change_length", 0.) * PI * diameter * diameter / 4.;
+    double       wipe_volume            = max_of("filament_prime_volume", 45.);
+    if (const auto *opt = cfg.option<ConfigOptionEnum<PrimeVolumeMode>>("prime_volume_mode"); opt != nullptr && opt->value == pvmSaving)
+        wipe_volume = 15.;
+
+    const int extruders   = std::max(1, extruder_count());
+    int       depth_count = extruders == 2 ? count : count - 1;
+    if (count == 1 && smooth_timelapse)
+        depth_count = 1;
+    double volume = wipe_volume * depth_count;
+    if (extruders == 2)
+        volume += filament_change_volume * (count / 2);
+    if (const auto *opt = cfg.option<ConfigOptionBool>("handle_hotend_as_extruder"); opt != nullptr && opt->value && count >= 2)
+        volume += filament_change_volume * (count - 1);
+
+    const std::vector<int> filament_ids(used.begin(), used.end());
+    const double           layer_height = std::max(0.04, wipe_tower_estimate_layer_height(cfg, filament_ids));
+
+    WipeTowerBox box;
+    box.height = max_height;
+    const double min_depth = WipeTower::get_limit_depth_by_height(float(max_height));
+    if (rib_wall) {
+        const double volume_depth = std::sqrt(volume / layer_height * extra_spacing);
+        double       depth        = std::max(min_depth, volume_depth);
+        if (wrapping)
+            depth = std::max(depth, WipeTower::wrapping_wipe_tower_depth);
+        rib_width = std::min(rib_width, depth / 2.);
+        depth     = rib_width / std::sqrt(2.) + std::max(depth + number("prime_tower_extra_rib_length", 0.), volume_depth);
+        box.width = box.depth = depth;
+    } else {
+        double depth = volume / (layer_height * tower_width) * extra_spacing;
+        if (need_tower || depth > EPSILON) {
+            depth = std::max(min_depth, depth);
+            if (wrapping)
+                depth = std::max(depth, WipeTower::wrapping_wipe_tower_depth);
+        }
+        box.width = tower_width;
+        box.depth = depth;
+    }
+    box.brim = number("prime_tower_brim_width", 3.);
+    if (box.brim < 0.)
+        box.brim = WipeTower::get_auto_brim_by_height(float(max_height));
+
+    // Default position of the printer, kept inside the area that every nozzle can reach.
+    const BedInfo b = bed();
+    Vec2d         lo = b.bbox.min, hi = b.bbox.max;
+    for (const Pointfs &area : b.extruder_areas) {
+        if (area.size() < 3)
+            continue;
+        const BoundingBoxf abox(area);
+        lo = lo.cwiseMax(abox.min);
+        hi = hi.cwiseMin(abox.max);
+    }
+    Vec2d pos(0.644, 0.977);
+    if (const auto *opt = cfg.option<ConfigOptionPoint>("default_wipe_tower_pos"))
+        pos = opt->value;
+    const Vec2d size = b.bbox.size();
+    // The engine expects the position relative to the plate origin.
+    const double x_min = lo.x() - b.bbox.min.x() + WIPE_TOWER_BORDER, x_max = hi.x() - b.bbox.min.x() - box.width - WIPE_TOWER_BORDER;
+    const double y_min = lo.y() - b.bbox.min.y() + WIPE_TOWER_BORDER, y_max = hi.y() - b.bbox.min.y() - box.depth - WIPE_TOWER_BORDER;
+    box.x = std::clamp(std::clamp(pos.x(), 0., 1.) * size.x(), x_min, std::max(x_min, x_max));
+    box.y = std::clamp(std::clamp(pos.y(), 0., 1.) * size.y(), y_min, std::max(y_min, y_max));
+    return box;
+}
+
+void Engine::Impl::place_wipe_tower()
+{
+    if (!initialized || !bundle)
+        return;
+    const std::optional<WipeTowerBox> box = wipe_tower_box();
+    double                            x = 0., y = 0.;
+    if (box) {
+        x = box->x;
+        y = box->y;
+    } else {
+        const BedInfo b = bed();
+        Vec2d         pos(0.644, 0.977);
+        if (const auto *opt = printer_config().option<ConfigOptionPoint>("default_wipe_tower_pos"))
+            pos = opt->value;
+        x = std::clamp(pos.x(), 0., 1.) * b.bbox.size().x();
+        y = std::clamp(pos.y(), 0., 1.) * b.bbox.size().y();
+    }
+    project_config().option<ConfigOptionFloats>("wipe_tower_x", true)->values = {x};
+    project_config().option<ConfigOptionFloats>("wipe_tower_y", true)->values = {y};
+}
+
+// ---------------------------------------------------------------------------------------
+// arrangement
+// ---------------------------------------------------------------------------------------
+
+bool Engine::Impl::arrange_instances(const std::set<const ModelInstance *> &selected_set, std::vector<ModelInstance *> *unplaced)
+{
+    if (unplaced != nullptr)
+        unplaced->clear();
+    if (model.objects.empty())
+        return true;
+    place_wipe_tower();
+    const DynamicPrintConfig cfg = build_flat_config();
+    Model::setExtruderParams(cfg, int(filament_count()));
+
+    ArrangePolygons              selected, unselected;
+    std::vector<ModelInstance *> owners; // of the selected items
+    for (ModelObject *obj : model.objects)
+        for (ModelInstance *inst : obj->instances) {
+            ArrangePolygon ap = get_instance_arrange_poly(inst, cfg);
+            if (ap.poly.contour.size() < 3)
+                continue; // degenerate footprint, nothing to place
+            if (selected_set.empty() || selected_set.count(inst) != 0) {
+                ap.itemid = int(selected.size());
+                selected.emplace_back(std::move(ap));
+                owners.push_back(inst);
+            } else {
+                ap.itemid = int(unselected.size());
+                unselected.emplace_back(std::move(ap));
+            }
+        }
+    if (selected.empty())
+        return true;
+    // Other objects stay where they are: the new ones are put beside them.
+    const bool keep_layout = !unselected.empty();
+
+    auto add_fixed_box = [&unselected](double x0, double y0, double x1, double y1, const char *name, bool is_tower) {
+        ArrangePolygon ap;
+        ap.poly.contour   = Polygon({{scaled(x0), scaled(y0)}, {scaled(x1), scaled(y0)}, {scaled(x1), scaled(y1)}, {scaled(x0), scaled(y1)}});
+        ap.translation    = {0, 0};
+        ap.rotation       = 0.;
+        ap.bed_idx        = 0;
+        ap.setter         = nullptr;
+        ap.name           = name;
+        ap.is_virt_object = true;
+        ap.is_wipe_tower  = is_tower;
+        ap.height         = 1.;
+        unselected.emplace_back(std::move(ap));
+    };
+    const BedInfo b = bed();
+    if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
+        const double x = b.bbox.min.x() + tower->x, y = b.bbox.min.y() + tower->y;
+        add_fixed_box(x - tower->brim, y - tower->brim, x + tower->width + tower->brim, y + tower->depth + tower->brim, "WipeTower", true);
+    }
+    // areas of the plate that the printer needs for itself (always rectangles)
+    for (size_t i = 0; i + 3 < b.exclude.size(); i += 4) {
+        const BoundingBoxf box(Pointfs(b.exclude.begin() + long(i), b.exclude.begin() + long(i) + 4));
+        add_fixed_box(box.min.x(), box.min.y(), box.max.x(), box.max.y(), "ExcludedRegion", false);
+    }
+    if (const auto *opt = cfg.option<ConfigOptionBool>("enable_wrapping_detection"); opt != nullptr && opt->value)
+        if (const auto *area = cfg.option<ConfigOptionPoints>("wrapping_exclude_area"); area != nullptr && area->values.size() > 2) {
+            const BoundingBoxf box(area->values);
+            add_fixed_box(box.min.x(), box.min.y(), box.max.x(), box.max.y(), "WrappingRegion", false);
+        }
+
+    auto number = [&cfg](const char *key, double fallback) {
+        const ConfigOption *opt = cfg.option(key);
+        return opt != nullptr ? opt->getFloat() : fallback;
+    };
+    ArrangeParams params;
+    params.min_obj_distance                    = 0; // automatic spacing
+    params.allow_rotations                     = false;
+    params.allow_multi_materials_on_same_plate = true;
+    params.avoid_extrusion_cali_region         = false;
+    params.clearance_height_to_rod             = float(number("extruder_clearance_height_to_rod", 0.));
+    params.clearance_height_to_lid             = float(number("extruder_clearance_height_to_lid", 0.));
+    params.cleareance_radius                   = float(number("extruder_clearance_max_radius", 0.));
+    params.printable_height                    = float(number("printable_height", 250.));
+    params.nozzle_height                       = float(number("nozzle_height", 4.));
+    // Moving the result to the preferred place of the plate would take the new items away from the places that were
+    // found for them beside the objects that stay.
+    params.do_final_align = !keep_layout;
+    if (const auto *opt = cfg.option<ConfigOptionPoint>("best_object_pos"); opt != nullptr && !keep_layout)
+        params.align_center = opt->value;
+    if (const auto *opt = cfg.option<ConfigOptionEnum<PrintSequence>>("print_sequence"))
+        params.is_seq_print = opt->value == PrintSequence::ByObject;
+    if (params.is_seq_print) {
+        params.bed_shrink_x = BED_SHRINK_SEQ_PRINT;
+        params.bed_shrink_y = BED_SHRINK_SEQ_PRINT;
+    }
+    if (const auto *opt = cfg.option<ConfigOptionEnum<PrinterStructure>>("printer_structure"))
+        params.align_to_y_axis = opt->value == PrinterStructure::psI3;
+    params.progressind = [](unsigned, std::string) {};
+
+    arrangement::update_arrange_params(params, cfg, selected);
+    arrangement::update_selected_items_inflation(selected, cfg, params);
+    arrangement::update_unselected_items_inflation(unselected, cfg, params);
+    const Points bed_points = arrangement::get_shrink_bedpts(cfg, params);
+
+    if (keep_layout && !params.is_seq_print) {
+        // the part of the plate that every nozzle reaches
+        BoundingBox limits(bed_points);
+        for (const Pointfs &area : b.extruder_areas) {
+            if (area.size() < 3)
+                continue;
+            const BoundingBoxf reach(area);
+            limits.min = Point(std::max(limits.min.x(), scaled<coord_t>(reach.min.x())), std::max(limits.min.y(), scaled<coord_t>(reach.min.y())));
+            limits.max = Point(std::min(limits.max.x(), scaled<coord_t>(reach.max.x())), std::min(limits.max.y(), scaled<coord_t>(reach.max.y())));
+        }
+        std::vector<OccupiedPlace> occupied;
+        occupied.reserve(unselected.size() + selected.size());
+        for (const ArrangePolygon &ap : unselected)
+            occupied.push_back(occupied_place(ap));
+        ArrangePolygons              remaining;
+        std::vector<ModelInstance *> remaining_owners;
+        for (size_t i = 0; i < selected.size(); ++i) {
+            ArrangePolygon &ap = selected[i];
+            if (limits.min.x() < limits.max.x() && limits.min.y() < limits.max.y() && move_to_nearest_free_place(ap, occupied, limits)) {
+                ap.bed_idx = 0;
+                ap.apply();
+                occupied.push_back(occupied_place(ap));
+                unselected.push_back(ap); // in the way of those that could not be placed like this
+            } else {
+                ap.itemid = int(remaining.size());
+                remaining.push_back(std::move(ap));
+                remaining_owners.push_back(owners[i]);
+            }
+        }
+        selected = std::move(remaining);
+        owners   = std::move(remaining_owners);
+    }
+
+    bool all_fit = true;
+    if (!selected.empty()) {
+        // items that need space again after a failed attempt
+        ArrangePolygons originals = selected;
+        try {
+            arrangement::arrange(selected, unselected, bed_points, params);
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(error) << "Arranging failed: " << e.what();
+            selected = std::move(originals);
+            for (ArrangePolygon &ap : selected)
+                ap.bed_idx = arrangement::UNARRANGED;
+        }
+        // Whatever found no place is put beside the plate, where it is visibly not part of the print.
+        double beside = b.bbox.max.x() + 20.;
+        for (size_t i = 0; i < selected.size(); ++i) {
+            ArrangePolygon &ap = selected[i];
+            if (ap.bed_idx != 0) {
+                all_fit = false;
+                const BoundingBox box = get_extents(ap.poly.contour);
+                ap.translation = Vec2crd(scaled<coord_t>(beside) - box.min.x(), scaled<coord_t>(b.center().y()) - box.center().y());
+                ap.bed_idx     = 0;
+                beside += unscale<double>(box.size().x()) + 10.;
+                if (unplaced != nullptr)
+                    unplaced->push_back(owners[i]);
+            }
+            ap.apply();
+        }
+    }
+    for (ModelObject *obj : model.objects)
+        obj->invalidate_bounding_box();
+    update_volume_state();
+    return all_fit;
+}
+
+std::vector<ModelInstance *> Engine::Impl::place_new_instances(const std::set<const ModelInstance *> &added, const ModelObject *copies_of)
+{
+    std::vector<ModelInstance *> unplaced;
+    if (added.empty() || arrange_instances(added, &unplaced))
+        return {};
+
+    // There is not enough room beside what is on the plate: try again with a new layout of the whole plate.
+    std::vector<std::pair<ModelInstance *, Geometry::Transformation>> layout;
+    for (ModelObject *obj : model.objects)
+        for (ModelInstance *inst : obj->instances)
+            layout.emplace_back(inst, inst->get_transformation());
+    std::vector<ModelInstance *> unplaced_anew;
+    if (arrange_instances({}, &unplaced_anew))
+        return {};
+    // Copies of one object are interchangeable. If only such copies are left over and fewer than before,
+    // the new layout is the better one.
+    if (copies_of != nullptr && unplaced_anew.size() < unplaced.size() &&
+        std::all_of(unplaced_anew.begin(), unplaced_anew.end(), [copies_of](const ModelInstance *inst) { return inst->get_object() == copies_of; }))
+        return unplaced_anew;
+
+    for (auto &[inst, transformation] : layout)
+        inst->set_transformation(transformation);
+    for (ModelObject *obj : model.objects)
+        obj->invalidate_bounding_box();
+    update_volume_state();
+    return unplaced;
+}
+
+// ---------------------------------------------------------------------------------------
+// project files
+// ---------------------------------------------------------------------------------------
+
+std::string Engine::Impl::match_filament_preset(const std::string &project_preset, const std::string &type) const
+{
+    const std::string alias = strip_vendor_suffix(project_preset);
+    const Preset     *by_type = nullptr, *generic = nullptr, *basic = nullptr;
+    for (const Preset &preset : bundle->filaments) {
+        if (!preset.is_system || !preset.is_compatible)
+            continue;
+        const std::string preset_alias = preset.alias.empty() ? strip_vendor_suffix(preset.name) : preset.alias;
+        if (!alias.empty() && preset_alias == alias)
+            return preset.name;
+        if (type.empty())
+            continue;
+        const auto *preset_type = preset.config.option<ConfigOptionStrings>("filament_type");
+        if (preset_type == nullptr || preset_type->values.empty() || preset_type->values.front() != type)
+            continue;
+        if (by_type == nullptr)
+            by_type = &preset;
+        if (generic == nullptr && boost::starts_with(preset_alias, "Generic "))
+            generic = &preset;
+        if (basic == nullptr && preset_alias == "Bambu " + type + " Basic")
+            basic = &preset;
+    }
+    for (const Preset *candidate : {basic, generic, by_type})
+        if (candidate != nullptr)
+            return candidate->name;
+    return default_filament_name();
+}
+
+void Engine::Impl::apply_project_settings(const DynamicPrintConfig &config)
+{
+    // 1. the process preset of this printer that corresponds to the one of the project
+    std::string wanted;
+    if (const auto *opt = config.option<ConfigOptionString>("print_settings_id"))
+        wanted = strip_vendor_suffix(opt->value);
+    double layer_height = -1.;
+    if (const auto *opt = config.option<ConfigOptionFloat>("layer_height"))
+        layer_height = opt->value;
+
+    const Preset *by_name = nullptr, *by_height = nullptr;
+    double        best    = 1e9;
+    for (const Preset &preset : bundle->prints) {
+        if (!preset.is_system || !preset.is_compatible)
+            continue;
+        const std::string label = strip_vendor_suffix(preset.name);
+        if (!wanted.empty() && label == wanted && by_name == nullptr)
+            by_name = &preset;
+        if (layer_height > 0.) {
+            double       diff     = std::abs(preset.config.opt_float("layer_height") - layer_height);
+            const bool   standard = label.find("Standard") != std::string::npos;
+            // prefer the standard profile among those with the same layer height
+            diff += standard ? 0. : 1e-4;
+            if (diff < best) {
+                best      = diff;
+                by_height = &preset;
+            }
+        }
+    }
+    const Preset *preset = by_name != nullptr ? by_name : (best < 0.021 ? by_height : nullptr);
+    if (preset != nullptr && preset->name != bundle->prints.get_selected_preset_name()) {
+        try {
+            select_process(preset->name);
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "Cannot select process " << preset->name << ": " << e.what();
+        }
+    }
+
+    // 2. the model related settings that the author changed
+    for (const auto &[key, value] : project_settings(config)) {
+        try {
+            set_setting("process", key, value);
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "Project setting " << key << " ignored: " << e.what();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// scene description
+// ---------------------------------------------------------------------------------------
+
+json Engine::Impl::scene() const
+{
+    json          out;
+    const BedInfo b = bed();
+    {
+        json bed_json;
+        bed_json["area"]   = points_to_json(b.area);
+        bed_json["min"]    = {b.bbox.min.x(), b.bbox.min.y()};
+        bed_json["max"]    = {b.bbox.max.x(), b.bbox.max.y()};
+        bed_json["height"] = b.height;
+        json areas         = json::array();
+        for (const Pointfs &area : b.extruder_areas)
+            areas.push_back(points_to_json(area));
+        bed_json["extruder_areas"]   = std::move(areas);
+        bed_json["extruder_heights"] = b.extruder_heights;
+        bed_json["exclude"]          = points_to_json(b.exclude);
+        out["bed"]                   = std::move(bed_json);
+    }
+
+    const int                    n        = std::max(1, int(filament_count()));
+    const GlobalFeatureFilaments features = GlobalFeatureFilaments::from_config(process_config(), size_t(n));
+    json                         objects  = json::array();
+    bool                         all_inside = true;
+    size_t                       triangles_total = 0;
+    for (size_t i = 0; i < model.objects.size(); ++i) {
+        const ModelObject *obj = model.objects[i];
+        json               item;
+        item["index"] = i;
+        item["name"]  = obj->name;
+
+        size_t        triangles = 0;
+        json          parts     = json::array();
+        std::set<int> filaments;
+        bool          painted    = false;
+        int           part_index = 0;
+        for (const ModelVolume *volume : obj->volumes) {
+            if (!volume->is_model_part())
+                continue;
+            triangles += volume->mesh().facets_count();
+            json part;
+            part["index"]    = part_index++;
+            part["name"]     = volume->name;
+            part["filament"] = std::clamp(volume->extruder_id(), 1, n);
+            part["painted"]  = !volume->mmu_segmentation_facets.empty();
+            painted          = painted || !volume->mmu_segmentation_facets.empty();
+            parts.push_back(std::move(part));
+            for (int id : volume->get_extruders(features))
+                if (id > 0)
+                    filaments.insert(std::min(id, n));
+        }
+        triangles_total += triangles;
+        int object_filament = 1;
+        if (const ConfigOption *opt = obj->config.option("extruder"))
+            object_filament = std::clamp(opt->getInt(), 1, n);
+        item["filament"]  = object_filament;
+        item["filaments"] = filaments;
+        item["painted"]   = painted;
+        item["triangles"] = triangles;
+        item["parts"]     = std::move(parts);
+
+        json instances = json::array();
+        for (size_t k = 0; k < obj->instances.size(); ++k) {
+            const ModelInstance *inst = obj->instances[k];
+            const BoundingBoxf3  box  = obj->instance_bounding_box(k);
+            json                 ji;
+            ji["index"]    = k;
+            ji["offset"]   = vec3_json(inst->get_offset());
+            ji["rotation"] = vec3_json(inst->get_rotation());
+            ji["scale"]    = vec3_json(inst->get_scaling_factor());
+            ji["inside"]   = inst->print_volume_state == ModelInstancePVS_Inside;
+            ji["min"]      = vec3_json(box.min);
+            ji["max"]      = vec3_json(box.max);
+            const Transform3d &m = inst->get_matrix();
+            json               matrix = json::array();
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r)
+                    matrix.push_back(m(r, c));
+            ji["matrix"] = std::move(matrix); // column major, as OpenGL expects it
+            all_inside   = all_inside && inst->print_volume_state == ModelInstancePVS_Inside;
+            if (k == 0)
+                item["size"] = vec3_json(box.size());
+            instances.push_back(std::move(ji));
+        }
+        item["instances"] = std::move(instances);
+        objects.push_back(std::move(item));
+    }
+    out["objects"]        = std::move(objects);
+    out["all_inside"]     = all_inside;
+    out["triangles"]      = triangles_total;
+    out["filaments_used"] = used_filaments();
+    if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
+        json t;
+        t["x"]      = b.bbox.min.x() + tower->x;
+        t["y"]      = b.bbox.min.y() + tower->y;
+        t["width"]  = tower->width;
+        t["depth"]  = tower->depth;
+        t["height"] = tower->height;
+        t["brim"]   = tower->brim;
+        out["wipe_tower"] = std::move(t);
+    } else {
+        out["wipe_tower"] = nullptr;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------
+// import
+// ---------------------------------------------------------------------------------------
+
+std::string Engine::open_file(const std::string &path, const ProgressFn &progress)
+{
+    p->require_init();
+    p->pending.reset();
+
+    auto imp  = std::make_unique<PendingImport>();
+    imp->path = path;
+    read_model_file(path, 0, progress, imp->model, imp->plates, imp->config, imp->is_project);
+
+    json out;
+    out["project"] = imp->is_project;
+    out["name"]    = fs::path(path).filename().string();
+    out["objects"] = imp->model.objects.size();
+    size_t triangles = 0;
+    for (const ModelObject *obj : imp->model.objects)
+        triangles += obj->facets_count();
+    out["triangles"] = triangles;
+
+    json plates = json::array();
+    if (imp->is_project)
+        for (size_t i = 0; i < imp->plates.size(); ++i) {
+            json plate;
+            plate["index"]   = i + 1;
+            plate["name"]    = imp->plates[i]->plate_name;
+            plate["objects"] = imp->plates[i]->obj_inst_map.size();
+            plates.push_back(std::move(plate));
+        }
+    out["plates"] = std::move(plates);
+
+    json filaments = json::array();
+    json settings  = json::array();
+    if (imp->is_project) {
+        if (const auto *opt = imp->config.option<ConfigOptionStrings>("filament_colour"))
+            imp->filament_colors = opt->values;
+        if (const auto *opt = imp->config.option<ConfigOptionStrings>("filament_settings_id"))
+            imp->filament_presets = opt->values;
+        if (const auto *opt = imp->config.option<ConfigOptionStrings>("filament_type"))
+            imp->filament_types = opt->values;
+        for (size_t i = 0; i < imp->filament_colors.size(); ++i) {
+            json f;
+            f["color"]  = normalize_color(imp->filament_colors[i]);
+            f["type"]   = i < imp->filament_types.size() ? imp->filament_types[i] : std::string();
+            f["preset"] = i < imp->filament_presets.size() ? imp->filament_presets[i] : std::string();
+            filaments.push_back(std::move(f));
+        }
+        for (const auto &[key, value] : project_settings(imp->config)) {
+            json                   s;
+            const ConfigOptionDef *def = print_config_def.get(key);
+            s["key"]   = key;
+            s["label"] = def != nullptr ? translate(def->full_label.empty() ? def->label : def->full_label) : key;
+            s["value"] = value;
+            if (def != nullptr) {
+                // what the user reads instead of the bare value: "Off" for a switch, the name of a choice
+                s["bool"] = def->type == coBool || def->type == coBools;
+                s["unit"] = translate(def->sidetext);
+                for (size_t i = 0; i < def->enum_values.size(); ++i)
+                    if (def->enum_values[i] == value) {
+                        s["display"] = translate(i < def->enum_labels.size() ? def->enum_labels[i] : value);
+                        break;
+                    }
+            }
+            settings.push_back(std::move(s));
+        }
+        if (const auto *opt = imp->config.option<ConfigOptionString>("printer_settings_id"))
+            out["printer"] = opt->value;
+        if (const auto *opt = imp->config.option<ConfigOptionString>("print_settings_id"))
+            out["process"] = opt->value;
+        if (const auto *opt = imp->config.option<ConfigOptionFloat>("layer_height"))
+            out["layer_height"] = opt->value;
+    } else {
+        if (imp->model.looks_like_saved_in_meters())
+            imp->unit_hint = "m";
+        else if (imp->model.looks_like_imperial_units())
+            imp->unit_hint = "in";
+    }
+    out["filaments"] = std::move(filaments);
+    out["settings"]  = std::move(settings);
+    out["unit_hint"] = imp->unit_hint;
+
+    p->pending = std::move(imp);
+    if (progress)
+        progress(100, std::string());
+    return out.dump();
+}
+
+void Engine::discard_pending()
+{
+    p->require_init();
+    p->pending.reset();
+}
+
+std::string Engine::import_pending(const std::string &options_json)
+{
+    p->require_init();
+    if (!p->pending)
+        throw Error("No file has been opened");
+    json options = json::object();
+    try {
+        if (!options_json.empty())
+            options = json::parse(options_json);
+    } catch (const std::exception &) {
+        throw Error("Invalid import options");
+    }
+    const int    plate         = options.value("plate", 0);
+    const double scale         = options.value("scale", 1.0);
+    const bool   use_filaments = options.value("use_filaments", true);
+    const bool   use_settings  = options.value("use_settings", true);
+    if (!(scale > 0.) || !std::isfinite(scale))
+        throw Error("Invalid scale");
+
+    std::unique_ptr<PendingImport> imp = std::move(p->pending);
+    const int                      plate_count = int(imp->plates.size());
+    Model                         *src = &imp->model;
+    Model                          plate_model;
+    if (imp->is_project && plate > 0 && plate_count > 1) {
+        if (plate > plate_count)
+            throw Error("Invalid plate");
+        PlateDataPtrs      plates;
+        DynamicPrintConfig config;
+        bool               is_project = true;
+        read_model_file(imp->path, plate, nullptr, plate_model, plates, config, is_project);
+        release_PlateData_list(plates);
+        src = &plate_model;
+    }
+
+    // Plate layout of the project file.
+    Vec2d  plate_origin(0., 0.);
+    double file_w = 0., file_d = 0.;
+    if (imp->is_project)
+        if (const auto *area = imp->config.option<ConfigOptionPoints>("printable_area"); area != nullptr && area->values.size() >= 3) {
+            const BoundingBoxf box(area->values);
+            file_w = box.size().x();
+            file_d = box.size().y();
+        }
+    const bool has_grid = file_w > 1. && file_d > 1.;
+    if (has_grid && plate > 0 && plate_count > 1) {
+        const int cols = plate_columns(plate_count);
+        plate_origin   = Vec2d(((plate - 1) % cols) * file_w * (1. + PLATE_GAP), -((plate - 1) / cols) * file_d * (1. + PLATE_GAP));
+        // An object can have copies on several plates: keep those of the selected plate.
+        for (ModelObject *obj : src->objects) {
+            if (obj->instances.size() < 2)
+                continue;
+            std::vector<size_t> elsewhere;
+            for (size_t i = 0; i < obj->instances.size(); ++i) {
+                const Vec3d c = obj->instance_bounding_box(i).center();
+                const bool  on_plate = c.x() >= plate_origin.x() - 0.1 * file_w && c.x() <= plate_origin.x() + 1.1 * file_w &&
+                                       c.y() >= plate_origin.y() - 0.1 * file_d && c.y() <= plate_origin.y() + 1.1 * file_d;
+                if (!on_plate)
+                    elsewhere.push_back(i);
+            }
+            if (elsewhere.size() < obj->instances.size())
+                for (auto it = elsewhere.rbegin(); it != elsewhere.rend(); ++it)
+                    obj->delete_instance(*it);
+        }
+    }
+
+    const bool    scene_was_empty = p->model.objects.empty();
+    const size_t  max_filaments   = size_t(EnforcerBlockerType::ExtruderMax);
+    int           max_filament    = 1;
+    for (const ModelObject *obj : src->objects)
+        max_filament = std::max(max_filament, max_filament_of(*obj));
+
+    if (imp->is_project && scene_was_empty && use_filaments && !imp->filament_colors.empty()) {
+        const size_t n = std::min(max_filaments, std::max(imp->filament_colors.size(), size_t(max_filament)));
+        // which nozzle prints which filament, if the project was made for a printer with the same number of nozzles
+        std::vector<int> nozzle_of;
+        if (const auto *diameters = imp->config.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+            diameters != nullptr && int(diameters->values.size()) == p->extruder_count() && p->extruder_count() > 1)
+            if (const auto *maps = imp->config.option<ConfigOptionInts>("filament_map"))
+                nozzle_of = maps->values;
+        json arr = json::array();
+        for (size_t i = 0; i < n; ++i) {
+            json f;
+            f["preset"]   = p->match_filament_preset(i < imp->filament_presets.size() ? imp->filament_presets[i] : std::string(),
+                                                     i < imp->filament_types.size() ? imp->filament_types[i] : std::string());
+            f["color"]    = i < imp->filament_colors.size() ? imp->filament_colors[i] : p->default_filament_color(i);
+            f["extruder"] = i < nozzle_of.size() ? nozzle_of[i] : p->main_extruder();
+            arr.push_back(std::move(f));
+        }
+        p->set_filaments(arr);
+    } else {
+        p->ensure_filament_count(std::min(max_filaments, size_t(max_filament)));
+    }
+    if (imp->is_project && scene_was_empty && use_settings)
+        p->apply_project_settings(imp->config);
+
+    const BedInfo              bed = p->bed();
+    std::vector<ModelObject *> added_objects;
+    for (const ModelObject *source : src->objects) {
+        ModelObject *obj = p->model.add_object(*source);
+        if (obj->instances.empty())
+            obj->add_instance();
+        added_objects.push_back(obj);
+    }
+
+    if (!imp->is_project) {
+        // Plain geometry: one copy in the middle of the plate, standing on the bed.
+        const Vec2d center = bed.center();
+        for (ModelObject *obj : added_objects) {
+            obj->center_around_origin();
+            while (obj->instances.size() > 1)
+                obj->delete_last_instance();
+            ModelInstance *inst = obj->instances.front();
+            inst->set_offset(Vec3d(center.x(), center.y(), 0.));
+            if (scale != 1.)
+                inst->set_scaling_factor(Vec3d(scale, scale, scale));
+            obj->invalidate_bounding_box();
+            obj->ensure_on_bed();
+        }
+    } else {
+        // Project: keep the layout that the author chose, moved onto this plate.
+        BoundingBoxf3 box;
+        for (const ModelObject *obj : added_objects)
+            for (size_t i = 0; i < obj->instances.size(); ++i)
+                box.merge(obj->instance_bounding_box(i));
+        const bool same_bed = has_grid && std::abs(file_w - bed.bbox.size().x()) < 1. && std::abs(file_d - bed.bbox.size().y()) < 1. &&
+                              (plate > 0 || plate_count <= 1);
+        const Vec2d delta = same_bed ? Vec2d(-plate_origin) : Vec2d(bed.center() - Vec2d(box.center().x(), box.center().y()));
+        for (ModelObject *obj : added_objects) {
+            for (ModelInstance *inst : obj->instances)
+                inst->set_offset(inst->get_offset() + Vec3d(delta.x(), delta.y(), 0.));
+            obj->invalidate_bounding_box();
+        }
+    }
+
+    p->clamp_object_filaments();
+    p->update_volume_state();
+    p->place_wipe_tower();
+
+    std::set<const ModelInstance *> added;
+    for (const ModelObject *obj : added_objects)
+        for (const ModelInstance *inst : obj->instances)
+            added.insert(inst);
+
+    bool needs_arrange = !scene_was_empty || (!imp->is_project && added.size() > 1);
+    for (const ModelInstance *inst : added)
+        needs_arrange = needs_arrange || inst->print_volume_state != ModelInstancePVS_Inside;
+    if (!needs_arrange)
+        if (const std::optional<WipeTowerBox> tower = p->wipe_tower_box()) {
+            // the prime tower needs its place as well
+            const double gap = tower->brim + 2.;
+            const double x0 = bed.bbox.min.x() + tower->x - gap, y0 = bed.bbox.min.y() + tower->y - gap;
+            const double x1 = x0 + tower->width + 2. * gap, y1 = y0 + tower->depth + 2. * gap;
+            for (const ModelObject *obj : added_objects)
+                for (size_t i = 0; i < obj->instances.size(); ++i) {
+                    const BoundingBoxf3 box = obj->instance_bounding_box(i);
+                    if (box.min.x() < x1 && box.max.x() > x0 && box.min.y() < y1 && box.max.y() > y0)
+                        needs_arrange = true;
+                }
+        }
+    if (needs_arrange) {
+        if (scene_was_empty)
+            p->arrange_instances({});
+        else
+            p->place_new_instances(added);
+    }
+    return p->scene().dump();
+}
+
+std::string Engine::add_model_file(const std::string &path, const ProgressFn &progress)
+{
+    open_file(path, progress);
+    return import_pending();
+}
+
+// ---------------------------------------------------------------------------------------
+// scene operations
+// ---------------------------------------------------------------------------------------
+
+void Engine::clear_scene()
+{
+    p->require_init();
+    p->model.clear_objects();
+    p->place_wipe_tower();
+}
+
+std::string Engine::scene_json() const
+{
+    p->require_init();
+    return p->scene().dump();
+}
+
+MeshData Engine::object_mesh(int object_index) const
+{
+    p->require_init();
+    const ModelObject *obj = p->object_at(object_index);
+    const int          n   = std::max(1, int(p->filament_count()));
+    MeshData           out;
+
+    auto append = [&out](const indexed_triangle_set &its, const Transform3d &trafo, int filament) {
+        if (its.indices.empty())
+            return;
+        const uint32_t base = uint32_t(out.positions.size() / 3);
+        out.positions.reserve(out.positions.size() + its.vertices.size() * 3);
+        for (const stl_vertex &v : its.vertices) {
+            const Vec3d w = trafo * v.cast<double>();
+            out.positions.push_back(float(w.x()));
+            out.positions.push_back(float(w.y()));
+            out.positions.push_back(float(w.z()));
+        }
+        MeshPart part;
+        part.first_index = int(out.indices.size());
+        part.index_count = int(its.indices.size() * 3);
+        part.filament    = filament;
+        // keep the faces pointing outwards when the part is mirrored
+        const bool flip = trafo.linear().determinant() < 0.;
+        out.indices.reserve(out.indices.size() + its.indices.size() * 3);
+        for (const stl_triangle_vertex_indices &f : its.indices) {
+            out.indices.push_back(base + uint32_t(f[0]));
+            out.indices.push_back(base + uint32_t(f[flip ? 2 : 1]));
+            out.indices.push_back(base + uint32_t(f[flip ? 1 : 2]));
+        }
+        out.parts.push_back(part);
+    };
+
+    for (const ModelVolume *volume : obj->volumes) {
+        if (!volume->is_model_part())
+            continue;
+        const int          base_filament = std::clamp(volume->extruder_id(), 1, n);
+        const Transform3d &matrix        = volume->get_matrix();
+        if (!volume->mmu_segmentation_facets.empty()) {
+            // colour painted part: one sub mesh per filament
+            std::vector<indexed_triangle_set> per_filament;
+            volume->mmu_segmentation_facets.get_facets(*volume, per_filament);
+            for (size_t t = 0; t < per_filament.size(); ++t)
+                append(per_filament[t], matrix, t == 0 ? base_filament : std::clamp(int(t), 1, n));
+        } else {
+            append(volume->mesh().its, matrix, base_filament);
+        }
+    }
+    return out;
+}
+
+void Engine::remove_object(int object_index)
+{
+    p->require_init();
+    p->object_at(object_index);
+    p->model.delete_object(size_t(object_index));
+    p->update_volume_state();
+    p->place_wipe_tower();
+}
+
+int Engine::set_instance_count(int object_index, int count)
+{
+    p->require_init();
+    ModelObject *obj = p->object_at(object_index);
+    count            = std::clamp(count, 1, 200);
+    if (obj->instances.empty())
+        obj->add_instance();
+    while (int(obj->instances.size()) > count)
+        obj->delete_last_instance();
+    std::set<const ModelInstance *> added;
+    while (int(obj->instances.size()) < count)
+        added.insert(obj->add_instance(*obj->instances.front()));
+    obj->invalidate_bounding_box();
+    if (!added.empty()) {
+        // Copies that find no place on the plate are not kept.
+        for (const ModelInstance *inst : p->place_new_instances(added, obj)) {
+            const auto it = std::find(obj->instances.begin(), obj->instances.end(), inst);
+            if (it != obj->instances.end())
+                obj->delete_instance(size_t(it - obj->instances.begin()));
+        }
+        obj->invalidate_bounding_box();
+    }
+    p->update_volume_state();
+    p->place_wipe_tower();
+    return int(obj->instances.size());
+}
+
+void Engine::set_instance_transform(int object_index, int instance_index, const double offset[3], const double rotation[3],
+                                    const double scale[3])
+{
+    p->require_init();
+    ModelObject *obj = p->object_at(object_index);
+    if (instance_index < 0 || size_t(instance_index) >= obj->instances.size())
+        throw Error("Invalid instance index");
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(offset[i]) || !std::isfinite(rotation[i]) || !std::isfinite(scale[i]) || std::abs(scale[i]) < 1e-6)
+            throw Error("Invalid transformation");
+    ModelInstance *inst = obj->instances[size_t(instance_index)];
+    inst->set_offset(Vec3d(offset[0], offset[1], offset[2]));
+    inst->set_rotation(Vec3d(rotation[0], rotation[1], rotation[2]));
+    inst->set_scaling_factor(Vec3d(std::abs(scale[0]), std::abs(scale[1]), std::abs(scale[2])));
+    inst->set_mirror(Vec3d(scale[0] < 0. ? -1. : 1., scale[1] < 0. ? -1. : 1., scale[2] < 0. ? -1. : 1.));
+    obj->invalidate_bounding_box();
+    p->update_volume_state();
+    p->place_wipe_tower();
+}
+
+void Engine::set_object_filament(int object_index, int part_index, int filament)
+{
+    p->require_init();
+    ModelObject *obj = p->object_at(object_index);
+    if (filament < 1 || size_t(filament) > p->filament_count())
+        throw Error("Invalid filament");
+    if (part_index < 0) {
+        obj->config.set_key_value("extruder", new ConfigOptionInt(filament));
+        for (ModelVolume *volume : obj->volumes)
+            if (volume->is_model_part())
+                volume->config.erase("extruder");
+    } else {
+        int index = 0;
+        ModelVolume *target = nullptr;
+        for (ModelVolume *volume : obj->volumes)
+            if (volume->is_model_part() && index++ == part_index)
+                target = volume;
+        if (target == nullptr)
+            throw Error("Invalid part index");
+        target->config.set_key_value("extruder", new ConfigOptionInt(filament));
+    }
+    p->place_wipe_tower();
+}
+
+void Engine::rotate_object(int object_index, int axis, double angle_rad)
+{
+    p->require_init();
+    ModelObject *obj = p->object_at(object_index);
+    if (axis < 0 || axis > 2 || !std::isfinite(angle_rad))
+        throw Error("Invalid rotation");
+    const Vec3d    direction = axis == 0 ? Vec3d::UnitX() : (axis == 1 ? Vec3d::UnitY() : Vec3d::UnitZ());
+    const Matrix3d rotation  = Eigen::AngleAxisd(angle_rad, direction).toRotationMatrix();
+    for (ModelInstance *inst : obj->instances)
+        inst->rotate(rotation);
+    obj->invalidate_bounding_box();
+    obj->ensure_on_bed();
+    p->update_volume_state();
+    p->place_wipe_tower();
+}
+
+void Engine::drop_to_bed(int object_index)
+{
+    p->require_init();
+    ModelObject *obj = p->object_at(object_index);
+    obj->invalidate_bounding_box();
+    obj->ensure_on_bed();
+    p->update_volume_state();
+}
+
+void Engine::auto_orient(int object_index)
+{
+    p->require_init();
+    ModelObject *obj = p->object_at(object_index);
+    try {
+        orientation::orient(obj);
+    } catch (const std::exception &e) {
+        throw Error(e.what());
+    }
+    obj->invalidate_bounding_box();
+    obj->ensure_on_bed();
+    p->update_volume_state();
+    p->place_wipe_tower();
+}
+
+bool Engine::arrange()
+{
+    p->require_init();
+    return p->arrange_instances({});
+}
+
+} // namespace slicy

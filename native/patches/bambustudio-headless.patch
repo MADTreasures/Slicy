@@ -1,0 +1,330 @@
+diff --git a/src/libslic3r/CMakeLists.txt b/src/libslic3r/CMakeLists.txt
+index dfdbf67..09850a1 100644
+--- a/src/libslic3r/CMakeLists.txt
++++ b/src/libslic3r/CMakeLists.txt
+@@ -531,6 +531,29 @@ set(lisbslic3r_sources
+     ColorDecomposeRecipe.cpp
+ )
+ 
++if (SLICY_HEADLESS)
++    # Slicy (headless mobile build): no CAD import (OCCT), no texture/colour tooling
++    # (OpenCV, assimp), no SLA hollowing (OpenVDB) and no encrypted log sink (it needs
++    # the desktop HTTP stack).
++    list(REMOVE_ITEM lisbslic3r_sources
++        Format/STEP.cpp
++        Format/svg.cpp
++        Shape/TextShape.cpp
++        Shape/TextShape.hpp
++        Format/AssimpImport.cpp
++        Format/AssimpImport.hpp
++        TexturePainting.cpp
++        TextureToColor/TextureToColor.cpp
++        TextureToColor/TextureToColor.hpp
++        TextureToColor/ColorUtils.cpp
++        TextureToColor/ColorUtils.hpp
++        ObjColorUtils.cpp
++        LogSink.cpp
++        LogSink.hpp
++        SLA/Hollowing.cpp
++    )
++endif ()
++
+ if (APPLE)
+     list(APPEND lisbslic3r_sources
+ 			MacUtils.mm
+@@ -608,8 +631,10 @@ if(MSVC AND NOT DEFINED OpenCV_ARCH)
+     endif()
+     unset(_slic3r_gen_platform)
+ endif()
+-find_package(OpenCV REQUIRED core)
+-find_package(assimp REQUIRED)
++if (NOT SLICY_HEADLESS)
++    find_package(OpenCV REQUIRED core)
++    find_package(assimp REQUIRED)
++endif ()
+ cmake_policy(POP)
+ 
+ add_library(libslic3r_cgal STATIC
+@@ -706,6 +731,7 @@ target_compile_definitions(libslic3r PUBLIC -DUSE_TBB -DTBB_USE_CAPTURED_EXCEPTI
+ target_include_directories(libslic3r PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/TextureToColor PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+ target_include_directories(libslic3r PUBLIC ${EXPAT_INCLUDE_DIRS})
+ 
++if (NOT SLICY_HEADLESS)
+ # Find the OCCT and related libraries.
+ # CMAKE_PREFIX_PATH may be a list (e.g. after sibling dep probes); do not
+ # concatenate "/lib/cmake/occt" onto the whole list string.
+@@ -749,6 +775,7 @@ set(OCCT_LIBS
+     TKMath
+     TKernel
+ )
++endif ()
+ 
+ 
+ target_link_libraries(libslic3r
+@@ -774,12 +801,13 @@ target_link_libraries(libslic3r
+     ${OCCT_LIBS}
+     Clipper2
+     mcut
+-    opencv_world
+     ${_cgal_tgt}
+-    assimp::assimp
+     )
++if (NOT SLICY_HEADLESS)
++    target_link_libraries(libslic3r opencv_world assimp::assimp)
++endif ()
+ 
+-if(NOT WIN32)
++if(NOT WIN32 AND NOT SLICY_HEADLESS)
+     find_package(Freetype REQUIRED)
+     target_link_libraries(libslic3r Freetype::Freetype)
+     if (NOT APPLE)
+diff --git a/src/libslic3r/Format/STEP.hpp b/src/libslic3r/Format/STEP.hpp
+index 569680e..446430b 100644
+--- a/src/libslic3r/Format/STEP.hpp
++++ b/src/libslic3r/Format/STEP.hpp
+@@ -1,11 +1,18 @@
+ #ifndef slic3r_Format_STEP_hpp_
+ #define slic3r_Format_STEP_hpp_
++#ifndef SLICY_HEADLESS
+ #include "XCAFDoc_DocumentTool.hxx"
+ #include "XCAFApp_Application.hxx"
+ #include "XCAFDoc_ShapeTool.hxx"
++#endif
+ #include <boost/filesystem/path.hpp>
+ #include <boost/filesystem.hpp>
++#ifndef SLICY_HEADLESS
+ #include <Message_ProgressIndicator.hxx>
++#endif
++#include <functional>
++#include <string>
++#include <vector>
+ #include <atomic>
+ #include "libslic3r/Log.hpp"
+ 
+@@ -42,6 +49,7 @@ struct StepImportTreeNode
+     int                 component_count{0};
+ };
+ 
++#ifndef SLICY_HEADLESS
+ struct NamedSolid
+ {
+     NamedSolid(const TopoDS_Shape& s,
+@@ -55,6 +63,7 @@ struct NamedSolid
+     const std::string  object_key;
+     int tri_face_cout = 0;
+ };
++#endif
+ 
+ //BBS: Load an step file into a provided model.
+ extern bool load_step(const char *path, Model *model,
+@@ -91,6 +100,7 @@ private:
+     EncodedType m_encode_type = EncodedType::UTF8;
+ };
+ 
++#ifndef SLICY_HEADLESS
+ class StepProgressIncdicator : public Message_ProgressIndicator
+ {
+ public:
+@@ -146,6 +156,36 @@ private:
+     std::vector<std::string> m_unclosed_shells;
+     bool m_has_unit{false};
+ };
++#else // SLICY_HEADLESS
++// Slicy: STEP import needs OpenCASCADE, which is not part of the headless mobile build.
++// This placeholder keeps the Model API intact; loading a STEP file reports an error.
++class Step
++{
++public:
++    enum class Step_Status {
++        LOAD_SUCCESS,
++        LOAD_ERROR,
++        CANCEL,
++        MESH_SUCCESS,
++        MESH_ERROR
++    };
++    Step(fs::path path, ImportStepProgressFn = nullptr, StepIsUtf8Fn = nullptr) : m_path(path.string()) {}
++    Step(std::string path, ImportStepProgressFn = nullptr, StepIsUtf8Fn = nullptr) : m_path(std::move(path)) {}
++    Step_Status load() { return Step_Status::LOAD_ERROR; }
++    void dump_structure_tree() const {}
++    unsigned int get_triangle_num(double, double) { return 0; }
++    unsigned int get_triangle_num_tbb(double, double) { return 0; }
++    void clean_mesh_data() {}
++    Step_Status mesh(Model*, bool&, bool, double = 0.003, double = 0.5) { return Step_Status::MESH_ERROR; }
++    std::atomic<bool> m_stop_mesh{false};
++    void update_process(int, int, int, bool&) {}
++    const std::vector<std::string>& get_unclosed_shells() const { return m_unclosed_shells; }
++    bool has_unit() const { return false; }
++private:
++    std::string m_path;
++    std::vector<std::string> m_unclosed_shells;
++};
++#endif // SLICY_HEADLESS
+ 
+ }; // namespace Slic3r
+ 
+diff --git a/src/libslic3r/Log.cpp b/src/libslic3r/Log.cpp
+index 901e068..6cddb9c 100644
+--- a/src/libslic3r/Log.cpp
++++ b/src/libslic3r/Log.cpp
+@@ -16,7 +16,9 @@
+ #endif
+ 
+ #include "Log.hpp"
++#ifndef SLICY_HEADLESS
+ #include "LogSink.hpp"
++#endif
+ #include "Desensitize.hpp"
+ 
+ #include <atomic>
+@@ -119,15 +121,25 @@ static struct RunOnInit {
+ } g_RunOnInit;
+ 
+ namespace {
++#ifndef SLICY_HEADLESS
+ boost::shared_ptr<LogSink> g_log_sink;
+ boost::shared_ptr<LogSinkBackend> g_log_sink_backend;
++#else
++// Slicy: the host application installs its own Boost.Log sink (logcat / stderr); there is
++// no encrypted log file in the headless build.
++bool g_log_configured = false;
++#endif
+ // Folder given to set_log_path_and_level; later files go to the same place.
+ std::string g_log_dir;
+ } // namespace
+ 
+ bool is_log_trivial_valid()
+ {
++#ifndef SLICY_HEADLESS
+     return g_log_sink != nullptr;
++#else
++    return g_log_configured;
++#endif
+ }
+ 
+ namespace logging = boost::log;
+@@ -138,6 +150,13 @@ namespace attrs = boost::log::attributes;
+ void set_log_path_and_level(const std::string& log_dir, unsigned int level, const LogEncOptions& enc_options)
+ {
+     g_log_dir = log_dir;
++#ifdef SLICY_HEADLESS
++    (void) enc_options;
++    g_log_configured = true;
++    logging::add_common_attributes();
++    set_logging_level(level);
++    return;
++#else
+     // Also creates the log folder, so it runs before the early return below.
+     const std::string file = LogSinkUtil::get_log_filename_format(g_log_dir, enc_options);
+     g_log_sink_backend     = boost::make_shared<LogSinkBackend>(file, enc_options);
+@@ -156,14 +175,19 @@ void set_log_path_and_level(const std::string& log_dir, unsigned int level, cons
+ 
+ 	set_logging_level(level);
+ 	return;
++#endif
+ }
+ 
+ void update_log_sink(const LogEncOptions& enc_options)
+ {
++#ifndef SLICY_HEADLESS
+     if (g_log_sink_backend) {
+         const std::string file = LogSinkUtil::get_log_filename_format(g_log_dir, enc_options);
+         g_log_sink_backend->update_enc_option(file, enc_options);
+     }
++#else
++    (void) enc_options;
++#endif
+ }
+ 
+ std::string current_exception_message()
+@@ -182,8 +206,12 @@ std::string current_exception_message()
+ 
+ void flush_logs()
+ {
++#ifndef SLICY_HEADLESS
+ 	if (g_log_sink)
+ 		g_log_sink->flush();
++#else
++	boost::log::core::get()->flush();
++#endif
+ 
+ 	return;
+ }
+@@ -273,8 +301,10 @@ std::string kv_failed(std::string_view key) noexcept
+ bool log_enabled(LogLevel level)
+ {
+     // A record made while this thread is writing another one would deadlock on the sink's locks.
++#ifndef SLICY_HEADLESS
+     if (LogSinkBackend::is_consuming_on_this_thread())
+         return false;
++#endif
+     return static_cast<boost::log::trivial::severity_level>(level) >= logSeverity.load(std::memory_order_relaxed);
+ }
+ 
+diff --git a/src/libslic3r/Thread.cpp b/src/libslic3r/Thread.cpp
+index 3030b6d..f4489f2 100644
+--- a/src/libslic3r/Thread.cpp
++++ b/src/libslic3r/Thread.cpp
+@@ -12,6 +12,11 @@
+ #include <thread>
+ #include <tbb/parallel_for.h>
+ #include <tbb/task_arena.h>
++#ifdef SLICY_HEADLESS
++#include <algorithm>
++#include <chrono>
++#include <tbb/global_control.h>
++#endif
+ 
+ #include "Thread.hpp"
+ #include "Utils.hpp"
+@@ -221,6 +226,11 @@ void name_tbb_thread_pool_threads_set_locale()
+ //	const size_t nthreads_hw = std::thread::hardware_concurrency();
+ 	const size_t nthreads_hw = tbb::this_task_arena::max_concurrency();
+ 	size_t       nthreads    = nthreads_hw;
++#ifdef SLICY_HEADLESS
++	// A limit set with tbb::global_control does not show in max_concurrency(). Waiting below
++	// for more threads than are allowed to run would never end.
++	nthreads = std::max<size_t>(1, std::min(nthreads, tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism)));
++#endif
+ 
+ #ifdef SLIC3R_PROFILE
+ 	// Shiny profiler is not thread safe, thus disable parallelization.
+@@ -243,7 +253,12 @@ void name_tbb_thread_pool_threads_set_locale()
+     			cv.notify_all();
+         	} else {
+         		// Wait for the last thread to wake the others.
++#ifdef SLICY_HEADLESS
++			    // ... but not forever: fewer threads than expected may show up.
++			    cv.wait_for(lk, std::chrono::milliseconds(200), [&nthreads_running, nthreads]{return nthreads_running == nthreads;});
++#else
+ 			    cv.wait(lk, [&nthreads_running, nthreads]{return nthreads_running == nthreads;});
++#endif
+         	}
+         	auto thread_id = std::this_thread::get_id();
+ 			if (thread_id == master_thread_id) {
+diff --git a/src/slic3r/Utils/ColorSpaceConvert.cpp b/src/slic3r/Utils/ColorSpaceConvert.cpp
+index 176bd29..8e8220e 100644
+--- a/src/slic3r/Utils/ColorSpaceConvert.cpp
++++ b/src/slic3r/Utils/ColorSpaceConvert.cpp
+@@ -2,7 +2,9 @@
+ 
+ #include <algorithm>
+ #include <boost/algorithm/string.hpp>
++#ifndef SLICY_HEADLESS
+ #include <wx/colordlg.h>
++#endif
+ #include <cmath>
+ 
+ const static float param_13 = 1.0f / 3.0f;
+@@ -236,6 +238,7 @@ float DeltaE76(float l1, float a1, float b1, float l2, float a2, float b2)
+     return std::sqrt(std::pow((l1 - l2), 2) + std::pow((a1 - a2), 2) + std::pow((b1 - b2), 2));
+ }
+ 
++#ifndef SLICY_HEADLESS
+ std::string color_to_string(const wxColour &color)
+ {
+     std::string str = std::to_string(color.Red()) + "," + std::to_string(color.Green()) + "," + std::to_string(color.Blue()) + "," + std::to_string(color.Alpha());
+@@ -252,3 +255,4 @@ wxColour string_to_wxColor(const std::string &str)
+     }
+     return color;
+ };
++#endif // SLICY_HEADLESS

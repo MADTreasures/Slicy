@@ -1,0 +1,44 @@
+package io.github.madtreasures.slicy
+
+import android.app.Application
+import android.content.res.Configuration
+import io.github.madtreasures.slicy.core.EngineRepository
+import io.github.madtreasures.slicy.core.Prefs
+import io.github.madtreasures.slicy.core.PrinterRepository
+import io.github.madtreasures.slicy.core.PrinterStore
+
+/**
+ * The app has no account, no analytics and no server of its own. Everything it knows lives in
+ * these objects and in the app's private storage.
+ */
+class SlicyApp : Application() {
+    lateinit var prefs: Prefs
+        private set
+    lateinit var engine: EngineRepository
+        private set
+    lateinit var printers: PrinterRepository
+        private set
+
+    private var language = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        engine = EngineRepository(this, prefs)
+        printers = PrinterRepository(this, prefs, PrinterStore(this))
+        language = currentLanguage(resources.configuration)
+        engine.start()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val now = currentLanguage(newConfig)
+        if (now != language) {
+            language = now
+            engine.onLanguageChanged()
+        }
+    }
+
+    private fun currentLanguage(configuration: Configuration): String =
+        if (configuration.locales.isEmpty) "" else configuration.locales[0].language
+}

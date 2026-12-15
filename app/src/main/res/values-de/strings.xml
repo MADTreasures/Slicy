@@ -1,0 +1,315 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- general -->
+    <string name="open_with_label">Mit Slicy slicen</string>
+    <string name="notification_channel_work">Laufende Aufgaben</string>
+    <string name="work_slicing">Slicen …</string>
+    <string name="work_sending">Senden an den Drucker …</string>
+    <string name="action_add">Hinzufügen</string>
+    <string name="action_arrange">Anordnen</string>
+    <string name="action_back">Zurück</string>
+    <string name="action_cancel">Abbrechen</string>
+    <string name="action_clear_plate">Platte leeren</string>
+    <string name="action_close">Schließen</string>
+    <string name="action_delete">Von der Platte entfernen</string>
+    <string name="action_deselect">Auswahl aufheben</string>
+    <string name="action_more">Mehr</string>
+    <string name="action_ok">OK</string>
+    <string name="action_open_file">Datei öffnen</string>
+    <string name="action_reset">Zurücksetzen</string>
+    <string name="action_reset_view">Ansicht zurücksetzen</string>
+    <string name="action_save_file">Datei speichern</string>
+    <string name="action_send">An Drucker senden</string>
+    <string name="action_show_result">Ergebnis zeigen</string>
+    <string name="action_slice">Slicen</string>
+    <string name="action_take_over">Übernehmen</string>
+
+    <!-- notices and errors -->
+    <string name="notice_cancelled">Abgebrochen</string>
+    <string name="notice_busy">Bitte warten, bis die laufende Aufgabe fertig ist</string>
+    <string name="notice_not_all_inside">Nicht alles liegt vollständig auf der Druckplatte</string>
+    <string name="notice_copies_limited">Die Platte ist voll: Anzahl auf %1$d begrenzt</string>
+    <string name="notice_arrange_no_room">Nicht alle Objekte passen auf die Druckplatte</string>
+    <string name="notice_file_saved">Datei gespeichert</string>
+    <string name="notice_file_not_saved">Die Datei konnte nicht gespeichert werden</string>
+    <string name="error_generic">Etwas ist schiefgegangen</string>
+    <string name="error_empty_plate">Die Druckplatte ist leer</string>
+    <string name="error_outside_plate">Ein Objekt liegt nicht vollständig auf der Druckplatte</string>
+    <string name="error_validation">So lässt sich das nicht drucken</string>
+    <string name="error_slicing">Slicen fehlgeschlagen</string>
+    <string name="error_export">Die Druckdatei konnte nicht geschrieben werden</string>
+    <string name="error_file">Die Datei konnte nicht gelesen werden</string>
+    <string name="error_file_type">Das ist keine STL-, 3MF- oder OBJ-Datei</string>
+    <string name="error_file_empty">Die Datei enthält kein druckbares Objekt.</string>
+    <string name="error_file_sliced">Das ist eine fertige Druckdatei: Sie enthält nur noch die Bahnen für den Drucker und kein Modell mehr. Zum Slicen wird die ursprüngliche STL- oder 3MF-Datei gebraucht.</string>
+    <string name="error_memory">Nicht genug Arbeitsspeicher</string>
+
+    <!-- start -->
+    <string name="starting_title">Slicer wird vorbereitet</string>
+    <string name="starting_text">Beim ersten Start werden die Drucker- und Filamentprofile entpackt. Das dauert einen Moment.</string>
+    <string name="failed_title">Der Slicer konnte nicht gestartet werden</string>
+    <string name="failed_text">Ohne ihn kann die App nicht arbeiten. Oft hilft es, die App oder das Telefon neu zu starten; sonst Speicherplatz freigeben.</string>
+    <string name="busy_slicing">Slicen</string>
+    <string name="busy_opening">Datei wird gelesen</string>
+    <string name="busy_importing">Objekte werden platziert</string>
+    <string name="busy_arranging">Anordnen</string>
+    <string name="busy_working">Einen Moment …</string>
+    <string name="busy_cancelling">Wird abgebrochen …</string>
+
+    <!-- opening files -->
+    <string name="import_summary">Objekte: %1$d · Dreiecke: %2$s</string>
+    <string name="import_made_for">Erstellt für: %1$s</string>
+    <string name="import_which_plate">Welche Platte?</string>
+    <string name="import_all_plates">Alle Platten</string>
+    <string name="import_plate">Platte %1$d · Objekte: %2$d</string>
+    <string name="import_use_filaments">Filamente der Datei übernehmen</string>
+    <string name="import_use_settings">Druckeinstellungen der Datei übernehmen (%1$d geändert)</string>
+    <string name="import_unit_meters">Das Objekt ist winzig. Vermutlich stehen die Maße in der Datei in Metern statt in Millimetern.</string>
+    <string name="import_unit_inches">Das Objekt ist sehr klein. Vermutlich stehen die Maße in der Datei in Zoll statt in Millimetern.</string>
+    <string name="import_convert_meters">Aus Metern umrechnen</string>
+    <string name="import_convert_inches">Aus Zoll umrechnen</string>
+
+    <!-- workspace -->
+    <string name="preview_title">Druckvorschau</string>
+    <string name="view_failed">Die 3D-Ansicht funktioniert auf diesem Gerät nicht: %1$s</string>
+    <string name="clear_plate_title">Platte leeren?</string>
+    <string name="clear_plate_text">Alle Objekte werden von der Platte entfernt. Die Dateien selbst bleiben unverändert.</string>
+    <string name="empty_title">STL- oder 3MF-Datei öffnen</string>
+    <string name="empty_text">Das Modell wird auf diesem Telefon für den H2D vorbereitet und über das eigene WLAN an den Drucker gesendet. Nichts verlässt das eigene Netz.</string>
+    <string name="legend_left_limit">Grenze der linken Düse</string>
+    <string name="legend_right_limit">Grenze der rechten Düse</string>
+    <string name="nozzle_left">Linke Düse</string>
+    <string name="nozzle_right">Rechte Düse</string>
+    <string name="plate_cool">Cool Plate (kalte Platte)</string>
+    <string name="plate_engineering">Engineering Plate (technische Platte)</string>
+    <string name="plate_high_temp">High Temp Plate (glattes PEI)</string>
+    <string name="plate_textured">Texturierte PEI-Platte</string>
+    <string name="plate_supertack">Cool Plate SuperTack</string>
+
+    <!-- an object on the plate -->
+    <string name="object_unnamed">Objekt</string>
+    <string name="object_size">%1$s × %2$s × %3$s mm</string>
+    <string name="object_outside">Dieses Objekt liegt nicht vollständig auf der Druckplatte oder außerhalb des Bereichs, den seine Düse erreicht.</string>
+    <string name="object_copies">Anzahl</string>
+    <string name="object_copies_hint">Die Exemplare werden automatisch nebeneinander platziert.</string>
+    <string name="object_lay_flat">Ausrichten</string>
+    <string name="object_rotate">%1$s +%2$d°</string>
+    <string name="object_scale">Größe</string>
+    <string name="object_scale_hint">Größe in Prozent des Originals.</string>
+    <string name="object_filament">Filament</string>
+    <string name="object_multicolor">mehrfarbiges Objekt</string>
+
+    <!-- preview -->
+    <string name="preview_layer">Schicht %1$d / %2$d · %3$s mm</string>
+    <string name="preview_time">Druckzeit</string>
+    <string name="preview_filament">Filament</string>
+    <string name="preview_layers">Schichten</string>
+    <string name="preview_not_printable">Dieses Ergebnis lässt sich nicht drucken.</string>
+    <string name="preview_no_paths">Die Vorschau der Druckbahnen passt nicht in den Speicher dieses Geräts. Die Druckdatei ist trotzdem vollständig.</string>
+    <string name="preview_filament_changes">Filamentwechsel: %1$d</string>
+    <string name="preview_color_by_filament">Filamentfarben</string>
+
+    <!-- settings -->
+    <string name="settings_none">Für das aktuelle Profil gibt es hier nichts einzustellen.</string>
+    <string name="settings_printer_default">Wie im Druckerprofil</string>
+    <string name="settings_on">Ein</string>
+    <string name="settings_off">Aus</string>
+    <string name="settings_modified">geändert</string>
+    <string name="settings_default_is">Vorgabe: %1$s</string>
+    <string name="settings_range">Erlaubt: %1$s bis %2$s</string>
+    <string name="settings_min">Mindestens %1$s</string>
+    <string name="settings_max">Höchstens %1$s</string>
+    <string name="settings_invalid">Kein gültiger Wert</string>
+    <string name="settings_out_of_range">Außerhalb des erlaubten Bereichs</string>
+    <string name="settings_reset_one">Zurück auf %1$s</string>
+    <string name="process_title">Druckeinstellungen</string>
+    <string name="process_essentials">Wichtigstes</string>
+    <string name="process_profile">Profil</string>
+    <string name="process_layer_height">Schichthöhe %1$s mm</string>
+    <string name="process_change_warning">Beim Wechsel des Profils gehen die geänderten Einstellungen verloren.</string>
+    <string name="reset_title">Einstellungen zurücksetzen?</string>
+    <string name="reset_process_text">Alle Druckeinstellungen erhalten wieder die Werte des Profils.</string>
+    <string name="reset_filament_text">Alle Einstellungen dieses Filaments erhalten wieder die Werte seines Profils.</string>
+    <string name="machine_title">Düsen und Druckplatte</string>
+    <string name="machine_printer_differs">Der Drucker meldet andere Düsen:\n%1$s</string>
+    <string name="machine_nozzle_diameter">Düsengröße</string>
+    <string name="machine_nozzle_size">%1$s-mm-Düse</string>
+    <string name="machine_nozzle_hint">Die Größe gilt für beide Düsen. Sie muss zu den eingebauten Düsen passen.</string>
+    <string name="machine_nozzle_kind">Düsenart</string>
+    <string name="machine_nozzle">Düse</string>
+    <string name="machine_plate">Druckplatte</string>
+    <string name="machine_plate_hint">Die Art der Platte bestimmt die Betttemperatur und die ersten Schichten. Sie muss zur eingelegten Platte passen.</string>
+    <string name="filaments_title">Filamente</string>
+    <string name="filaments_summary">%1$d Filamente · %2$s</string>
+    <string name="filaments_intro">Die Filamente, mit denen gedruckt wird. Bei mehreren Filamenten kann jedes Objekt sein eigenes bekommen.</string>
+    <string name="filament_settings">Filament-Einstellungen</string>
+    <string name="filament_add">Filament hinzufügen</string>
+    <string name="filament_remove_last">Letztes entfernen</string>
+    <string name="filament_in_printer">Im Drucker eingelegt</string>
+    <string name="filament_sync_title">Filamente des Druckers übernehmen?</string>
+    <string name="filament_sync_text">Die Filamentliste wird durch die im Drucker eingelegten Spulen ersetzt. Objekte behalten ihre Filamentnummer.</string>
+    <string name="filament_number">Filament %1$d</string>
+    <string name="filament_material">Material</string>
+    <string name="filament_color">Farbe</string>
+    <string name="filament_color_code">Farbcode</string>
+    <string name="filament_nozzle">Gedruckt mit</string>
+    <string name="filament_nozzle_hint">Die Spule muss auf der Seite dieser Düse eingelegt sein.</string>
+    <string name="filament_search">Suchen</string>
+
+    <!-- printers -->
+    <string name="printer_title">Drucker</string>
+    <string name="printer_add">Drucker hinzufügen</string>
+    <string name="printer_edit">Drucker bearbeiten</string>
+    <string name="printer_none">Noch ist kein Drucker eingerichtet. Die App findet Drucker im selben WLAN; die IP-Adresse lässt sich auch von Hand eingeben.</string>
+    <string name="printer_saved">Meine Drucker</string>
+    <string name="printer_help_title">Das braucht der Drucker</string>
+    <string name="printer_help_text">1. Am Bildschirm des Druckers in den Einstellungen den Modus „Nur LAN“ (LAN Only) einschalten. Der Drucker verbindet sich dann nicht mehr mit der Bambu-Lab-Cloud.\n2. Auf derselben Seite den Entwicklermodus (Developer Mode) einschalten. Ohne ihn nimmt der Drucker Druckaufträge nur von Bambu Labs eigener Software an.\n3. Dort stehen auch die IP-Adresse und der Zugangscode, nach denen diese App fragt.\n4. Einen USB-Stick in den Drucker stecken: Darauf wird die Druckdatei abgelegt, bevor der Druck beginnt.\n5. Telefon und Drucker müssen im selben WLAN sein.</string>
+    <string name="printer_help_privacy">Die App spricht direkt mit dem Drucker und nur innerhalb des eigenen Netzes. Der Zugangscode wird verschlüsselt auf diesem Telefon gespeichert.</string>
+    <string name="printer_not_developer_mode">Der Drucker nimmt keine Befehle dieser App an: Der Entwicklermodus ist ausgeschaltet. Er findet sich in den Einstellungen des Druckers beim Modus „Nur LAN“.</string>
+    <string name="printer_no_storage">Im Drucker steckt kein USB-Stick. Er wird gebraucht, um Druckdateien zu senden.</string>
+    <string name="printer_bad_storage">Der Drucker kann seinen USB-Stick nicht beschreiben. Er ist möglicherweise defekt, voll oder für den Drucker unpassend formatiert.</string>
+    <string name="printer_messages">Der Drucker meldet: %1$s. Was das bedeutet, zeigt sein Bildschirm.</string>
+    <string name="printer_filaments">Filamente im Drucker</string>
+    <string name="printer_firmware">Firmware %1$s</string>
+    <string name="printer_wifi">WLAN %1$s</string>
+    <string name="printer_remove">Drucker entfernen</string>
+    <string name="printer_remove_text">„%1$s“ wird aus dieser App entfernt. Am Drucker selbst ändert sich nichts.</string>
+
+    <!-- connection -->
+    <string name="link_closed">Nicht verbunden</string>
+    <string name="link_connect">Verbinden</string>
+    <string name="link_connecting">Verbindung wird aufgebaut …</string>
+    <string name="link_unreachable">Der Drucker antwortet unter %1$s nicht. Ist er eingeschaltet und im selben WLAN wie dieses Telefon?</string>
+    <string name="link_access_code">Der Drucker lehnt den Zugangscode ab. Den aktuellen Code zeigt der Bildschirm des Druckers.</string>
+    <string name="link_certificate_unknown">Die App kann nicht prüfen, ob dieses Gerät ein Bambu-Lab-Drucker ist: Sein Zertifikat ist unbekannt.</string>
+    <string name="link_certificate_changed">Das Gerät weist sich anders aus als bisher: Sein Zertifikat hat sich geändert.</string>
+    <string name="link_serial_mismatch">Unter dieser Adresse meldet sich ein Drucker mit einer anderen Seriennummer: %1$s.</string>
+    <string name="link_not_local">Das ist keine Adresse eines Heimnetzes. Die App verbindet sich nur mit Geräten im lokalen Netz.</string>
+    <string name="link_connection_lost">Die Verbindung ist abgebrochen.</string>
+    <string name="link_failed">Die Verbindung ist fehlgeschlagen.</string>
+    <string name="link_failed_detail">Die Verbindung ist fehlgeschlagen: %1$s</string>
+    <string name="link_permission">Möglicherweise blockiert Android den Zugriff: in den App-Einstellungen unter Berechtigungen den Zugriff auf Geräte im lokalen Netzwerk erlauben.</string>
+    <string name="link_retrying">Die App versucht es weiter.</string>
+    <string name="link_retry">Jetzt versuchen</string>
+
+    <!-- what the printer is doing -->
+    <string name="state_unknown">Warte auf den Status des Druckers …</string>
+    <string name="state_idle">Bereit</string>
+    <string name="state_preparing">Druck wird vorbereitet</string>
+    <string name="state_printing">Druckt</string>
+    <string name="state_paused">Pausiert</string>
+    <string name="state_finished">Druck fertig</string>
+    <string name="state_failed">Letzter Druck abgebrochen oder fehlgeschlagen</string>
+    <string name="print_layer">Schicht %1$d / %2$d</string>
+    <string name="print_remaining">noch %1$s</string>
+    <string name="print_temperature">%1$s %2$d °C</string>
+    <string name="print_bed">Bett</string>
+    <string name="print_chamber">Kammer</string>
+    <string name="print_pause">Pausieren</string>
+    <string name="print_resume">Fortsetzen</string>
+    <string name="print_stop">Druck abbrechen</string>
+    <string name="print_stop_title">Druck abbrechen?</string>
+    <string name="print_stop_text">Der Druck lässt sich danach nicht fortsetzen.</string>
+    <string name="tray_ams">AMS %1$s</string>
+    <string name="tray_ams_ht">AMS HT %1$s</string>
+    <string name="tray_slot">%1$s · Fach %2$d</string>
+    <string name="tray_external">Externe Spule</string>
+    <string name="tray_external_left">Externe Spule links</string>
+    <string name="tray_external_right">Externe Spule rechts</string>
+    <string name="tray_empty">leer</string>
+    <string name="tray_unknown">unbekannt</string>
+
+    <!-- certificates -->
+    <string name="certificate_show">Zertifikat ansehen</string>
+    <string name="certificate_title">Diesem Gerät vertrauen?</string>
+    <string name="certificate_text">Das Gerät unter %1$s weist sich mit einem Zertifikat aus, das die App nicht auf Bambu Lab zurückführen kann. Wenn das sicher der eigene Drucker ist, kann das Zertifikat akzeptiert werden. Die App merkt es sich und warnt, falls es sich einmal ändert.</string>
+    <string name="certificate_changed_title">Das Zertifikat hat sich geändert</string>
+    <string name="certificate_changed_text">Das Gerät unter %1$s weist sich mit einem anderen Zertifikat aus als dem bisher akzeptierten. Das passiert nach einem Firmware-Update oder dem Zurücksetzen des Druckers – oder wenn ein anderes Gerät an seiner Stelle antwortet. Das neue Zertifikat nur akzeptieren, wenn das sicher der eigene Drucker ist.</string>
+    <string name="certificate_serial">Seriennummer im Zertifikat: %1$s</string>
+    <string name="certificate_fingerprint">Fingerabdruck (SHA-256):</string>
+    <string name="certificate_accept">Akzeptieren</string>
+
+    <!-- adding a printer -->
+    <string name="form_title">Verbindung</string>
+    <string name="form_ip">IP-Adresse</string>
+    <string name="form_ip_hint">z. B. 192.168.1.50 – steht in den Netzwerk-Einstellungen des Druckers</string>
+    <string name="form_ip_invalid">Bitte die IP-Adresse des Druckers eingeben, zum Beispiel 192.168.1.50.</string>
+    <string name="form_code">Zugangscode</string>
+    <string name="form_code_hint">steht am Bildschirm des Druckers beim Modus „Nur LAN“</string>
+    <string name="form_code_missing">Bitte den Zugangscode eingeben.</string>
+    <string name="form_serial">Seriennummer (optional)</string>
+    <string name="form_serial_hint">liest die App normalerweise selbst vom Drucker</string>
+    <string name="form_serial_missing">Bitte die Seriennummer des Druckers eingeben. Sie steht in den Einstellungen des Druckers bei den Geräteinformationen.</string>
+    <string name="form_name">Name (optional)</string>
+    <string name="form_other_model">Das ist ein %1$s. Die App bereitet Drucke nur für den H2D vor und sendet nicht an andere Modelle.</string>
+    <string name="form_save">Prüfen und speichern</string>
+    <string name="form_checking">Drucker wird gefragt …</string>
+    <string name="discovery_title">Im WLAN gefunden</string>
+    <string name="discovery_known">bereits eingerichtet</string>
+    <string name="discovery_cloud">Modus „Nur LAN“ ist aus</string>
+    <string name="discovery_failed">Die Suche ist gerade nicht möglich. Ist das WLAN eingeschaltet? Die IP-Adresse lässt sich auch unten eingeben.</string>
+    <string name="discovery_searching">Suche nach Druckern … Erscheint keiner, die IP-Adresse unten eingeben.</string>
+    <string name="discovery_pick">Einen Drucker antippen, um seine Adresse zu übernehmen.</string>
+
+    <!-- sending -->
+    <string name="send_title">An Drucker senden</string>
+    <string name="send_nothing">Es wurde noch nichts gesliced.</string>
+    <string name="send_no_printer">Noch ist kein Drucker eingerichtet.</string>
+    <string name="send_offline">Der Drucker ist nicht verbunden. Ein Tipp auf den Drucker zeigt, warum.</string>
+    <string name="send_printer_busy">Der Drucker ist gerade mit einem Druck beschäftigt. Ein neuer Auftrag lässt sich erst danach senden.</string>
+    <string name="send_other_model">Diese Datei wurde für den %1$s erstellt, der Drucker ist aber ein %2$s.</string>
+    <string name="send_nozzle_size">Erstellt für %1$s-mm-Düsen, im Drucker sitzt aber eine %2$s-mm-Düse. Die Düsengröße unter „Düsen und Druckplatte“ anpassen und neu slicen.</string>
+    <string name="send_nozzle_differs">Im Drucker sitzen andere Düsen, als unter „Düsen und Druckplatte“ eingestellt sind – der Drucker meldet: %1$s. Der Druck kann trotzdem gelingen, Fluss und Tempo sind aber nicht darauf abgestimmt.</string>
+    <string name="send_filament_missing">Für mindestens ein Filament ist keine Spule im Drucker. Eine passende Spule einlegen oder unten eine auswählen.</string>
+    <string name="send_filaments">Spulen</string>
+    <string name="send_options">Vor dem Druck</string>
+    <string name="send_bed_leveling">Druckbett vermessen</string>
+    <string name="send_bed_leveling_hint">Der Drucker vermisst die Platte, damit die erste Schicht gleichmäßig haftet.</string>
+    <string name="send_flow_calibration">Flussdynamik kalibrieren</string>
+    <string name="send_flow_calibration_hint">Der Drucker misst, wie das Filament fließt – für sauberere Ecken und Nähte.</string>
+    <string name="send_nozzle_offset">Düsenversatz kalibrieren</string>
+    <string name="send_nozzle_offset_hint">Der Drucker misst den Versatz zwischen seinen beiden Düsen. Sinnvoll nach einem Düsenwechsel.</string>
+    <string name="send_timelapse">Zeitraffer aufnehmen</string>
+    <string name="send_start">Senden und drucken</string>
+    <string name="send_note">Die Datei wird über das eigene WLAN auf den USB-Stick im Drucker übertragen, danach startet der Druck sofort. Bitte vorher sicherstellen, dass die Druckplatte leer ist.</string>
+    <string name="send_choose_spool">Spule für Filament %1$d (%2$s)</string>
+    <string name="send_no_spools">Der Drucker meldet keine Spule für diese Düse.</string>
+    <string name="send_spool_none">keine passende Spule – zum Auswählen tippen</string>
+    <string name="send_spool_from">aus %1$s: %2$s</string>
+    <string name="send_spool_unknown">Der Drucker weiß nicht, was auf dieser Spule ist.</string>
+    <string name="send_spool_other_material">Auf dieser Spule ist %1$s, erstellt wurde der Druck aber für %2$s.</string>
+    <string name="send_uploading">Datei wird gesendet</string>
+    <string name="send_progress">%1$s von %2$s</string>
+    <string name="send_starting">Druck wird gestartet</string>
+    <string name="send_starting_text">Die Datei ist auf dem Drucker. Warte auf die Bestätigung des Druckers …</string>
+    <string name="send_done">Der Druck ist gestartet</string>
+    <string name="send_done_text">Der Drucker hat den Auftrag angenommen. Er heizt jetzt auf und kalibriert, danach druckt er.</string>
+    <string name="send_failed">Das hat nicht geklappt</string>
+    <string name="send_failed_access_code">Der Drucker hat den Zugangscode abgelehnt. Den aktuellen Code zeigt der Bildschirm des Druckers; in den Drucker-Einstellungen dieser App lässt er sich korrigieren.</string>
+    <string name="send_failed_storage">Der Drucker konnte die Datei nicht speichern. Steckt ein USB-Stick im Drucker, und ist darauf noch Platz?</string>
+    <string name="send_failed_connection">Die Verbindung zum Drucker ist abgebrochen. Bitte vor einem neuen Versuch am Drucker nachsehen, was passiert ist.</string>
+    <string name="send_failed_not_signed">Der Drucker ignoriert den Startbefehl, weil der Entwicklermodus ausgeschaltet ist. Ihn in den Einstellungen des Druckers (beim Modus „Nur LAN“) einschalten und erneut senden. Die Datei liegt bereits auf dem USB-Stick und lässt sich auch direkt am Drucker starten.</string>
+    <string name="send_failed_refused">Der Drucker hat den Druck abgelehnt.</string>
+    <string name="send_failed_no_answer">Die Datei ist auf dem Drucker, er hat den Start aber nicht bestätigt. Bitte am Drucker nachsehen: Vielleicht läuft der Druck; sonst lässt sich die Datei dort vom USB-Stick starten.</string>
+    <string name="send_show_printer">Drucker anzeigen</string>
+    <string name="option_auto">Automatisch</string>
+    <string name="option_auto_detail">der Drucker entscheidet, ob es nötig ist</string>
+    <string name="option_on">Ein</string>
+    <string name="option_off">Aus</string>
+
+    <!-- about -->
+    <string name="about_title">Über die App</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_summary">Slicy bereitet STL- und 3MF-Dateien direkt auf dem Telefon für den Bambu Lab H2D vor und sendet sie über das lokale Netz an den Drucker – ohne PC und ohne Cloud.</string>
+    <string name="about_privacy_title">Die Daten bleiben hier</string>
+    <string name="about_privacy_text">• Modelle werden auf diesem Telefon gesliced. Keine Datei, keine Einstellung und keine Statistik geht an irgendeinen Server.\n• Die App enthält keine Werbung, keine Nutzungsanalyse und keine Absturzberichte.\n• Netzwerkverbindungen gibt es nur zum eingerichteten Drucker – und nur, wenn seine Adresse zu einem lokalen Netz gehört. Die Verbindungen sind verschlüsselt.\n• Der Zugangscode des Druckers wird verschlüsselt auf diesem Telefon gespeichert. Die Daten der App sind vom Cloud-Backup von Android ausgenommen.\n• Android verlangt die Berechtigung „Internet“ für jede Netzwerkverbindung, auch im Heimnetz; für etwas anderes nutzt die App sie nicht.</string>
+    <string name="about_engine_title">Slicing-Engine</string>
+    <string name="about_engine_text">Gesliced wird mit der Engine von Bambu Studio %1$s (libslic3r) und den Profilen von Bambu Lab für den H2D. Sie läuft vollständig in dieser App.</string>
+    <string name="about_license_title">Lizenz</string>
+    <string name="about_license_text">Slicy ist freie Software unter der GNU Affero General Public License, Version 3. Wer die App erhält, hat Anspruch auf den vollständigen Quelltext; er gehört zu dem Projekt, aus dem die App gebaut wurde. Die App wird ohne jede Gewährleistung bereitgestellt.</string>
+    <string name="about_source">Quelltext</string>
+    <string name="about_license_show">Lizenztext</string>
+    <string name="about_notices_show">Bestandteile und ihre Lizenzen</string>
+    <string name="about_disclaimer_title">Ein unabhängiges Projekt</string>
+    <string name="about_disclaimer_text">Slicy ist kein Produkt von Bambu Lab und steht in keiner Verbindung zu Bambu Lab. „Bambu Lab“, „Bambu Studio“ und „H2D“ sind Namen ihrer jeweiligen Inhaber. Nutzung auf eigene Gefahr: vor dem Druck immer die Vorschau prüfen und einen laufenden Drucker nicht unbeaufsichtigt lassen.</string>
+</resources>

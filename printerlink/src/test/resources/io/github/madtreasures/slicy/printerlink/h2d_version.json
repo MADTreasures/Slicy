@@ -1,0 +1,10 @@
+{
+  "info": {
+    "command": "get_version",
+    "sequence_id": "1002",
+    "module": [
+      { "name": "ota", "product_name": "Bambu Lab H2D", "sw_ver": "01.02.00.00", "sn": "094TEST000000001", "visible": true },
+      { "name": "n3f/0", "product_name": "AMS 2 Pro (1)", "sw_ver": "02.00.19.47", "visible": true }
+    ]
+  }
+}

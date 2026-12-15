@@ -1,0 +1,550 @@
+// JNI bridge between the Android app (class io.github.madtreasures.slicy.engine.NativeEngine)
+// and the slicing core (slicy_core.hpp).
+//
+// The app calls the engine from one dedicated thread. Progress callbacks may arrive on
+// worker threads of the engine, so they attach to the Java VM when needed.
+#include <jni.h>
+
+#include <cstring>
+#include <memory>
+#include <new>
+#include <string>
+#include <vector>
+
+#include "slicy_core.hpp"
+
+namespace {
+
+const char *const kEngineClass    = "io/github/madtreasures/slicy/engine/NativeEngine";
+const char *const kExceptionClass = "io/github/madtreasures/slicy/engine/EngineException";
+const char *const kMeshClass      = "io/github/madtreasures/slicy/engine/MeshData";
+const char *const kToolpathClass  = "io/github/madtreasures/slicy/engine/ToolpathData";
+const char *const kListenerClass  = "io/github/madtreasures/slicy/engine/ProgressListener";
+
+JavaVM   *g_vm              = nullptr;
+jclass    g_exception_class = nullptr;
+jmethodID g_exception_ctor  = nullptr;
+jclass    g_mesh_class      = nullptr;
+jmethodID g_mesh_ctor       = nullptr;
+jclass    g_toolpath_class  = nullptr;
+jmethodID g_toolpath_ctor   = nullptr;
+jmethodID g_listener_method = nullptr;
+
+// The engine lives as long as the process and is never destroyed on purpose. At the end of a
+// process its destructor would run among those of libslic3r's own static objects, in an order
+// that libslic3r is not made for: a model that is released then asks a helper thread to remove
+// its backup, and that thread is gone already.
+slicy::Engine *g_engine = nullptr;
+
+// The Android NDK and the JDK declare a few things slightly differently. The bridge is also
+// built for the PC, where the tests run the engine in a desktop Java VM.
+jint attach_current_thread(JNIEnv **env)
+{
+#ifdef __ANDROID__
+    return g_vm->AttachCurrentThread(env, nullptr);
+#else
+    return g_vm->AttachCurrentThread(reinterpret_cast<void **>(env), nullptr);
+#endif
+}
+
+slicy::Engine &engine()
+{
+    if (!g_engine)
+        g_engine = new slicy::Engine();
+    return *g_engine;
+}
+
+// --- strings ------------------------------------------------------------------------------
+// JNI's own UTF-8 functions use "modified UTF-8", which is not valid UTF-8 for characters
+// outside the basic multilingual plane. Convert from / to UTF-16 here instead.
+
+std::string to_utf8(JNIEnv *env, jstring text)
+{
+    std::string out;
+    if (text == nullptr)
+        return out;
+    const jsize  length = env->GetStringLength(text);
+    const jchar *chars  = env->GetStringChars(text, nullptr);
+    if (chars == nullptr)
+        return out;
+    out.reserve(size_t(length) * 3);
+    for (jsize i = 0; i < length; ++i) {
+        uint32_t c = chars[i];
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < length && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (uint32_t(chars[i + 1]) - 0xDC00);
+            ++i;
+        } else if (c >= 0xD800 && c <= 0xDFFF) {
+            c = 0xFFFD; // lone surrogate
+        }
+        if (c < 0x80) {
+            out.push_back(char(c));
+        } else if (c < 0x800) {
+            out.push_back(char(0xC0 | (c >> 6)));
+            out.push_back(char(0x80 | (c & 0x3F)));
+        } else if (c < 0x10000) {
+            out.push_back(char(0xE0 | (c >> 12)));
+            out.push_back(char(0x80 | ((c >> 6) & 0x3F)));
+            out.push_back(char(0x80 | (c & 0x3F)));
+        } else {
+            out.push_back(char(0xF0 | (c >> 18)));
+            out.push_back(char(0x80 | ((c >> 12) & 0x3F)));
+            out.push_back(char(0x80 | ((c >> 6) & 0x3F)));
+            out.push_back(char(0x80 | (c & 0x3F)));
+        }
+    }
+    env->ReleaseStringChars(text, chars);
+    return out;
+}
+
+jstring to_jstring(JNIEnv *env, const std::string &text)
+{
+    std::vector<jchar> out;
+    out.reserve(text.size());
+    const auto  *s = reinterpret_cast<const unsigned char *>(text.data());
+    const size_t n = text.size();
+    for (size_t i = 0; i < n;) {
+        uint32_t c    = s[i];
+        size_t   more = 0;
+        if (c < 0x80) {
+            more = 0;
+        } else if ((c & 0xE0) == 0xC0) {
+            c &= 0x1F;
+            more = 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            c &= 0x0F;
+            more = 2;
+        } else if ((c & 0xF8) == 0xF0) {
+            c &= 0x07;
+            more = 3;
+        } else {
+            c    = 0xFFFD;
+            more = 0;
+        }
+        ++i;
+        bool valid = true;
+        for (size_t k = 0; k < more; ++k) {
+            if (i >= n || (s[i] & 0xC0) != 0x80) {
+                valid = false;
+                break;
+            }
+            c = (c << 6) | (s[i] & 0x3F);
+            ++i;
+        }
+        if (!valid || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
+            c = 0xFFFD;
+        if (c >= 0x10000) {
+            c -= 0x10000;
+            out.push_back(jchar(0xD800 + (c >> 10)));
+            out.push_back(jchar(0xDC00 + (c & 0x3FF)));
+        } else {
+            out.push_back(jchar(c));
+        }
+    }
+    return env->NewString(out.data(), jsize(out.size()));
+}
+
+// --- errors -------------------------------------------------------------------------------
+
+void throw_java(JNIEnv *env, const std::string &code, const std::string &message)
+{
+    if (env->ExceptionCheck())
+        return; // a Java exception (e.g. from a progress listener) is already on its way
+    jstring jcode    = to_jstring(env, code);
+    jstring jmessage = to_jstring(env, message);
+    if (jcode == nullptr || jmessage == nullptr)
+        return;
+    jobject exception = env->NewObject(g_exception_class, g_exception_ctor, jcode, jmessage);
+    if (exception != nullptr)
+        env->Throw(static_cast<jthrowable>(exception));
+}
+
+// Runs fn and turns C++ exceptions into a Java EngineException.
+template<class Fn> auto guarded(JNIEnv *env, Fn &&fn) -> decltype(fn())
+{
+    try {
+        return fn();
+    } catch (const slicy::Error &e) {
+        throw_java(env, e.code(), e.what());
+    } catch (const std::bad_alloc &) {
+        throw_java(env, "memory", "Out of memory");
+    } catch (const std::exception &e) {
+        throw_java(env, "error", e.what());
+    } catch (...) {
+        throw_java(env, "error", "Unknown engine error");
+    }
+    return decltype(fn())();
+}
+
+// --- progress -----------------------------------------------------------------------------
+
+// Wraps a Java ProgressListener. Usable from any thread.
+slicy::ProgressFn make_progress(JNIEnv *env, jobject listener)
+{
+    if (listener == nullptr)
+        return nullptr;
+    // The global reference lives as long as the returned function object.
+    std::shared_ptr<_jobject> ref(env->NewGlobalRef(listener), [](jobject r) {
+        JNIEnv *e = nullptr;
+        if (r != nullptr && g_vm->GetEnv(reinterpret_cast<void **>(&e), JNI_VERSION_1_6) == JNI_OK)
+            e->DeleteGlobalRef(r);
+    });
+    return [ref](int percent, const std::string &message) {
+        JNIEnv *e        = nullptr;
+        bool    attached = false;
+        if (g_vm->GetEnv(reinterpret_cast<void **>(&e), JNI_VERSION_1_6) != JNI_OK) {
+            if (attach_current_thread(&e) != JNI_OK)
+                return;
+            attached = true;
+        }
+        if (!e->ExceptionCheck()) {
+            jstring text = to_jstring(e, message);
+            if (text != nullptr) {
+                e->CallVoidMethod(ref.get(), g_listener_method, jint(percent), text);
+                e->DeleteLocalRef(text);
+            }
+        }
+        if (attached) {
+            // nobody could handle an exception on a worker thread
+            if (e->ExceptionCheck())
+                e->ExceptionClear();
+            g_vm->DetachCurrentThread();
+        }
+    };
+}
+
+// --- array helpers ------------------------------------------------------------------------
+
+jfloatArray to_array(JNIEnv *env, const std::vector<float> &v)
+{
+    jfloatArray a = env->NewFloatArray(jsize(v.size()));
+    if (a != nullptr && !v.empty())
+        env->SetFloatArrayRegion(a, 0, jsize(v.size()), v.data());
+    return a;
+}
+
+jintArray to_array(JNIEnv *env, const std::vector<uint32_t> &v)
+{
+    jintArray a = env->NewIntArray(jsize(v.size()));
+    if (a != nullptr && !v.empty())
+        env->SetIntArrayRegion(a, 0, jsize(v.size()), reinterpret_cast<const jint *>(v.data()));
+    return a;
+}
+
+jintArray to_array(JNIEnv *env, const std::vector<int32_t> &v)
+{
+    jintArray a = env->NewIntArray(jsize(v.size()));
+    if (a != nullptr && !v.empty())
+        env->SetIntArrayRegion(a, 0, jsize(v.size()), reinterpret_cast<const jint *>(v.data()));
+    return a;
+}
+
+jbyteArray to_array(JNIEnv *env, const std::vector<uint8_t> &v)
+{
+    jbyteArray a = env->NewByteArray(jsize(v.size()));
+    if (a != nullptr && !v.empty())
+        env->SetByteArrayRegion(a, 0, jsize(v.size()), reinterpret_cast<const jbyte *>(v.data()));
+    return a;
+}
+
+void check_size(size_t elements)
+{
+    if (elements > size_t(0x7FFFFFF0))
+        throw slicy::Error("The model is too large to be displayed.", "memory");
+}
+
+// --- native methods -----------------------------------------------------------------------
+
+void n_init(JNIEnv *env, jclass, jstring resources_dir, jstring data_dir, jstring language, jint log_level, jint threads)
+{
+    guarded(env, [&] {
+        slicy::InitOptions options;
+        options.resources_dir = to_utf8(env, resources_dir);
+        options.data_dir      = to_utf8(env, data_dir);
+        options.language      = to_utf8(env, language);
+        options.log_level     = log_level;
+        options.threads       = threads;
+        engine().initialize(options);
+    });
+}
+
+jboolean n_initialized(JNIEnv *, jclass) { return g_engine && g_engine->initialized() ? JNI_TRUE : JNI_FALSE; }
+
+void n_set_language(JNIEnv *env, jclass, jstring language)
+{
+    guarded(env, [&] { engine().set_language(to_utf8(env, language)); });
+}
+
+jstring n_localize(JNIEnv *env, jclass, jstring text)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().localize(to_utf8(env, text))); });
+}
+
+jstring n_catalog(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().catalog_json()); });
+}
+
+void n_select_printer(JNIEnv *env, jclass, jstring name)
+{
+    guarded(env, [&] { engine().select_printer(to_utf8(env, name)); });
+}
+
+void n_select_process(JNIEnv *env, jclass, jstring name)
+{
+    guarded(env, [&] { engine().select_process(to_utf8(env, name)); });
+}
+
+void n_set_bed_type(JNIEnv *env, jclass, jstring key)
+{
+    guarded(env, [&] { engine().set_bed_type(to_utf8(env, key)); });
+}
+
+void n_set_nozzle_volume_type(JNIEnv *env, jclass, jint extruder, jstring key)
+{
+    guarded(env, [&] { engine().set_nozzle_volume_type(extruder, to_utf8(env, key)); });
+}
+
+void n_set_filaments(JNIEnv *env, jclass, jstring json)
+{
+    guarded(env, [&] { engine().set_filaments(to_utf8(env, json)); });
+}
+
+jstring n_describe_settings(JNIEnv *env, jclass, jstring scope, jobjectArray keys)
+{
+    return guarded(env, [&] {
+        std::vector<std::string> list;
+        const jsize              count = keys != nullptr ? env->GetArrayLength(keys) : 0;
+        list.reserve(size_t(count));
+        for (jsize i = 0; i < count; ++i) {
+            auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+            list.push_back(to_utf8(env, key));
+            env->DeleteLocalRef(key);
+        }
+        return to_jstring(env, engine().describe_settings(to_utf8(env, scope), list));
+    });
+}
+
+void n_set_setting(JNIEnv *env, jclass, jstring scope, jstring key, jstring value)
+{
+    guarded(env, [&] { engine().set_setting(to_utf8(env, scope), to_utf8(env, key), to_utf8(env, value)); });
+}
+
+void n_reset_settings(JNIEnv *env, jclass, jstring scope)
+{
+    guarded(env, [&] { engine().reset_settings(to_utf8(env, scope)); });
+}
+
+jstring n_open_file(JNIEnv *env, jclass, jstring path, jobject listener)
+{
+    return guarded(env, [&] {
+        return to_jstring(env, engine().open_file(to_utf8(env, path), make_progress(env, listener)));
+    });
+}
+
+jstring n_import_pending(JNIEnv *env, jclass, jstring options)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().import_pending(to_utf8(env, options))); });
+}
+
+void n_discard_pending(JNIEnv *env, jclass)
+{
+    guarded(env, [&] { engine().discard_pending(); });
+}
+
+void n_clear_scene(JNIEnv *env, jclass)
+{
+    guarded(env, [&] { engine().clear_scene(); });
+}
+
+jstring n_scene(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().scene_json()); });
+}
+
+jobject n_object_mesh(JNIEnv *env, jclass, jint object_index)
+{
+    return guarded(env, [&]() -> jobject {
+        const slicy::MeshData mesh = engine().object_mesh(object_index);
+        check_size(mesh.positions.size());
+        check_size(mesh.indices.size());
+        std::vector<int32_t> parts;
+        parts.reserve(mesh.parts.size() * 3);
+        for (const slicy::MeshPart &part : mesh.parts) {
+            parts.push_back(part.first_index);
+            parts.push_back(part.index_count);
+            parts.push_back(part.filament);
+        }
+        jfloatArray positions = to_array(env, mesh.positions);
+        jintArray   indices   = to_array(env, mesh.indices);
+        jintArray   jparts    = to_array(env, parts);
+        if (positions == nullptr || indices == nullptr || jparts == nullptr)
+            return nullptr; // OutOfMemoryError is pending
+        return env->NewObject(g_mesh_class, g_mesh_ctor, positions, indices, jparts);
+    });
+}
+
+void n_remove_object(JNIEnv *env, jclass, jint object_index)
+{
+    guarded(env, [&] { engine().remove_object(object_index); });
+}
+
+jint n_set_instance_count(JNIEnv *env, jclass, jint object_index, jint count)
+{
+    return guarded(env, [&] { return jint(engine().set_instance_count(object_index, count)); });
+}
+
+void n_set_instance_transform(JNIEnv *env, jclass, jint object_index, jint instance_index, jdoubleArray values)
+{
+    guarded(env, [&] {
+        if (values == nullptr || env->GetArrayLength(values) != 9)
+            throw slicy::Error("Invalid transformation");
+        jdouble v[9];
+        env->GetDoubleArrayRegion(values, 0, 9, v);
+        engine().set_instance_transform(object_index, instance_index, v, v + 3, v + 6);
+    });
+}
+
+void n_set_object_filament(JNIEnv *env, jclass, jint object_index, jint part_index, jint filament)
+{
+    guarded(env, [&] { engine().set_object_filament(object_index, part_index, filament); });
+}
+
+void n_rotate_object(JNIEnv *env, jclass, jint object_index, jint axis, jdouble angle)
+{
+    guarded(env, [&] { engine().rotate_object(object_index, axis, angle); });
+}
+
+void n_drop_to_bed(JNIEnv *env, jclass, jint object_index)
+{
+    guarded(env, [&] { engine().drop_to_bed(object_index); });
+}
+
+void n_auto_orient(JNIEnv *env, jclass, jint object_index)
+{
+    guarded(env, [&] { engine().auto_orient(object_index); });
+}
+
+jboolean n_arrange(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jboolean { return engine().arrange() ? JNI_TRUE : JNI_FALSE; });
+}
+
+jstring n_slice(JNIEnv *env, jclass, jstring output_path, jobject listener)
+{
+    return guarded(env, [&] {
+        return to_jstring(env, engine().slice(to_utf8(env, output_path), make_progress(env, listener)));
+    });
+}
+
+void n_cancel(JNIEnv *, jclass)
+{
+    if (g_engine)
+        g_engine->cancel();
+}
+
+jobject n_toolpaths(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jobject {
+        const slicy::ToolpathData &data = engine().toolpaths();
+        check_size(data.positions.size());
+        check_size(data.indices.size());
+        jfloatArray positions = to_array(env, data.positions);
+        jbyteArray  roles     = to_array(env, data.roles);
+        jbyteArray  filaments = to_array(env, data.filaments);
+        jintArray   indices   = to_array(env, data.indices);
+        jintArray   layer_end = to_array(env, data.layer_index_end);
+        jfloatArray layer_z   = to_array(env, data.layer_z);
+        if (positions == nullptr || roles == nullptr || filaments == nullptr || indices == nullptr || layer_end == nullptr ||
+            layer_z == nullptr)
+            return nullptr; // OutOfMemoryError is pending
+        return env->NewObject(g_toolpath_class, g_toolpath_ctor, positions, roles, filaments, indices, layer_end, layer_z);
+    });
+}
+
+void n_release_toolpaths(JNIEnv *env, jclass)
+{
+    guarded(env, [&] { engine().release_toolpaths(); });
+}
+
+jstring n_engine_version(JNIEnv *env, jclass) { return to_jstring(env, slicy::Engine::engine_version()); }
+
+#define SLICY_STR "Ljava/lang/String;"
+#define SLICY_LISTENER "Lio/github/madtreasures/slicy/engine/ProgressListener;"
+
+#define SLICY_NATIVE(name, signature, function) \
+    {const_cast<char *>(name), const_cast<char *>(signature), reinterpret_cast<void *>(function)}
+
+const JNINativeMethod kMethods[] = {
+    SLICY_NATIVE("nativeInit", "(" SLICY_STR SLICY_STR SLICY_STR "II)V", n_init),
+    SLICY_NATIVE("nativeInitialized", "()Z", n_initialized),
+    SLICY_NATIVE("nativeSetLanguage", "(" SLICY_STR ")V", n_set_language),
+    SLICY_NATIVE("nativeLocalize", "(" SLICY_STR ")" SLICY_STR, n_localize),
+    SLICY_NATIVE("nativeCatalog", "()" SLICY_STR, n_catalog),
+    SLICY_NATIVE("nativeSelectPrinter", "(" SLICY_STR ")V", n_select_printer),
+    SLICY_NATIVE("nativeSelectProcess", "(" SLICY_STR ")V", n_select_process),
+    SLICY_NATIVE("nativeSetBedType", "(" SLICY_STR ")V", n_set_bed_type),
+    SLICY_NATIVE("nativeSetNozzleVolumeType", "(I" SLICY_STR ")V", n_set_nozzle_volume_type),
+    SLICY_NATIVE("nativeSetFilaments", "(" SLICY_STR ")V", n_set_filaments),
+    SLICY_NATIVE("nativeDescribeSettings", "(" SLICY_STR "[" SLICY_STR ")" SLICY_STR, n_describe_settings),
+    SLICY_NATIVE("nativeSetSetting", "(" SLICY_STR SLICY_STR SLICY_STR ")V", n_set_setting),
+    SLICY_NATIVE("nativeResetSettings", "(" SLICY_STR ")V", n_reset_settings),
+    SLICY_NATIVE("nativeOpenFile", "(" SLICY_STR SLICY_LISTENER ")" SLICY_STR, n_open_file),
+    SLICY_NATIVE("nativeImportPending", "(" SLICY_STR ")" SLICY_STR, n_import_pending),
+    SLICY_NATIVE("nativeDiscardPending", "()V", n_discard_pending),
+    SLICY_NATIVE("nativeClearScene", "()V", n_clear_scene),
+    SLICY_NATIVE("nativeScene", "()" SLICY_STR, n_scene),
+    SLICY_NATIVE("nativeObjectMesh", "(I)Lio/github/madtreasures/slicy/engine/MeshData;", n_object_mesh),
+    SLICY_NATIVE("nativeRemoveObject", "(I)V", n_remove_object),
+    SLICY_NATIVE("nativeSetInstanceCount", "(II)I", n_set_instance_count),
+    SLICY_NATIVE("nativeSetInstanceTransform", "(II[D)V", n_set_instance_transform),
+    SLICY_NATIVE("nativeSetObjectFilament", "(III)V", n_set_object_filament),
+    SLICY_NATIVE("nativeRotateObject", "(IID)V", n_rotate_object),
+    SLICY_NATIVE("nativeDropToBed", "(I)V", n_drop_to_bed),
+    SLICY_NATIVE("nativeAutoOrient", "(I)V", n_auto_orient),
+    SLICY_NATIVE("nativeArrange", "()Z", n_arrange),
+    SLICY_NATIVE("nativeSlice", "(" SLICY_STR SLICY_LISTENER ")" SLICY_STR, n_slice),
+    SLICY_NATIVE("nativeCancel", "()V", n_cancel),
+    SLICY_NATIVE("nativeToolpaths", "()Lio/github/madtreasures/slicy/engine/ToolpathData;", n_toolpaths),
+    SLICY_NATIVE("nativeReleaseToolpaths", "()V", n_release_toolpaths),
+    SLICY_NATIVE("nativeEngineVersion", "()" SLICY_STR, n_engine_version),
+};
+
+jclass global_class(JNIEnv *env, const char *name)
+{
+    jclass local = env->FindClass(name);
+    if (local == nullptr)
+        return nullptr;
+    auto global = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    return global;
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)
+{
+    g_vm        = vm;
+    JNIEnv *env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK)
+        return JNI_ERR;
+
+    g_exception_class = global_class(env, kExceptionClass);
+    g_mesh_class      = global_class(env, kMeshClass);
+    g_toolpath_class  = global_class(env, kToolpathClass);
+    jclass listener   = env->FindClass(kListenerClass);
+    jclass engine     = env->FindClass(kEngineClass);
+    if (g_exception_class == nullptr || g_mesh_class == nullptr || g_toolpath_class == nullptr || listener == nullptr ||
+        engine == nullptr)
+        return JNI_ERR;
+
+    g_exception_ctor  = env->GetMethodID(g_exception_class, "<init>", "(" SLICY_STR SLICY_STR ")V");
+    g_mesh_ctor       = env->GetMethodID(g_mesh_class, "<init>", "([F[I[I)V");
+    g_toolpath_ctor   = env->GetMethodID(g_toolpath_class, "<init>", "([F[B[B[I[I[F)V");
+    g_listener_method = env->GetMethodID(listener, "onProgress", "(I" SLICY_STR ")V");
+    if (g_exception_ctor == nullptr || g_mesh_ctor == nullptr || g_toolpath_ctor == nullptr || g_listener_method == nullptr)
+        return JNI_ERR;
+
+    if (env->RegisterNatives(engine, kMethods, jint(sizeof(kMethods) / sizeof(kMethods[0]))) != JNI_OK)
+        return JNI_ERR;
+    return JNI_VERSION_1_6;
+}

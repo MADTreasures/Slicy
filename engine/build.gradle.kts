@@ -1,0 +1,53 @@
+// Kotlin side of the slicing engine: the JNI entry points of libslicy.so, typed models of the
+// JSON that crosses the boundary and the thread that all engine calls run on.
+// Plain Kotlin/JVM without Android dependencies, so that it can be tested on a PC against the
+// engine built by native/scripts/build-host.sh.
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+}
+
+kotlin {
+    jvmToolchain(21)
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+dependencies {
+    api(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
+    testImplementation(libs.junit)
+}
+
+tasks.test {
+    // The tests need the engine built for this PC and its resources:
+    //   -PslicyHostLib=<directory with libslicy.so>   (native/.work/build/host)
+    //   -PslicyResources=<resource directory>         (native/.work/resources)
+    //   -PslicyModels=<directory with test models>    (optional, enables the tests that need files)
+    val hostLib = providers.gradleProperty("slicyHostLib").orNull
+    val resources = providers.gradleProperty("slicyResources").orNull
+    val models = providers.gradleProperty("slicyModels").orNull
+    if (hostLib != null) {
+        systemProperty("java.library.path", hostLib)
+        systemProperty("slicy.hostLib", hostLib)
+    }
+    if (resources != null) systemProperty("slicy.resources", resources)
+    if (models != null) systemProperty("slicy.models", models)
+    inputs.property("slicyHostLib", hostLib ?: "")
+    inputs.property("slicyResources", resources ?: "")
+    inputs.property("slicyModels", models ?: "")
+    if (hostLib != null) inputs.dir(hostLib)
+    // one engine per process: every test class gets its own JVM
+    forkEvery = 1
+    maxHeapSize = "2g"
+    testLogging {
+        events("failed", "skipped")
+        showStandardStreams = true
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
