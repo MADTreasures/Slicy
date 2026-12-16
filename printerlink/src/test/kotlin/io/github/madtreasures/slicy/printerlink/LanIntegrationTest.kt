@@ -1,9 +1,11 @@
 package io.github.madtreasures.slicy.printerlink
 
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.Random
@@ -76,9 +78,37 @@ class LanIntegrationTest(private val tls: String) {
     @After
     fun tearDown() {
         for (closeable in closeables.reversed()) runCatching { closeable.close() }
+        for (file in serverFiles.reversed()) file.delete()
+        downloadDirectory?.deleteRecursively()
         LanGuard.allowLoopback = false
         PrinterTls.provider = null
     }
+
+    // Files that a test put into the directory of the FTPS server, and directories it made there.
+    private val serverFiles = ArrayList<File>()
+    private var downloadDirectory: File? = null
+
+    /** A name that no other run on the shared servers uses. */
+    private fun unique(what: String): String = "it_${what}_${tls}_" + java.lang.Long.toString(System.nanoTime(), 36)
+
+    /** Puts a file where the FTPS server shows it under [path]; it is removed after the test. */
+    private fun serverFile(path: String, content: ByteArray): File {
+        val file = File(config.ftpRoot, path)
+        serverDirectory(file.parentFile)
+        file.writeBytes(content)
+        serverFiles.add(file)
+        return file
+    }
+
+    private fun serverDirectory(directory: File) {
+        // Only a directory made here is removed again, and only if nothing else is in it by then.
+        if (directory.mkdir()) serverFiles.add(directory)
+        assertTrue("$directory", directory.isDirectory)
+    }
+
+    /** A directory on this computer for downloaded files. */
+    private fun downloads(): File =
+        downloadDirectory ?: java.nio.file.Files.createTempDirectory("slicy-it").toFile().also { downloadDirectory = it }
 
     private fun address() = LanGuard.resolve(config.host)
 
@@ -303,6 +333,275 @@ class LanIntegrationTest(private val tls: String) {
             // expected
         }
         client.delete("/$name")
+    }
+
+    /** Keeps the SHA-256 and the length of what is written to it instead of the bytes. */
+    private class Digesting : OutputStream() {
+        private val sha = MessageDigest.getInstance("SHA-256")
+        var length = 0L
+            private set
+
+        override fun write(b: Int) {
+            sha.update(b.toByte())
+            length++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            sha.update(b, off, len)
+            length += len
+        }
+
+        fun digest(): ByteArray = sha.digest()
+    }
+
+    @Test
+    fun ftpsDownloadsOverAResumedTlsSession() {
+        val data = ByteArray(3 * 1024 * 1024 + 17).also { Random(43).nextBytes(it) }
+        val name = unique("download") + ".gcode.3mf"
+        serverFile(name, data)
+
+        val client = ftps()
+        client.connect("bblp", config.accessCode)
+        val received = ByteArrayOutputStream()
+        val progress = ArrayList<Long>()
+        assertEquals(data.size.toLong(), client.download("/$name", received, progress = { progress.add(it) }))
+        // the server is configured to refuse data connections that do not resume the session
+        assertTrue("the data connection must resume the TLS session of the control connection", client.lastDataSessionReused)
+        assertArrayEquals(digest(data), digest(received.toByteArray()))
+        assertEquals(data.size.toLong(), progress.last())
+        assertTrue(progress.size > 1 && progress.zipWithNext().all { (a, b) -> b > a })
+
+        // the connection can be used again; this time the size is known beforehand
+        val again = Digesting()
+        assertEquals(data.size.toLong(), client.download("/$name", again, expectedSize = data.size.toLong()))
+        assertArrayEquals(digest(data), again.digest())
+
+        // a file without content
+        val empty = unique("empty") + ".3mf"
+        serverFile(empty, ByteArray(0))
+        val nothing = ByteArrayOutputStream()
+        assertEquals(0L, client.download("/$empty", nothing))
+        assertEquals(0, nothing.size())
+
+        // a file that is not there
+        try {
+            client.download("/missing_$name", nothing)
+            fail("a missing file must be reported")
+        } catch (e: FtpException) {
+            assertEquals(550, e.code)
+        }
+        assertEquals(0, nothing.size())
+        // after that answer the connection still transfers files (looking for a print file relies on it)
+        val afterwards = Digesting()
+        assertEquals(data.size.toLong(), client.download("/$name", afterwards))
+        assertArrayEquals(digest(data), afterwards.digest())
+
+        // another number of bytes than announced: the file is not taken as complete
+        try {
+            client.download("/$name", Digesting(), expectedSize = data.size + 1L)
+            fail("a wrong length must be reported")
+        } catch (e: FtpException) {
+            fail("the server has no objection here: $e")
+        } catch (e: TransferCancelledException) {
+            fail("nobody cancelled: $e")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message, e.message!!.startsWith("Incomplete download"))
+        }
+        assertEquals(data.size.toLong(), client.size("/$name"))
+    }
+
+    @Test
+    fun ftpsDownloadCanBeCancelled() {
+        // more than the buffers between the server and this test can hold
+        val data = ByteArray(24 * 1024 * 1024).also { Random(44).nextBytes(it) }
+        val name = unique("cancel_download") + ".gcode.3mf"
+        serverFile(name, data)
+
+        val client = ftps()
+        client.connect("bblp", config.accessCode)
+        val received = Digesting()
+        var polls = 0
+        try {
+            client.download("/$name", received, cancelled = { ++polls > 5 })
+            fail("the download must end with a cancellation")
+        } catch (e: TransferCancelledException) {
+            // expected
+        }
+        assertTrue("${received.length} bytes", received.length >= 1 && received.length < data.size)
+        client.close()
+
+        // and the next download (on a new connection, as the app does it) gets all of it
+        val next = ftps()
+        next.connect("bblp", config.accessCode)
+        val complete = Digesting()
+        assertEquals(data.size.toLong(), next.download("/$name", complete))
+        assertEquals(data.size.toLong(), complete.length)
+        assertArrayEquals(digest(data), complete.digest())
+    }
+
+    @Test
+    fun ftpsDownloadThatFailsOnThisSideLeavesTheConnectionUsable() {
+        // more than the buffers between the server and this test can hold
+        val data = ByteArray(24 * 1024 * 1024).also { Random(47).nextBytes(it) }
+        val name = unique("local_failure") + ".gcode.3mf"
+        serverFile(name, data)
+        val client = ftps()
+        client.connect("bblp", config.accessCode)
+
+        // a callback that throws: its exception comes through as it is
+        val started = System.nanoTime()
+        try {
+            client.download("/$name", Digesting(), progress = { if (it > 100_000) throw IllegalStateException("stop here") })
+            fail("the exception of the callback must come through")
+        } catch (e: IllegalStateException) {
+            assertEquals("stop here", e.message)
+        }
+        // and the server's answer to the broken transfer has been read: the next command gets its own
+        assertEquals(data.size.toLong(), client.size("/$name"))
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue("took $millis ms", millis < 10_000)
+
+        // the storage of this device is full: not an error of the printer
+        val full = object : OutputStream() {
+            var written = 0L
+
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (written + len > 300_000) throw java.io.IOException("No space left on device")
+                written += len
+            }
+        }
+        try {
+            client.download("/$name", full)
+            fail("the error of the target must come through")
+        } catch (e: FtpException) {
+            fail("not an error of the printer: $e")
+        } catch (e: java.io.IOException) {
+            assertEquals("No space left on device", e.message)
+        }
+        assertEquals(data.size.toLong(), client.size("/$name"))
+
+        // the next download (on a new connection, as the app does it) gets all of it
+        val next = ftps()
+        next.connect("bblp", config.accessCode)
+        val complete = Digesting()
+        assertEquals(data.size.toLong(), next.download("/$name", complete))
+        assertArrayEquals(digest(data), complete.digest())
+    }
+
+    @Test
+    fun ftpsUploadThatFailsOnThisSideLeavesTheConnectionUsable() {
+        val data = ByteArray(8 * 1024 * 1024).also { Random(49).nextBytes(it) }
+        val name = unique("upload_failure") + ".gcode.3mf"
+        val stored = File(config.ftpRoot, name)
+        serverFiles.add(stored) // in case it stays
+
+        // a callback that throws: its exception comes through as it is
+        val client = ftps()
+        client.connect("bblp", config.accessCode)
+        val started = System.nanoTime()
+        try {
+            client.upload("/$name", ByteArrayInputStream(data), data.size.toLong(), progress = { if (it > 1_000_000) throw IllegalStateException("stop here") })
+            fail("the exception of the callback must come through")
+        } catch (e: IllegalStateException) {
+            assertEquals("stop here", e.message)
+        }
+        // the server's answer has been read, and the part of the file is gone
+        assertNull(client.size("/$name"))
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue("took $millis ms", millis < 10_000)
+        assertFalse(stored.exists())
+
+        // the file to send cannot be read any further: that error, not one of the printer
+        val broken = object : InputStream() {
+            var given = 0L
+
+            override fun read(): Int = throw UnsupportedOperationException()
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (given > 500_000) throw java.io.IOException("the file is gone")
+                given += len
+                return len
+            }
+        }
+        val next = ftps()
+        next.connect("bblp", config.accessCode)
+        try {
+            next.upload("/$name", broken, data.size.toLong())
+            fail("the error of the source must come through")
+        } catch (e: FtpException) {
+            fail("not an error of the printer: $e")
+        } catch (e: java.io.IOException) {
+            assertEquals("the file is gone", e.message)
+        }
+        assertNull(next.size("/$name"))
+        assertFalse(stored.exists())
+    }
+
+    @Test
+    fun ftpsListsWhenFilesWereChanged() {
+        val mine = unique("times")
+        val recent = serverFile("$mine.recent.3mf", ByteArray(3))
+        val old = serverFile("$mine.old.3mf", ByteArray(4))
+        serverDirectory(File(config.ftpRoot, "${mine}_dir"))
+        val minute = 60_000L
+        val now = System.currentTimeMillis()
+        val anHourAgo = now - 60 * minute
+        assertTrue(recent.setLastModified(anHourAgo))
+        // 17 June 2025, 12:00 UTC: more than half a year ago, so listed with its year and without the time
+        assertTrue(old.setLastModified(1_750_161_600_000L))
+
+        val client = ftps()
+        client.connect("bblp", config.accessCode)
+        val times = client.modificationTimes("/").filterKeys { it.startsWith(mine) }
+        assertEquals(
+            mapOf("$mine.recent.3mf" to anHourAgo - anHourAgo % minute, "$mine.old.3mf" to 1_750_118_400_000L),
+            times,
+        )
+        assertEquals(emptyMap<String, Long>(), client.modificationTimes("/${mine}_dir"))
+    }
+
+    @Test
+    fun ftpsListsDirectoriesWithSizes() {
+        // other tests use the same directory at the same time, so only these entries are looked at
+        val mine = unique("list")
+        val first = "$mine.gcode.3mf"
+        val spaced = "$mine with spaces.3mf"
+        val directory = "${mine}_dir"
+        val emptyDirectory = "${mine}_emptydir"
+        serverFile(first, ByteArray(1234))
+        serverFile(spaced, ByteArray(0))
+        serverFile("$directory/inside.txt", "hello".toByteArray())
+        serverDirectory(File(config.ftpRoot, emptyDirectory))
+
+        val client = ftps()
+        client.connect("bblp", config.accessCode)
+        val root = client.list("/")
+        assertTrue("the data connection must resume the TLS session of the control connection", client.lastDataSessionReused)
+        assertEquals(
+            root.toString(),
+            setOf(RemoteFile(first, 1234L, false), RemoteFile(spaced, 0L, false), RemoteFile(directory, null, true), RemoteFile(emptyDirectory, null, true)),
+            root.filter { it.name.startsWith(mine) }.toSet(),
+        )
+        assertTrue(root.toString(), root.none { it.name == "." || it.name == ".." })
+        // the plain listing names the same entries
+        assertEquals(
+            setOf(first, spaced, directory, emptyDirectory),
+            client.listNames("/").map { it.substringAfterLast('/') }.filter { it.startsWith(mine) }.toSet(),
+        )
+
+        assertEquals(listOf(RemoteFile("inside.txt", 5L, false)), client.list("/$directory"))
+        assertEquals(emptyList<RemoteFile>(), client.list("/$emptyDirectory"))
+
+        // where a file is, asked without opening a data connection
+        assertEquals(
+            Pair("/$directory/inside.txt", 5L),
+            client.firstExisting(listOf("/missing_$first", "/$directory", "/$directory/inside.txt", "/$first")),
+        )
+        assertEquals(Pair("/$spaced", 0L), client.firstExisting(listOf("/$spaced")))
+        assertNull(client.firstExisting(listOf("/missing_$first", "/$directory/none")))
+        assertNull(client.firstExisting(emptyList()))
     }
 
     // ---------------------------------------------------------------- session with a simulated printer
@@ -566,6 +865,195 @@ class LanIntegrationTest(private val tls: String) {
         assertEquals(LinkProblem.NOT_LOCAL, internet.problem)
         assertFalse(internet.retrying)
         assertEquals(LinkProblem.NOT_LOCAL, offline(endpoint(ip = "printer.example.com")).problem)
+    }
+
+    @Test
+    fun sessionReadsFilesOfThePrinter() {
+        val data = ByteArray(400_000).also { Random(45).nextBytes(it) }
+        val name = unique("session") + ".gcode.3mf"
+        serverFile(name, data)
+        // the file server is used without the connection to the broker
+        val session = PrinterSession(endpoint()).also { closeables.add(it) }
+
+        assertTrue(RemoteFile(name, data.size.toLong(), false) in session.listFiles())
+
+        val target = File(downloads(), "copy.3mf")
+        val progress = ArrayList<Pair<Long, Long>>()
+        session.download("/$name", target, progress = { received, total -> progress.add(Pair(received, total)) })
+        assertArrayEquals(digest(data), digest(target.readBytes()))
+        assertEquals(Pair(data.size.toLong(), data.size.toLong()), progress.last())
+        assertTrue(progress.all { it.second == data.size.toLong() })
+
+        // nothing stays behind when a download fails or is cancelled
+        val missing = File(downloads(), "missing.3mf")
+        try {
+            session.download("/missing_$name", missing)
+            fail("a missing file must be reported")
+        } catch (e: FtpException) {
+            assertEquals(550, e.code)
+        }
+        assertFalse(missing.exists())
+        val aborted = File(downloads(), "aborted.3mf")
+        try {
+            session.download("/$name", aborted, cancelled = { true })
+            fail("the download must end with a cancellation")
+        } catch (e: TransferCancelledException) {
+            // expected
+        }
+        assertFalse(aborted.exists())
+
+        // a file that is already there stays as it was when a download fails or is cancelled
+        val earlier = File(downloads(), "earlier.3mf").apply { writeText("old") }
+        try {
+            session.download("/missing_$name", earlier)
+            fail("a missing file must be reported")
+        } catch (e: FtpException) {
+            assertEquals(550, e.code)
+        }
+        assertEquals("old", earlier.readText())
+        try {
+            session.download("/$name", earlier, cancelled = { true })
+            fail("the download must end with a cancellation")
+        } catch (e: TransferCancelledException) {
+            // expected
+        }
+        assertEquals("old", earlier.readText())
+        // and is replaced by a download that arrives
+        session.download("/$name", earlier)
+        assertArrayEquals(digest(data), digest(earlier.readBytes()))
+        // no part of a file is left anywhere
+        assertEquals(setOf("copy.3mf", "earlier.3mf"), downloads().list()!!.toSet())
+
+        // the access code is checked by the file server, too
+        val wrong = PrinterSession(endpoint(accessCode = "00000000")).also { closeables.add(it) }
+        try {
+            wrong.listFiles()
+            fail("the server must refuse the login")
+        } catch (e: FtpException) {
+            assertEquals(530, e.code)
+        }
+        try {
+            wrong.download("/$name", missing)
+            fail("the server must refuse the login")
+        } catch (e: FtpException) {
+            assertEquals(530, e.code)
+        }
+        assertFalse(missing.exists())
+    }
+
+    @Test
+    fun sessionFetchesThePrintFileOfTheJob() {
+        val job = "It Fetch $tls " + java.lang.Long.toString(System.nanoTime(), 36)
+        FakePrinter().also {
+            it.jobName = job
+            it.gcodeState = "RUNNING"
+            closeables.add(it)
+            it.start()
+        }
+        val session = session(endpoint())
+        waitFor("the job in the status") { session.status.jobName == job && session.status.isPrinting }
+
+        // the file is nowhere on the printer's storage
+        val target = File(downloads(), "job.3mf")
+        assertNull(session.fetchPrintFile(target))
+        assertFalse(target.exists())
+
+        // in the directory where printers keep jobs that were sent by other means, under the
+        // name that a slicer gives the file
+        val stored = PrintJob.remoteFileName(job)
+        assertFalse(stored, ' ' in stored)
+        val inCache = ByteArray(300_000).also { Random(46).nextBytes(it) }
+        val cacheFile = serverFile("cache/$stored", inCache)
+        val progress = ArrayList<Pair<Long, Long>>()
+        assertEquals("/cache/$stored", session.fetchPrintFile(target, progress = { received, total -> progress.add(Pair(received, total)) }))
+        assertArrayEquals(digest(inCache), digest(target.readBytes()))
+        assertEquals(Pair(inCache.size.toLong(), inCache.size.toLong()), progress.last())
+
+        // Another file of that name in the root, where senders upload to: the newer one is the
+        // job's (the server lists the times to the minute).
+        val hour = 3_600_000L
+        val now = System.currentTimeMillis()
+        val inRoot = "sent to the root".toByteArray()
+        val rootFile = serverFile("$job.3mf", inRoot)
+        assertTrue(rootFile.setLastModified(now - 2 * hour))
+        assertTrue(cacheFile.setLastModified(now - hour))
+        assertEquals("/cache/$stored", session.fetchPrintFile(target))
+        assertArrayEquals(digest(inCache), digest(target.readBytes()))
+        assertTrue(rootFile.setLastModified(now - hour / 2))
+        assertEquals("/$job.3mf", session.fetchPrintFile(target))
+        assertArrayEquals(inRoot, target.readBytes())
+
+        // cancelled: the file fetched before stays as it was, and no part of a file is left
+        assertTrue(cacheFile.setLastModified(now))
+        try {
+            session.fetchPrintFile(target, cancelled = { true })
+            fail("the download must end with a cancellation")
+        } catch (e: TransferCancelledException) {
+            // expected
+        }
+        assertArrayEquals(inRoot, target.readBytes())
+        assertEquals(listOf("job.3mf"), downloads().list()!!.toList())
+    }
+
+    @Test
+    fun printFileOfAJobThisSessionStartedIsTheOneItSent() {
+        printer()
+        val session = session(endpoint())
+        waitFor("the printer's status") { session.status.gcodeState == "IDLE" && session.status.productName.isNotEmpty() }
+
+        // the file this session sends, and a newer file of the same name in "/cache" (another
+        // job of that name, sent by other means)
+        val remote = PrintJob.remoteFileName(unique("own") + ".3mf")
+        val sent = ByteArray(200_000).also { Random(48).nextBytes(it) }
+        val now = System.currentTimeMillis()
+        assertTrue(serverFile(remote, sent).setLastModified(now - 3_600_000L))
+        serverFile("cache/$remote", "another job of that name".toByteArray())
+
+        val jobId = PrintJob.newJobId()
+        assertEquals(StartResult.Accepted, session.startPrint(jobId, timeoutMs = 15_000) { sequenceId -> startCommand(sequenceId, remote, jobId) })
+        waitFor("the job in the status") { session.status.jobId == jobId }
+        val target = File(downloads(), "own.3mf")
+        assertEquals("/$remote", session.fetchPrintFile(target))
+        assertArrayEquals(digest(sent), digest(target.readBytes()))
+
+        // A session that did not start the job only has the times to go by.
+        val other = session(endpoint())
+        waitFor("the job in the status of the other session") { other.status.jobId == jobId }
+        assertEquals("/cache/$remote", other.fetchPrintFile(target))
+    }
+
+    @Test
+    fun sessionStartsAPlateWithWhatThePrinterReportedAboutItself() {
+        val printer = printer()
+        val session = session(endpoint())
+        waitFor("the printer's status") { session.status.gcodeState == "IDLE" && session.status.productName.isNotEmpty() }
+        val can = session.capabilities
+        assertEquals("O1D", can.model.code)
+        assertEquals(2, can.nozzleCount)
+        assertEquals(mapOf(0 to AmsUnit.KIND_AMS_2_PRO, 1 to AmsUnit.KIND_AMS_2_PRO), can.amsKinds)
+
+        val jobId = PrintJob.newJobId()
+        val result = session.startPrint(jobId, timeoutMs = 15_000) { sequenceId ->
+            PrintJob.startCommand(
+                sequenceId = sequenceId,
+                fileName = "plates.gcode.3mf",
+                filamentCount = 2,
+                sources = mapOf(0 to FilamentSource(1, 2), 1 to FilamentSource(EXTERNAL_SPOOL_LEFT, 0)),
+                options = PrintOptions(),
+                printer = can,
+                jobId = jobId,
+                plateIndex = 2,
+            )
+        }
+        assertEquals(StartResult.Accepted, result)
+        val command = printer.requests.mapNotNull { it.obj("print") }.single { it.str("command") == "project_file" && it.str("subtask_id") == jobId }
+        assertEquals("Metadata/plate_2.gcode", command.str("param"))
+        assertEquals("ftp://plates.gcode.3mf", command.str("url"))
+        assertEquals("[6,-1]", command.arr("ams_mapping").toString())
+        assertEquals("""[{"ams_id":1,"slot_id":2},{"ams_id":254,"slot_id":0}]""", command.arr("ams_mapping2").toString())
+        assertEquals(2, command.int("nozzle_offset_cali"))
+        assertEquals(true, command.bool("use_ams"))
+        waitFor("the job in the status") { session.status.gcodeState == "PREPARE" && session.status.jobId == jobId }
     }
 
     @Test

@@ -20,7 +20,19 @@ data class DiscoveredPrinter(
     /** "lan" or "cloud": how the printer is currently set up. */
     val connectType: String,
     val firmware: String,
-)
+) {
+    /**
+     * Product name of the model, e.g. "Bambu Lab H2D"; the model code itself if neither the code
+     * nor the serial number tells a known model.
+     */
+    val modelName: String get() = modelInfo.let { if (it.known) it.name else PrinterModels.displayName(model) }
+
+    /**
+     * What is known about the model: by its code, else by the serial number (see
+     * [PrinterModels.resolve]); the generic description if neither is known.
+     */
+    val modelInfo: PrinterModel get() = PrinterModels.resolve(model, serial)
+}
 
 /** Bambu Lab's variant of SSDP: printers announce themselves with NOTIFY packets on UDP port 2021. */
 object Ssdp {
@@ -70,7 +82,7 @@ object Ssdp {
         return DiscoveredPrinter(
             serial = serial,
             ip = ip,
-            model = headers["devmodel.bambu.com"].orEmpty(),
+            model = clean(headers["devmodel.bambu.com"].orEmpty()).take(24),
             name = clean(headers["devname.bambu.com"].orEmpty()),
             connectType = headers["devconnect.bambu.com"].orEmpty().lowercase(),
             firmware = clean(headers["devversion.bambu.com"].orEmpty()),
