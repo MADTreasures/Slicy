@@ -6,12 +6,16 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -27,6 +31,8 @@ data class PrinterEndpoint(
     /** The printers use fixed ports; only tests against local stand-in servers change them. */
     val mqttPort: Int = 8883,
     val ftpPort: Int = 990,
+    /** Model code if known, e.g. from the discovery ([DiscoveredPrinter.model]); "" otherwise. */
+    val model: String = "",
 )
 
 enum class LinkProblem {
@@ -141,6 +147,20 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     @Volatile
     var status: PrinterStatus = PrinterStatus()
         private set
+
+    // What is known about the model before the printer names it: the code given by the caller if
+    // it is a known one, else what the serial number tells, else the caller's code as it is.
+    private val modelHint: String = PrinterModels.resolve(endpoint.model, endpoint.serial).code
+
+    /**
+     * What this printer can do: taken from its reports, and from its model as long as it has
+     * not reported anything.
+     */
+    val capabilities: PrinterCapabilities
+        get() {
+            val now = status
+            return if (now.statusFormat != StatusFormat.UNKNOWN) now.capabilities else PrinterCapabilities.of(PrinterModels.byCode(modelHint))
+        }
 
     private val requestTopic get() = "device/${endpoint.serial}/request"
     private val reportTopic get() = "device/${endpoint.serial}/report"
@@ -300,15 +320,23 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
             if (print != null) {
                 val command = print.str("command")
                 if (command == null || command == "push_status") {
-                    printState = mergeJson(printState, print)
-                    newStatus = StatusParser.parse(printState, versionInfo)
+                    // Some printers only report what changed, so every report is merged
+                    // into what is already known.
+                    printState = mergeReport(printState, print)
+                    newStatus = StatusParser.parse(printState, versionInfo, modelHint)
                 } else {
                     reply = toReply(print, command)
+                    // The table and the error details are not part of a [CommandReply].
+                    if (command == NozzleMapping.COMMAND) {
+                        nozzleMappingArrivals++
+                        nozzleMappingAnswers.add(Pair(nozzleMappingArrivals, print))
+                        if (nozzleMappingAnswers.size > 16) nozzleMappingAnswers.removeAt(0)
+                    }
                 }
             } else if (info != null) {
                 if (info.str("command") == "get_version" && info.arr("module") != null) {
                     versionInfo = info
-                    newStatus = StatusParser.parse(printState, versionInfo)
+                    newStatus = StatusParser.parse(printState, versionInfo, modelHint)
                 }
             } else {
                 for ((_, value) in root) {
@@ -332,6 +360,17 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     }
 
     private val replies = ArrayList<CommandReply>()
+
+    // The last answers to "get_auto_nozzle_mapping" requests ("print" objects), for
+    // [requestNozzleMapping], each with its number in the order of arrival: an answer only
+    // belongs to a request that was sent before it came.
+    private val nozzleMappingAnswers = ArrayList<Pair<Long, JsonObject>>()
+    private var nozzleMappingArrivals = 0L
+
+    // The files of the last jobs this session started (job number to path), for [fetchPrintFile].
+    private val startedJobs = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 16
+    }
 
     private fun toReply(group: JsonObject, command: String) = CommandReply(
         command = command,
@@ -414,17 +453,165 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      * @throws TransferCancelledException if [cancelled] returned true
      */
     fun upload(file: File, remoteName: String, progress: (sent: Long, total: Long) -> Unit, cancelled: () -> Boolean) {
-        val address = LanGuard.resolve(endpoint.ip)
-        val trust = PrinterTrustManager(endpoint.serial, endpoint.pinnedCertificate)
         val total = file.length()
-        FtpsClient(address, PrinterTls.context(trust), endpoint.ftpPort).use { ftp ->
-            ftp.connect("bblp", endpoint.accessCode)
-            val path = "/$remoteName"
+        val path = PrintJob.uploadPath(remoteName, capabilities.model)
+        withFileServer { ftp ->
             ftp.delete(path) // an existing file of the same name cannot always be overwritten
             file.inputStream().use { input ->
                 ftp.upload(path, input, total, progress = { sent -> progress(sent, total) }, cancelled = cancelled)
             }
         }
+    }
+
+    private fun <T> withFileServer(block: (FtpsClient) -> T): T {
+        val address = LanGuard.resolve(endpoint.ip)
+        val trust = PrinterTrustManager(endpoint.serial, endpoint.pinnedCertificate)
+        return FtpsClient(address, PrinterTls.context(trust), endpoint.ftpPort).use { ftp ->
+            ftp.connect("bblp", endpoint.accessCode)
+            block(ftp)
+        }
+    }
+
+    /**
+     * Downloads a file from the printer's storage into [target]. Blocks until it is complete.
+     * The file arrives next to [target] and only replaces it once all of it is there: after a
+     * failure or a cancellation an existing [target] is left as it was, and nothing else stays
+     * behind.
+     *
+     * @param progress called with the bytes received and the size of the file (-1 if unknown)
+     * @throws FtpException e.g. 530 wrong access code, 550 no such file
+     * @throws TransferCancelledException if [cancelled] returned true
+     */
+    fun download(
+        remotePath: String,
+        target: File,
+        progress: (received: Long, total: Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ) {
+        withFileServer { ftp -> downloadTo(ftp, remotePath, target, ftp.size(remotePath), progress, cancelled) }
+    }
+
+    private fun downloadTo(
+        ftp: FtpsClient,
+        remotePath: String,
+        target: File,
+        size: Long?,
+        progress: (received: Long, total: Long) -> Unit,
+        cancelled: () -> Boolean,
+    ) {
+        val directory = target.absoluteFile.parentFile ?: throw IOException("No directory for $target")
+        val part = File.createTempFile(target.name.take(60) + ".download-", ".part", directory)
+        var complete = false
+        try {
+            part.outputStream().use { output ->
+                ftp.download(remotePath, output, progress = { received -> progress(received, size ?: -1) }, cancelled = cancelled, expectedSize = size)
+            }
+            replace(part, target)
+            complete = true
+        } finally {
+            if (!complete) part.delete()
+        }
+    }
+
+    /** Puts [file] in the place of [target], in one step where the file system can do that. */
+    private fun replace(file: File, target: File) {
+        try {
+            Files.move(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(file.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    /** The files and directories in a directory of the printer's storage. */
+    fun listFiles(directory: String = "/"): List<RemoteFile> = withFileServer { ftp -> ftp.list(directory) }
+
+    /**
+     * Fetches the print file (.3mf) of the job that the printer is working on or has finished
+     * last. The printer does not report where that file is, so the likely places are looked at
+     * (see [PrintJob.printFileCandidates]). Where several files fit the job's names, the file
+     * that this session uploaded for the job wins if it started the job itself; otherwise the
+     * newest file, if the server's listings tell the times of all of them; otherwise the one in
+     * "/cache", where printers keep the jobs they received by other means.
+     *
+     * The file server only shows the external storage (memory card or USB stick). A job that
+     * Bambu Lab's own software sent into the printer's internal storage is not there.
+     *
+     * Like [download], this leaves an existing [target] as it was unless the file arrived.
+     *
+     * @return the path the file was found at, or null if it is not on the file server
+     * @throws FtpException e.g. 530 wrong access code
+     * @throws TransferCancelledException if [cancelled] returned true
+     */
+    fun fetchPrintFile(
+        target: File,
+        progress: (received: Long, total: Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ): String? {
+        val now = status
+        val own = if (now.jobId.isEmpty()) null else synchronized(lock) { startedJobs[now.jobId] }
+        val candidates = listOfNotNull(own) + PrintJob.printFileCandidates(now.jobName, now.gcodeFile).filter { it != own }
+        if (candidates.isEmpty()) return null
+        return withFileServer { ftp ->
+            val found = try {
+                ftp.existing(candidates)
+            } catch (e: FtpException) {
+                if (e.code != 502) throw e
+                // The server cannot be asked for sizes: try to fetch one path after the other,
+                // in the order that holds without knowing the times of the files.
+                return@withFileServer fetchFirst(ftp, preferred(candidates, own), target, progress, cancelled)
+            }
+            val best = choosePrintFile(ftp, found, own) ?: return@withFileServer null
+            downloadTo(ftp, best.first, target, best.second, progress, cancelled)
+            best.first
+        }
+    }
+
+    /**
+     * Picks the job's file among those that exist ([found], in the order of the candidates):
+     * see [fetchPrintFile]. An older job of the same name can have left its file in the root
+     * (where this app and other senders upload to) or in "/cache"; community software also takes
+     * the newest file and, without times, the one in "/cache".
+     */
+    private fun choosePrintFile(ftp: FtpsClient, found: List<Pair<String, Long>>, own: String?): Pair<String, Long>? {
+        if (found.size <= 1) return found.firstOrNull()
+        found.firstOrNull { it.first == own }?.let { return it }
+        val times = HashMap<String, Long>()
+        for (directory in found.map { it.first.substringBeforeLast('/') + "/" }.distinct()) {
+            val listed = try {
+                ftp.modificationTimes(directory)
+            } catch (e: IOException) {
+                continue // without the times of this directory the files cannot be compared
+            }
+            for ((name, time) in listed) times[directory + name] = time
+        }
+        val ordered = found.sortedBy { if (inCache(it.first)) 0 else 1 }
+        if (ordered.any { it.first !in times }) return ordered.first()
+        // newest first; for the same time the order above
+        return ordered.sortedByDescending { times.getValue(it.first) }.first()
+    }
+
+    /** [paths] in the order that holds without the times of the files: see [fetchPrintFile]. */
+    private fun preferred(paths: List<String>, own: String?): List<String> =
+        listOfNotNull(own) + paths.filter { it != own }.sortedBy { if (inCache(it)) 0 else 1 }
+
+    private fun inCache(path: String): Boolean = path.startsWith("/cache/")
+
+    private fun fetchFirst(
+        ftp: FtpsClient,
+        candidates: List<String>,
+        target: File,
+        progress: (received: Long, total: Long) -> Unit,
+        cancelled: () -> Boolean,
+    ): String? {
+        for (path in candidates) {
+            try {
+                downloadTo(ftp, path, target, null, progress, cancelled)
+                return path
+            } catch (e: FtpException) {
+                if (e.code != 550 && e.code != 553 && e.code != 450) throw e // anything but "no such file"
+            }
+        }
+        return null
     }
 
     /**
@@ -435,13 +622,20 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      */
     fun startPrint(jobId: String, timeoutMs: Long = 150_000, build: (sequenceId: String) -> JsonObject): StartResult {
         val sequenceId = nextSequenceId()
+        val command = build(sequenceId)
+        // Which file the job prints: the printer only reports the job's number and name later,
+        // and [fetchPrintFile] needs the file. The command names it relative to the root of the
+        // storage, where [upload] puts it.
+        val file = command.obj("print")?.str("file")?.takeIf { name -> name.isNotBlank() && name.none { it.isISOControl() } }
+        val uploaded = file?.let { PrintJob.uploadPath(it.substringAfterLast('/'), capabilities.model) }
         val before: PrinterStatus
         val replyMark: Int
         synchronized(lock) {
             before = status
             replyMark = replies.size
+            if (uploaded != null && jobId.isNotEmpty()) startedJobs[jobId] = uploaded
         }
-        if (!publish(build(sequenceId), qos = 1) && client == null) return StartResult.Disconnected
+        if (!publish(command, qos = 1) && client == null) return StartResult.Disconnected
 
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         synchronized(lock) {
@@ -471,6 +665,154 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
             }
         }
     }
+
+    /**
+     * Asks the printer which of its hotends prints what, as Bambu Studio does before it starts a
+     * job on a printer with a hotend rack, and waits for the answer. Whether and in which form
+     * the printer is asked follows Bambu Studio ([NozzleMapping.versionFor]): a printer without
+     * a rack is never asked ([NozzleMappingResult.NotNeeded]). The request of version 0 describes
+     * the filaments the plate uses, their spools and the printer's nozzles as last reported.
+     *
+     * Of what Bambu Studio checks before it asks (SelectMachine.cpp, update_show_status), this
+     * checks the plate data, for version 0 a spool for every used filament in a slot that the
+     * printer reports, and whether the printer takes commands from this app. The rest is the
+     * caller's: as for any start, that the printer is idle and can take a job and that the chosen
+     * spools may be used together (AMS and external spool, TPU on the left); and what Bambu
+     * Studio checks on rack printers only, from fields that the status does not read: the rack is
+     * not reading its hotends or moving, no hotend is lost, the hotends fit the plate, the AMS is
+     * not setting up.
+     *
+     * While no answer has come, the request is sent again with a new sequence id every
+     * [resendAfterMs] (0: never), as Bambu Studio does. Only an answer that comes after the
+     * request it names counts. The answer to the latest request counts whatever it says; a table
+     * sent for an earlier request of this call counts as well if that request was the same
+     * (Bambu Studio takes only the latest one, which never comes while the printer needs longer
+     * than [resendAfterMs]). An error sent for an earlier request is returned only if nothing
+     * else has come by the end of the waiting time.
+     *
+     * @param context the plate's nozzle data from the slicer
+     * @param sources the spool of each used filament, the same as for the start command
+     * @param options the options of the start command; its flow calibration is part of the request
+     * @param timeoutMs how long to wait at most. Bambu Studio waits without a limit, until an
+     *        answer comes or the user leaves; [Long.MAX_VALUE] does the same here, with [cancelled]
+     *        as the way out.
+     * @param cancelled asked a few times a second; true ends the wait with [NozzleMappingResult.Cancelled]
+     * @return [NozzleMappingResult.Mapped] with the table for [PrintJob.startCommand], or why there is none
+     */
+    fun requestNozzleMapping(
+        context: NozzleSliceContext,
+        sources: Map<Int, FilamentSource>,
+        options: PrintOptions = PrintOptions(),
+        timeoutMs: Long = 60_000,
+        resendAfterMs: Long = NozzleMapping.RESEND_AFTER_MS,
+        cancelled: () -> Boolean = { false },
+    ): NozzleMappingResult {
+        val printer = capabilities
+        val version = NozzleMapping.versionFor(printer, context) ?: return NozzleMappingResult.NotNeeded
+        val (reported, report) = synchronized(lock) { Pair(status, printState) }
+        // The filaments the plate uses: Bambu Studio's filament mapping holds these and no others.
+        val used = context.nozzlesByFilament.keys + context.filamentChangeSequence
+        val spools = if (used.isEmpty()) sources else sources.filterKeys { it in used }
+        val problem = when (version) {
+            NozzleMappingVersion.V1 -> if (context.usedLogicNozzles.isEmpty()) NozzleMappingResult.Problem.PLATE_DATA_MISSING else null
+            NozzleMappingVersion.V0 -> when {
+                !context.isValid -> NozzleMappingResult.Problem.PLATE_DATA_MISSING
+                spools.isEmpty() || used.any { it !in sources } -> NozzleMappingResult.Problem.SOURCES_MISSING
+                reported.statusFormat == StatusFormat.UNKNOWN -> NozzleMappingResult.Problem.PRINTER_STATUS_MISSING
+                spools.values.any { !NozzleMapping.isReported(report, it) } -> NozzleMappingResult.Problem.SOURCES_MISSING
+                else -> null
+            }
+        }
+        if (problem != null) return NozzleMappingResult.NotSent(problem)
+        // The app does not send a job then either; the printer would refuse the request.
+        if (reported.acceptsLanCommands == false) return NozzleMappingResult.NotSigned
+        // the same choice as in the start command; "extrude_cali_manual_mode" is 0 there as well
+        val flowCalibration = PrintJob.allowed(options.flowCalibration, printer.flowCalibration)
+        val mqtt = client ?: return NozzleMappingResult.Disconnected
+
+        // The requests of this call by sequence id: what each asked (without its id), and how
+        // many answers had come before it was sent.
+        class Sent(val question: Map<String, JsonElement>, val answersBefore: Long)
+        val sent = HashMap<String, Sent>()
+        var latest = ""
+        fun send(): Boolean {
+            val sequenceId = nextSequenceId()
+            val now = synchronized(lock) { printState }
+            val request = when (version) {
+                NozzleMappingVersion.V0 -> NozzleMapping.requestV0(
+                    sequenceId, context, NozzleMapping.mappedFilaments(now, spools), flowCalibration, 0,
+                    NozzleMapping.reportedNozzles(now), NozzleMapping.replaceTarget(now),
+                )
+                NozzleMappingVersion.V1 -> NozzleMapping.requestV1(sequenceId, context.usedLogicNozzles)
+            } ?: return false
+            synchronized(lock) {
+                sent[sequenceId] = Sent(request.obj("print").orEmpty() - "sequence_id", nozzleMappingArrivals)
+                latest = sequenceId
+            }
+            // Bambu Studio sends it with QoS 0 (MachineObject::publish_json).
+            publish(request, qos = 0)
+            return true
+        }
+
+        if (!send()) return NozzleMappingResult.NotSent(NozzleMappingResult.Problem.PLATE_DATA_MISSING)
+        val timeoutNs = saturatedNanos(timeoutMs)
+        val resendNs = if (resendAfterMs > 0) saturatedNanos(resendAfterMs) else 0L
+        val started = System.nanoTime()
+        var lastSent = started
+        var stale: NozzleMappingAnswer? = null
+        while (true) {
+            if (cancelled()) return NozzleMappingResult.Cancelled
+            var result: NozzleMappingResult? = null
+            var resend = false
+            synchronized(lock) {
+                for ((arrival, print) in nozzleMappingAnswers) {
+                    val answer = NozzleMapping.parseAnswer(print)
+                    val request = sent[answer.sequenceId] ?: continue
+                    if (arrival <= request.answersBefore || !answer.hasResult) continue
+                    if (!answer.usable && answer.notSigned) {
+                        result = NozzleMappingResult.NotSigned
+                        break
+                    }
+                    if (answer.sequenceId == latest || (answer.usable && request.question == sent.getValue(latest).question)) {
+                        result = nozzleMappingResult(answer)
+                        break
+                    }
+                    if (!answer.usable) stale = answer
+                }
+                // a printer that drops unsigned commands only says so in its status
+                if (result == null && status.acceptsLanCommands == false) result = NozzleMappingResult.NotSigned
+                if (result == null) {
+                    val now = System.nanoTime()
+                    when {
+                        closed || !mqtt.isConnected -> result = NozzleMappingResult.Disconnected
+                        now - started >= timeoutNs -> result = stale?.let { nozzleMappingResult(it) } ?: NozzleMappingResult.NoAnswer
+                        resendNs > 0 && now - lastSent >= resendNs -> resend = true
+                        else -> {
+                            // answers, the status and the end of the connection wake this up;
+                            // [cancelled] has to be asked
+                            var waitNs = minOf(timeoutNs - (now - started), 200_000_000L)
+                            if (resendNs > 0) waitNs = minOf(waitNs, resendNs - (now - lastSent))
+                            lock.wait(maxOf(1L, (waitNs + 999_999) / 1_000_000))
+                        }
+                    }
+                }
+            }
+            result?.let { return it }
+            if (resend) {
+                send()
+                lastSent = System.nanoTime()
+            }
+        }
+    }
+
+    private fun nozzleMappingResult(answer: NozzleMappingAnswer): NozzleMappingResult = when {
+        answer.usable -> NozzleMappingResult.Mapped(answer)
+        answer.failed -> NozzleMappingResult.Failed(answer)
+        else -> NozzleMappingResult.NoTable(answer)
+    }
+
+    /** [ms] in nanoseconds, at most what a Long holds: a very long time must not turn into a negative one. */
+    private fun saturatedNanos(ms: Long): Long = ms.coerceIn(0L, Long.MAX_VALUE / 1_000_000) * 1_000_000
 
     /** Cuts the connection as a network failure would (for tests). */
     internal fun simulateConnectionLoss() {
