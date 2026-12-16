@@ -668,7 +668,7 @@ std::vector<ModelInstance *> Engine::Impl::place_new_instances(const std::set<co
     return unplaced;
 }
 
-bool Engine::Impl::layout_fits() const
+bool Engine::Impl::layout_fits(bool footprint_only) const
 {
     if (model.objects.empty())
         return true;
@@ -703,7 +703,8 @@ bool Engine::Impl::layout_fits() const
                 hi = hi.cwiseMin(reach.max);
             }
         for (size_t i = 0; i < obj->instances.size(); ++i) {
-            if (obj->instances[i]->print_volume_state != ModelInstancePVS_Inside)
+            // (the footprint against the plate is part of the reach below)
+            if (!footprint_only && obj->instances[i]->print_volume_state != ModelInstancePVS_Inside)
                 return false;
             const BoundingBoxf3 box = obj->instance_bounding_box(i);
             if (box.min.x() < lo.x() - EPSILON || box.max.x() > hi.x() + EPSILON || box.min.y() < lo.y() - EPSILON || box.max.y() > hi.y() + EPSILON)
@@ -724,7 +725,9 @@ void Engine::Impl::refit_objects()
         obj->invalidate_bounding_box();
     update_volume_state();
     place_wipe_tower();
-    if (layout_fits())
+    // An object that is only too tall for the printer stays where it is: no other place helps it, and the other
+    // objects keep their places. The slice reports it.
+    if (layout_fits(true))
         return;
 
     // First the layout as a whole into the middle of what every nozzle reaches: the objects keep their places
@@ -749,7 +752,7 @@ void Engine::Impl::refit_objects()
         obj->invalidate_bounding_box();
     }
     update_volume_state();
-    if (layout_fits())
+    if (layout_fits(true))
         return;
 
     // Not enough room for the layout: a new one. What fits nowhere is put beside the plate.
