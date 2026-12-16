@@ -1,0 +1,2030 @@
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/TlsEngineSocket.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/TlsEngineSocket.kt
+index ae9f48c..4e6dd8d 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/TlsEngineSocket.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/TlsEngineSocket.kt
+@@ -6,13 +6,24 @@ import java.io.IOException
+ import java.io.InputStream
+ import java.io.OutputStream
+ import java.net.Socket
++import java.net.SocketTimeoutException
+ import java.nio.ByteBuffer
+ import javax.net.ssl.SSLEngine
++import javax.net.ssl.SSLEngineResult
+ import javax.net.ssl.SSLEngineResult.HandshakeStatus
+ import javax.net.ssl.SSLEngineResult.Status
+ import javax.net.ssl.SSLException
+ import javax.net.ssl.SSLSession
+ 
++/**
++ * The printer started a new TLS handshake on an established connection (a TLS 1.2
++ * renegotiation) and it failed on this side. Conscrypt (the TLS of Android) refuses it when the
++ * printer sends application data between its HelloRequest and the end of the new handshake
++ * (BoringSSL reports UNEXPECTED_RECORD); the JDK's TLS goes along. The connection cannot be
++ * used any more; a new one works.
++ */
++internal class TlsRenegotiationException(cause: SSLException) : SSLException("The TLS renegotiation the printer started failed", cause)
++
+ /**
+  * A TLS connection over a plain socket, driven by an [SSLEngine].
+  *
+@@ -21,13 +32,23 @@ import javax.net.ssl.SSLSession
+  * be chosen freely, so the data connection can be created with the key of the control
+  * connection. That is not possible with an SSLSocket, whose key always contains the real port.
+  *
++ * A renegotiation the printer starts (TLS 1.2: a HelloRequest after the handshake) is carried
++ * out by whichever direction needs it: a read takes the printer's handshake messages, and a
++ * write that the engine does not take until they came (Conscrypt takes no application data
++ * during a renegotiation, the JDK's TLS does) reads them itself, or waits for a read on another
++ * thread that does, through read timeouts of the socket, for at most handshakeWaitMs. If it
++ * fails on this side, a [TlsRenegotiationException] says so (see [renegotiationsStarted]).
++ *
+  * Reading and writing may happen on different threads, but each direction only on one thread.
++ *
++ * @param handshakeWaitMs how long a write waits for the printer's part of a renegotiation, read
++ *        timeouts of the socket included
+  */
+-internal class TlsEngineSocket(private val socket: Socket, private val engine: SSLEngine) : Closeable {
++internal class TlsEngineSocket(private val socket: Socket, private val engine: SSLEngine, private val handshakeWaitMs: Long = 10_000) : Closeable {
+     private val rawIn: InputStream = socket.getInputStream()
+     private val rawOut: OutputStream = socket.getOutputStream()
+ 
+-    // netIn and appIn are kept in "read mode" (flipped) between calls.
++    // netIn and appIn are kept in "read mode" (flipped) between calls; both belong to unwrapLock.
+     private var netIn: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize).apply { flip() }
+     private var appIn: ByteBuffer = ByteBuffer.allocate(engine.session.applicationBufferSize).apply { flip() }
+     private var netOut: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize)
+@@ -43,6 +64,22 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+     @Volatile
+     private var closed = false
+ 
++    /** Where the peer is in its handshakes, from the types of the TLS records it sent (TLS 1.2). */
++    private enum class Peer { HANDSHAKE, FINISHED_NEXT, ESTABLISHED, RENEGOTIATING }
++
++    @Volatile
++    private var peer = Peer.HANDSHAKE
++
++    // the TLS record header being read, and what is left of the record's body
++    private val recordHeader = ByteArray(5)
++    private var recordHeaderBytes = 0
++    private var recordLeft = 0
++
++    /** New handshakes the peer started after the first one (TLS 1.2 renegotiations). */
++    @Volatile
++    var renegotiationsStarted = 0
++        private set
++
+     val session: SSLSession get() = engine.session
+ 
+     val input: InputStream = object : InputStream() {
+@@ -88,7 +125,7 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+     }
+ 
+     /** Wraps (encrypts) as much of [src] as fits into one record and sends it. */
+-    private fun wrapAndSend(src: ByteBuffer) {
++    private fun wrapAndSend(src: ByteBuffer): SSLEngineResult {
+         synchronized(wrapLock) {
+             while (true) {
+                 netOut.clear()
+@@ -99,12 +136,12 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+                     rawOut.flush()
+                 }
+                 when (result.status) {
+-                    Status.OK -> return
++                    Status.OK -> return result
+                     Status.BUFFER_OVERFLOW ->
+                         netOut = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize, netOut.capacity() * 2))
+                     Status.CLOSED -> {
+                         if (src.hasRemaining()) throw SSLException("The TLS connection is closed")
+-                        return
++                        return result
+                     }
+                     else -> throw SSLException("Unexpected TLS engine state: ${result.status}")
+                 }
+@@ -143,6 +180,16 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+         }
+     }
+ 
++    /** [unwrapOnce] for a handshake the engine waits for, unless a read on another thread got there first. */
++    private fun unwrapForHandshake(): Boolean {
++        synchronized(unwrapLock) {
++            return when (engine.handshakeStatus) {
++                HandshakeStatus.NOT_HANDSHAKING, HandshakeStatus.FINISHED, HandshakeStatus.NEED_TASK, HandshakeStatus.NEED_WRAP -> true
++                else -> unwrapOnce()
++            }
++        }
++    }
++
+     private fun fillNetIn(): Boolean {
+         netIn.compact()
+         try {
+@@ -152,18 +199,69 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+                 larger.put(netIn)
+                 netIn = larger
+             }
+-            val n = rawIn.read(netIn.array(), netIn.arrayOffset() + netIn.position(), netIn.remaining())
++            val start = netIn.position()
++            val n = rawIn.read(netIn.array(), netIn.arrayOffset() + start, netIn.remaining())
+             if (n < 0) return false
+-            netIn.position(netIn.position() + n)
++            netIn.position(start + n)
++            notice(netIn.array(), netIn.arrayOffset() + start, n)
+             return true
+         } finally {
+             netIn.flip()
+         }
+     }
+ 
++    /**
++     * Follows the record headers of what the peer sends, to see when it starts a new handshake:
++     * after its ChangeCipherSpec, its next handshake record is its Finished message; a
++     * handshake record after that starts a renegotiation (TLS 1.3 hides the record types, so
++     * this never sees one there).
++     */
++    private fun notice(data: ByteArray, offset: Int, length: Int) {
++        var i = offset
++        val end = offset + length
++        while (i < end) {
++            if (recordLeft > 0) {
++                val skip = minOf(recordLeft, end - i)
++                i += skip
++                recordLeft -= skip
++                continue
++            }
++            recordHeader[recordHeaderBytes++] = data[i++]
++            if (recordHeaderBytes < recordHeader.size) continue
++            recordHeaderBytes = 0
++            recordLeft = ((recordHeader[3].toInt() and 0xFF) shl 8) or (recordHeader[4].toInt() and 0xFF)
++            when (recordHeader[0].toInt()) {
++                CHANGE_CIPHER_SPEC -> peer = Peer.FINISHED_NEXT
++                HANDSHAKE -> when (peer) {
++                    Peer.FINISHED_NEXT -> peer = Peer.ESTABLISHED
++                    Peer.ESTABLISHED -> {
++                        peer = Peer.RENEGOTIATING
++                        renegotiationsStarted++
++                    }
++                    else -> {}
++                }
++            }
++        }
++    }
++
++    /** Runs [block]; a TLS failure while the peer renegotiates is reported as such. */
++    private inline fun <T> tls(block: () -> T): T = try {
++        block()
++    } catch (e: SSLException) {
++        if (peer != Peer.RENEGOTIATING || e is TlsRenegotiationException) throw e
++        throw TlsRenegotiationException(e)
++    }
++
+     private fun read(b: ByteArray, off: Int, len: Int): Int {
+         if (len == 0) return 0
+-        while (!appIn.hasRemaining()) {
++        while (true) {
++            synchronized(unwrapLock) {
++                if (appIn.hasRemaining()) {
++                    val n = minOf(len, appIn.remaining())
++                    appIn.get(b, off, n)
++                    return n
++                }
++            }
+             if (inboundDone || closed) return -1
+             when (engine.handshakeStatus) {
+                 HandshakeStatus.NEED_TASK -> {
+@@ -171,33 +269,53 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+                     continue
+                 }
+                 HandshakeStatus.NEED_WRAP -> {
+-                    wrapAndSend(EMPTY)
++                    tls { wrapAndSend(EMPTY) }
+                     continue
+                 }
+                 else -> {}
+             }
+-            if (!unwrapOnce()) {
++            if (!tls { unwrapOnce() }) {
+                 inboundDone = true
+                 return -1
+             }
+         }
+-        val n = minOf(len, appIn.remaining())
+-        appIn.get(b, off, n)
+-        return n
+     }
+ 
+     private fun write(b: ByteArray, off: Int, len: Int) {
+         if (outputFinished || closed) throw IOException("The connection is closed")
+         val src = ByteBuffer.wrap(b, off, len)
++        var waitingSince = 0L
++        var idleRounds = 0
+         while (src.hasRemaining()) {
+-            val before = src.remaining()
+-            wrapAndSend(src)
+-            if (src.remaining() == before) {
+-                // nothing was accepted: the engine wants to handshake first
+-                when (engine.handshakeStatus) {
+-                    HandshakeStatus.NOT_HANDSHAKING, HandshakeStatus.FINISHED ->
+-                        throw SSLException("The TLS engine does not accept data")
+-                    else -> runHandshake()
++            val result = tls { wrapAndSend(src) }
++            if (result.bytesConsumed() > 0 || result.bytesProduced() > 0) {
++                waitingSince = 0L
++                idleRounds = 0
++                continue
++            }
++            // nothing went out: the engine is in a handshake
++            var status = result.handshakeStatus
++            if (status == HandshakeStatus.NOT_HANDSHAKING || status == HandshakeStatus.FINISHED) status = engine.handshakeStatus
++            if (status != HandshakeStatus.NEED_UNWRAP && ++idleRounds > MAX_IDLE_ROUNDS) throw SSLException("The TLS engine makes no progress")
++            when (status) {
++                HandshakeStatus.NOT_HANDSHAKING, HandshakeStatus.FINISHED -> throw SSLException("The TLS engine does not accept data")
++                HandshakeStatus.NEED_TASK -> runTasks()
++                HandshakeStatus.NEED_WRAP -> {}
++                // it needs the peer's handshake messages first: read them here, the data that
++                // comes with them waits for the next read
++                else -> {
++                    if (closed) throw IOException("The connection is closed")
++                    val now = System.nanoTime()
++                    if (waitingSince == 0L) {
++                        waitingSince = now
++                    } else if (now - waitingSince > handshakeWaitMs * 1_000_000) {
++                        throw SocketTimeoutException("The printer did not finish the TLS handshake")
++                    }
++                    try {
++                        if (!tls { unwrapForHandshake() }) throw EOFException("Connection closed during the TLS handshake")
++                    } catch (e: SocketTimeoutException) {
++                        // the read timeout of the socket may be shorter than the wait for the handshake
++                    }
+                 }
+             }
+         }
+@@ -256,5 +374,12 @@ internal class TlsEngineSocket(private val socket: Socket, private val engine: S
+ 
+     private companion object {
+         val EMPTY: ByteBuffer = ByteBuffer.allocate(0)
++
++        /** Rounds of a write in which the engine neither takes data nor waits for the peer. */
++        const val MAX_IDLE_ROUNDS = 64
++
++        // TLS record content types (RFC 5246 6.2.1)
++        const val CHANGE_CIPHER_SPEC = 20
++        const val HANDSHAKE = 22
+     }
+ }
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStream.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStream.kt
+index 55ddab9..a312ac4 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStream.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStream.kt
+@@ -8,6 +8,7 @@ import io.github.madtreasures.slicy.printerlink.LanGuard
+ import io.github.madtreasures.slicy.printerlink.LinkProblem
+ import io.github.madtreasures.slicy.printerlink.PrinterEndpoint
+ import io.github.madtreasures.slicy.printerlink.PrinterModels
++import io.github.madtreasures.slicy.printerlink.TlsRenegotiationException
+ import io.github.madtreasures.slicy.printerlink.TrustFailure
+ import java.io.Closeable
+ import java.io.IOException
+@@ -35,9 +36,26 @@ import javax.net.ssl.SSLException
+  * The printers serve one viewer at a time (bambuddy camera_fanout.py): a second connection is
+  * refused or takes the camera from the first one, also from Bambu Studio or Bambu Handy. Use
+  * one stream per printer and hand its frames to every view that shows them; close a stream
+- * before opening another one for the same printer. The back-off (1 s, doubling up to 30 s)
+- * starts over only after a stream delivered pictures for 10 s, so that two viewers that take
+- * the camera from each other wait longer and longer instead of reconnecting every second.
++ * before opening another one for the same printer.
++ *
++ * Waits before the next connection, counted over the connections that end in a row before one
++ * delivered pictures for 10 s:
++ * - after a connection that delivered pictures for 10 s or longer: 1 s;
++ * - after one that delivered pictures for a shorter time (another viewer took the camera, or
++ *   firmware that ends its sessions after a few seconds, first noted on the P2S, bambuddy
++ *   camera_profiles.py): 1, 2, 4, then 5 s, never more (bambuddy also stops at 5 s). Two
++ *   viewers that take the camera from each other so take turns every few seconds, not every
++ *   second;
++ * - after one that delivered no picture: 1, 2, 4, 8, 16, then 30 s;
++ * - after a TLS renegotiation that the printer started and that the TLS of this side refused
++ *   ([io.github.madtreasures.slicy.printerlink.TlsRenegotiationException]; Conscrypt, the TLS of
++ *   Android, does so while the printer goes on sending): at once, on a connection that
++ *   delivered pictures, but not sooner than 1 s after the start of the one before. It is
++ *   reported as [CameraState.Unreachable] with [UnreachableCause.LOST] like any other
++ *   connection that broke.
++ * States that need the user, or a status that says otherwise, wait without end. A view can
++ * keep the last picture while a stream that delivered pictures is [CameraState.Unreachable] or
++ * [CameraState.Connecting] again: those breaks usually last a few seconds.
+  *
+  * Only the configured address is contacted, and only if [LanGuard] accepts it. Of an RTSP
+  * address in the status only the path is used, and only if it names the configured address.
+@@ -92,10 +110,18 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+         val stableStreamMs: Long = 10_000,
+         /** RTSP: longest time with packets but without a picture, after PLAY and between pictures. */
+         val rtspPictureMs: Long = 15_000,
+-        /** RTSP: instead of [rtspPictureMs] while complete frames come and only a key frame is missing. */
++        /**
++         * RTSP: instead of [rtspPictureMs] while complete frames come and decoding waits for a key
++         * frame: before the first one (whether the parameter sets are known or not, they may come
++         * with it), and after a loss.
++         */
+         val rtspKeyFrameMs: Long = 60_000,
+         /** close(): longest time it waits in all. */
+         val closeWaitMs: Long = 2_000,
++        /** Longest wait after a connection that delivered pictures for less than [stableStreamMs]. */
++        val shortSessionBackoffMaxMs: Long = 5_000,
++        /** After a renegotiation this side refused: the next connection starts at once, but not sooner than this after the one before started. */
++        val renegotiationReconnectMs: Long = 1_000,
+     )
+ 
+     /** Connection attempts made so far (for the tests). */
+@@ -237,8 +263,18 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+         /**
+          * @param streamed pictures came on this connection
+          * @param stable they came for [Timing.stableStreamMs] or longer
++         * @param renegotiationRefused it ended because this side refused a TLS renegotiation of the printer
++         * @param startedNanos when the connection attempt started
+          */
+-        class Ended(val state: CameraState, val retry: Boolean, val connectionLevel: Boolean, val streamed: Boolean, val stable: Boolean) : Outcome()
++        class Ended(
++            val state: CameraState,
++            val retry: Boolean,
++            val connectionLevel: Boolean,
++            val streamed: Boolean,
++            val stable: Boolean,
++            val renegotiationRefused: Boolean = false,
++            val startedNanos: Long = System.nanoTime(),
++        ) : Outcome()
+     }
+ 
+     private fun run() {
+@@ -285,7 +321,7 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+                         if (outcome.stable) failures = 0 else failures++
+                         if (!closed && !changed(seen)) {
+                             post(outcome.state)
+-                            waitFor(seen, if (outcome.retry) timing.backoffMs(if (outcome.stable) 0 else failures - 1) else Long.MAX_VALUE)
++                            waitFor(seen, waitAfter(outcome, failures))
+                         }
+                     }
+                 }
+@@ -293,6 +329,16 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+         }
+     }
+ 
++    /** The wait before the next attempt, after [failures] connections in a row that ended early (see the class description). */
++    private fun waitAfter(outcome: Outcome.Ended, failures: Int): Long = when {
++        !outcome.retry -> Long.MAX_VALUE
++        outcome.stable -> timing.backoffMs(0)
++        outcome.renegotiationRefused && outcome.streamed ->
++            maxOf(0L, timing.renegotiationReconnectMs - (System.nanoTime() - outcome.startedNanos) / 1_000_000)
++        outcome.streamed -> minOf(timing.backoffMs(failures - 1), timing.shortSessionBackoffMaxMs)
++        else -> timing.backoffMs(failures - 1)
++    }
++
+     private fun changed(seen: Int): Boolean = synchronized(lock) { closed || version != seen }
+ 
+     private fun waitFor(seen: Int, ms: Long) {
+@@ -340,6 +386,7 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+         }
+         post(CameraState.Connecting(kind))
+         attempts.incrementAndGet()
++        val started = System.nanoTime()
+         val streaming = StreamingReport(kind)
+         try {
+             val port = if (kind == CameraKind.RTSPS) endpoint.rtspPort else endpoint.chamberImagePort
+@@ -383,7 +430,7 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+             }
+         } catch (e: Exception) {
+             if (closed || changed(seen) && current.abort.requested) return Outcome.Stopped
+-            return classify(e, trust, streaming, streamedBefore)
++            return classify(e, trust, streaming, streamedBefore, started)
+         } finally {
+             active = null
+         }
+@@ -430,10 +477,11 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+         }
+     }
+ 
+-    private fun classify(e: Exception, trust: CameraTrust, streaming: StreamingReport, streamedBefore: Boolean): Outcome.Ended {
++    private fun classify(e: Exception, trust: CameraTrust, streaming: StreamingReport, streamedBefore: Boolean, started: Long): Outcome.Ended {
+         val streamed = streaming.started
+         val stable = streaming.ranFor(timing.stableStreamMs)
+-        fun ended(state: CameraState, retry: Boolean = true, connectionLevel: Boolean = false) = Outcome.Ended(state, retry, connectionLevel, streamed, stable)
++        fun ended(state: CameraState, retry: Boolean = true, connectionLevel: Boolean = false) =
++            Outcome.Ended(state, retry, connectionLevel, streamed, stable, e is TlsRenegotiationException, started)
+         fun unreachable(cause: UnreachableCause, connectionLevel: Boolean = false) = ended(CameraState.Unreachable(cause), connectionLevel = connectionLevel)
+         val cause = (e as? CameraConnectException)?.cause ?: e
+         val failure = trust.lastFailure
+@@ -465,6 +513,8 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
+                 if (streamedBefore) unreachable(UnreachableCause.STOPPED_SENDING) else ended(CameraState.Unsupported(cause.unsupported), retry = false)
+             is UnsupportedStreamException -> ended(CameraState.Unsupported(cause.unsupported), retry = false)
+             is ChamberRefusedException -> ended(CameraState.Refused)
++            // an ordinary end of the connection, not a refusal of the camera (see waitAfter)
++            is TlsRenegotiationException -> unreachable(UnreachableCause.LOST)
+             is SocketTimeoutException -> unreachable(if (streamed) UnreachableCause.STOPPED_SENDING else UnreachableCause.CAMERA_SILENT)
+             is ProtocolException -> unreachable(UnreachableCause.UNEXPECTED_DATA)
+             is IOException -> unreachable(UnreachableCause.LOST)
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraTypes.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraTypes.kt
+index 2b7a599..33df33b 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraTypes.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraTypes.kt
+@@ -81,11 +81,20 @@ class JpegFrame(val data: ByteArray, override val receivedNanos: Long) : CameraF
+  * Video starts, and after a loss or a drop for a slow listener resumes, with a key frame. The
+  * pictures that belong to that key frame but are shown before it (H.265 leading pictures,
+  * RASL and RADL) are not delivered then: some of them refer to pictures the decoder never got.
++ * Where H.265 video resumes at a CRA picture (not where a connection starts), that picture
++ * comes as BLA_N_LP (NAL unit type 18), so that the decoder starts a new coded video sequence.
++ *
++ * Render each decoded picture when the decoder puts it out, not at [presentationTimeUs]: frames
++ * come as live as the network brings them, and some firmware gives every picture the same RTP
++ * timestamp (bambuddy camera_profiles.py, P2S), so that [presentationTimeUs] stays 0 for the
++ * whole stream. Pass it to the decoder as it is; a decoder puts pictures out in their order
++ * of presentation itself.
+  *
+  * @property presentationTimeUs from the RTP timestamps, 0 for the first key frame delivered on
+  *           the connection and never negative; it can go back when the stream reorders pictures
+- *           (B-frames), and it starts at 0 again, with a key frame, if the camera starts a new
+- *           RTP source or restarts its packet numbering within the connection
++ *           (B-frames), it stays 0 if the timestamps do not advance, and it starts at 0 again,
++ *           with a key frame, if the camera starts a new RTP source or restarts its packet
++ *           numbering within the connection
+  */
+ class VideoFrame(
+     val format: VideoFormat,
+@@ -254,8 +263,8 @@ sealed class CameraState {
+ 
+     /**
+      * No connection could be made, or it broke or carried data that this module cannot read.
+-     * [status] is the RTSP status for [UnreachableCause.ERROR_STATUS], else 0. Retries with
+-     * back-off while open.
++     * [status] is the RTSP status for [UnreachableCause.ERROR_STATUS], else 0. Retries while
++     * open, after the waits that [CameraStream] describes.
+      */
+     data class Unreachable(val cause: UnreachableCause, val status: Int = 0) : CameraState() {
+         /** A short English text for logs. */
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/ChamberImageClient.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/ChamberImageClient.kt
+index 2d8c87d..9e0504e 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/ChamberImageClient.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/ChamberImageClient.kt
+@@ -1,5 +1,6 @@
+ package io.github.madtreasures.slicy.printerlink.camera
+ 
++import io.github.madtreasures.slicy.printerlink.TlsRenegotiationException
+ import java.io.EOFException
+ import java.io.IOException
+ import java.io.InputStream
+@@ -173,6 +174,7 @@ internal class ChamberImageClient(
+             channel.output.write(packet)
+             channel.output.flush()
+         } catch (e: IOException) {
++            if (e is TlsRenegotiationException) throw e
+             throw ChamberRefusedException()
+         } finally {
+             packet.fill(0)
+@@ -185,7 +187,8 @@ internal class ChamberImageClient(
+                 val data = try {
+                     reader.next()
+                 } catch (e: IOException) {
+-                    if (e is StopRequested || e is SocketTimeoutException) throw e
++                    // a renegotiation the printer started is no refusal of the login
++                    if (e is StopRequested || e is SocketTimeoutException || e is TlsRenegotiationException) throw e
+                     if (reader.bytesReceived == 0L) throw ChamberRefusedException()
+                     throw e
+                 }
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/FrameDelivery.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/FrameDelivery.kt
+index 6f87386..431521a 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/FrameDelivery.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/FrameDelivery.kt
+@@ -8,7 +8,8 @@ import java.util.concurrent.TimeUnit
+  * that a slow listener does not hold up the connection. What waits is bounded: states (at most
+  * [maxStates], the oldest go first), JPEG pictures (only the newest one), video (at most
+  * [maxFrames] frames or [maxBytes]; when full, the waiting frames are dropped and video resumes
+- * with the next key frame, without its leading pictures, which may refer to dropped ones).
++ * with the next key frame, without its leading pictures, which may refer to dropped ones; an
++ * H.265 CRA picture where it resumes is handed on as BLA_N_LP, see [VideoDepacketizer]).
+  *
+  * [finish] ends it: what still waits is dropped, and [CameraState.Closed] is the next call
+  * (after one that is running) and the last.
+@@ -107,10 +108,17 @@ internal class FrameDelivery(
+                 resumed = true
+             }
+             waitForKey = false
+-            if (resumed) skipLeading = true
+-            queue.addLast(frame)
++            var handed = frame
++            if (resumed) {
++                skipLeading = true
++                if (frame.format.codec == CameraCodec.H265) {
++                    val data = H265Nal.craAsBla(frame.data)
++                    if (data !== frame.data) handed = VideoFrame(frame.format, data, frame.keyFrame, frame.presentationTimeUs, frame.receivedNanos)
++                }
++            }
++            queue.addLast(handed)
+             videoFrames++
+-            videoBytes += frame.data.size
++            videoBytes += handed.data.size
+             lock.notifyAll()
+         }
+     }
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/Nal.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/Nal.kt
+index 4bcb773..1c7a8cd 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/Nal.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/Nal.kt
+@@ -37,6 +37,8 @@ internal object AnnexB {
+ 
+ /** NAL unit types of H.264 (ITU-T H.264 table 7-1). */
+ internal object H264Nal {
++    /** Picture data (video coding layer): slices and slice data partitions. */
++    val VCL = 1..5
+     const val IDR = 5
+     const val SEI = 6
+     const val SPS = 7
+@@ -56,12 +58,51 @@ internal object H265Nal {
+ 
+     /** Picture data (video coding layer). */
+     val VCL = 0..31
++
++    /** Broken link access picture without leading pictures. */
++    const val BLA_N_LP = 18
++
++    /** Clean random access picture. */
++    const val CRA = 21
+     const val VPS = 32
+     const val SPS = 33
+     const val PPS = 34
+     const val AUD = 35
++    const val PREFIX_SEI = 39
+ 
+     fun type(nal: ByteArray): Int = if (nal.isEmpty()) -1 else (nal[0].toInt() shr 1) and 0x3F
++
++    /** nuh_layer_id: 0 for the base layer (the only one of a single-layer stream). */
++    fun layer(nal: ByteArray): Int = if (nal.size < 2) -1 else ((nal[0].toInt() and 1) shl 5) or ((nal[1].toInt() and 0xFF) shr 3)
++
++    /** Changes the nal_unit_type in the header of [nal] (the forbidden bit and the layer stay). */
++    fun setType(nal: ByteArray, type: Int) {
++        nal[0] = ((nal[0].toInt() and 0x81) or (type shl 1)).toByte()
++    }
++
++    /**
++     * An access unit in Annex-B format whose CRA NAL units are BLA_N_LP ones (a copy), or the
++     * same array if it has none: where decoding resumes at a CRA picture after pictures were
++     * dropped, the decoder then starts a new coded video sequence. The slice segment header of
++     * both types is the same (H.265 7.3.6.1: neither is an IDR).
++     */
++    fun craAsBla(accessUnit: ByteArray): ByteArray {
++        var copy: ByteArray? = null
++        var i = 0
++        while (i + 3 < accessUnit.size) {
++            if (accessUnit[i].toInt() == 0 && accessUnit[i + 1].toInt() == 0 && accessUnit[i + 2].toInt() == 1) {
++                // start codes cannot occur inside a NAL unit (emulation prevention)
++                if ((accessUnit[i + 3].toInt() shr 1) and 0x3F == CRA) {
++                    val target = copy ?: accessUnit.copyOf().also { copy = it }
++                    target[i + 3] = ((target[i + 3].toInt() and 0x81) or (BLA_N_LP shl 1)).toByte()
++                }
++                i += 3
++            } else {
++                i++
++            }
++        }
++        return copy ?: accessUnit
++    }
+ }
+ 
+ /** Reads bits of a NAL unit payload whose emulation prevention bytes were removed. */
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/RtspClient.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/RtspClient.kt
+index d6b112b..bfbc5b9 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/RtspClient.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/RtspClient.kt
+@@ -21,7 +21,8 @@ import java.net.SocketTimeoutException
+  *
+  * While playing, two things end the connection besides an error: no packets for [stallMs], and
+  * packets without a picture for [pictureMs] (after PLAY, and between pictures; [keyFrameMs]
+- * while complete frames come and only a key frame is missing to start or resume). Keep-alive
++ * while complete frames come and decoding waits for a key frame to start or resume: before the
++ * first key frame also while the parameter sets are unknown, which may come with it). Keep-alive
+  * answers other than "454 Session Not Found" never do: the packets show whether the session
+  * lives, so a refused keep-alive is signed again (401) or replaced by OPTIONS.
+  */
+@@ -37,7 +38,7 @@ internal class RtspClient(
+     private val stallMs: Long = 10_000,
+     private val clock: () -> Long = System::nanoTime,
+     private val pictureMs: Long = 15_000,
+-    /** Instead of [pictureMs] while complete frames come and only a key frame is missing. */
++    /** Instead of [pictureMs] while complete frames come and decoding waits for a key frame. */
+     private val keyFrameMs: Long = 60_000,
+ ) {
+     @Volatile
+@@ -154,7 +155,7 @@ internal class RtspClient(
+         val waited = now - (if (pictures == 0L) playStarted else lastPicture)
+         if (playing && waited > pictureMs * 1_000_000) {
+             val stream = depacketizer
+-            // complete frames come and only a key frame is missing: key frames may be far apart
++            // complete frames come and decoding waits for a key frame: key frames may be far apart
+             val keyFrameDue = stream != null && stream.waitsForKeyFrame(completeAtPicture)
+             if (!keyFrameDue || waited > keyFrameMs * 1_000_000) {
+                 // packets come, but nothing a decoder could show
+diff --git a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/VideoDepacketizer.kt b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/VideoDepacketizer.kt
+index 043ef7c..8a8dd64 100644
+--- a/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/VideoDepacketizer.kt
++++ b/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/camera/VideoDepacketizer.kt
+@@ -11,18 +11,38 @@ import java.io.ByteArrayOutputStream
+  * MTAP, FU-B; H.265 decoding order reordering) are not supported: those packets damage the
+  * access unit they belong to.
+  *
+- * An access unit ends with the marker bit or when the timestamp changes. Lost packets (a gap
+- * in the sequence numbers) damage the access unit they belong to: it is dropped, and so is
+- * everything up to the next complete key frame. Over RTSP's interleaved TCP transport packets
+- * cannot arrive out of order, so a packet up to [MAX_MISORDER] numbers behind is a late or
+- * repeated one and ignored (the gap it left was counted as loss); a jump further back, or more
+- * than [MAX_DROPOUT] ahead (the limits of RFC 3550 A.1), means that the sender started its
+- * numbering over: that is taken like a new source.
++ * An access unit ends with the marker bit, when the timestamp changes, or where the NAL units
++ * show that the next picture starts (some firmware stamps every picture with the same
++ * timestamp, bambuddy camera_profiles.py; without a marker bit nothing else would end it): after
++ * a NAL unit with picture data (VCL), the first of these starts a new access unit, as H.264
++ * 7.4.1.2.3 and H.265 7.4.2.4.4 define it, simplified to what one picture per access unit needs:
++ * - an access unit delimiter;
++ * - H.264: a sequence or picture parameter set, an SEI message, or a NAL unit of type 14 to 18;
++ *   H.265: a video, sequence or picture parameter set, a prefix SEI message, or a NAL unit of
++ *   type 41 to 44 or 48 to 55 (H.265: only those of the base layer, nuh_layer_id 0);
++ * - H.264: a slice with first_mb_in_slice 0 (NAL unit type 1, 2 or 5); H.265: a slice segment
++ *   with first_slice_segment_in_pic_flag set.
++ * Such a picture is handed on when the next one starts. NAL units without picture data that
++ * end up alone (a marker bit or a new timestamp right after them) are put in front of the next
++ * picture, where they belong.
++ *
++ * Lost packets (a gap in the sequence numbers) damage the access unit they belong to: it is
++ * dropped, and so is everything up to the next complete key frame. Over RTSP's interleaved TCP
++ * transport packets cannot arrive out of order, so a packet up to [MAX_MISORDER] numbers behind
++ * is a late or repeated one and ignored (the gap it left was counted as loss); a jump further
++ * back, or more than [MAX_DROPOUT] ahead (the limits of RFC 3550 A.1), means that the sender
++ * started its numbering over: that is taken like a new source.
+  *
+  * Decoding starts, and after a loss resumes, at a key frame. For H.265 the leading pictures of
+  * that key frame (RASL, RADL: shown before it, and RASL refer to pictures before it) are
+- * dropped. Presentation times count from the first key frame handed on (0); they start at 0
+- * again with a new source.
++ * dropped. Where decoding resumes at an H.265 CRA picture on a connection that delivered
++ * pictures before (after a loss, a new numbering or a new source), its NAL unit type is
++ * rewritten to BLA_N_LP: the decoder then starts a new coded video sequence there instead of
++ * counting its picture order on from pictures before the gap (which gives colliding picture
++ * order counts). Its leading pictures are dropped anyway, as BLA_N_LP says.
++ *
++ * Presentation times count from the first key frame handed on (0); they start at 0 again with
++ * a new source. A stream whose timestamps do not advance gives 0 for every picture.
+  */
+ internal class VideoDepacketizer(
+     private val codec: CameraCodec,
+@@ -81,8 +101,21 @@ internal class VideoDepacketizer(
+     private var auOpen = false
+     private var auTimestamp = 0L
+     private var auDamaged = false
++
++    /** The open access unit holds picture data (a VCL NAL unit). */
++    private var auHasVcl = false
+     private var waitForKey = true
+ 
++    /** NAL units of an access unit that ended without picture data: they go in front of the next one. */
++    private val carried = ArrayList<ByteArray>()
++    private var carriedBytes = 0
++
++    /** Packets were lost right before the packet being taken, and none of its NAL units is placed yet. */
++    private var lossInPacket = false
++
++    /** Packets were lost right before the start of the open fragmented NAL unit. */
++    private var fragmentAfterLoss = false
++
+     /** H.265: decoding started at the last key frame; its leading pictures are dropped. */
+     private var skipLeading = false
+ 
+@@ -148,10 +181,12 @@ internal class VideoDepacketizer(
+         if (!auOpen) openAccessUnit(packet.timestamp)
+         if (lossBefore) auDamaged = true
+ 
++        lossInPacket = lossBefore
+         when (codec) {
+             CameraCodec.H264 -> takeH264(packet.data, packet.payloadOffset, packet.payloadLength)
+             else -> takeH265(packet.data, packet.payloadOffset, packet.payloadLength)
+         }
++        lossInPacket = false
+         if (packet.marker) finishAccessUnit()
+     }
+ 
+@@ -159,6 +194,7 @@ internal class VideoDepacketizer(
+         auOpen = true
+         auTimestamp = timestamp
+         auDamaged = false
++        auHasVcl = false
+         if (lastRtpTimestamp < 0) {
+             extendedTimestamp = timestamp
+         } else {
+@@ -183,21 +219,40 @@ internal class VideoDepacketizer(
+         nals.clear()
+         auBytes = 0
+         auOpen = false
++        auHasVcl = false
+         fragment = null
++        carried.clear()
++        carriedBytes = 0
+     }
+ 
+     private fun damage() {
+         auDamaged = true
+     }
+ 
+-    private fun addNal(nal: ByteArray) {
++    /** @param afterLoss packets were lost right before this NAL unit */
++    private fun addNal(nal: ByteArray, afterLoss: Boolean = false) {
+         if (nal.isEmpty()) return
++        if (auHasVcl && startsAccessUnit(nal)) {
++            // the next picture starts here, without a marker bit or a new timestamp before it
++            finishAccessUnit()
++            openAccessUnit(auTimestamp)
++            // what was lost may have been the start of this access unit
++            if (afterLoss) auDamaged = true
++        }
+         if (auBytes.toLong() + nal.size > MAX_ACCESS_UNIT_BYTES || nals.size >= MAX_NALS) {
+             damage()
+             return
+         }
+         nals.add(nal)
+         auBytes += nal.size
++        if (isVcl(nal)) auHasVcl = true
++    }
++
++    /** The first NAL unit of a packet takes the loss before the packet along; later ones do not. */
++    private fun addNalOfPacket(nal: ByteArray) {
++        val afterLoss = lossInPacket
++        lossInPacket = false
++        addNal(nal, afterLoss)
+     }
+ 
+     /** A single NAL unit or aggregation packet ends any fragmented NAL unit that is still open. */
+@@ -213,7 +268,7 @@ internal class VideoDepacketizer(
+         when (val type = p[off].toInt() and 0x1F) {
+             in 1..23 -> {
+                 endOpenFragment()
+-                addNal(p.copyOfRange(off, off + len))
++                addNalOfPacket(p.copyOfRange(off, off + len))
+             }
+             24 -> { // STAP-A
+                 endOpenFragment()
+@@ -239,9 +294,9 @@ internal class VideoDepacketizer(
+                 endOpenFragment()
+                 if (donl) {
+                     if (len < 4) return damage()
+-                    addNal(byteArrayOf(p[off], p[off + 1]) + p.copyOfRange(off + 4, off + len))
++                    addNalOfPacket(byteArrayOf(p[off], p[off + 1]) + p.copyOfRange(off + 4, off + len))
+                 } else {
+-                    addNal(p.copyOfRange(off, off + len))
++                    addNalOfPacket(p.copyOfRange(off, off + len))
+                 }
+             }
+             48 -> { // AP
+@@ -274,7 +329,7 @@ internal class VideoDepacketizer(
+             val size = ((p[pos].toInt() and 0xFF) shl 8) or (p[pos + 1].toInt() and 0xFF)
+             pos += 2
+             if (size == 0 || pos + size > to) return damage()
+-            addNal(p.copyOfRange(pos, pos + size))
++            addNalOfPacket(p.copyOfRange(pos, pos + size))
+             pos += size
+         }
+     }
+@@ -283,6 +338,8 @@ internal class VideoDepacketizer(
+         if (start) {
+             if (fragment != null) damage() // the previous one never ended
+             fragment = ByteArrayOutputStream().apply { write(nalHeader) }
++            fragmentAfterLoss = lossInPacket
++            lossInPacket = false
+         }
+         val open = fragment ?: return damage() // a continuation without its start
+         if (open.size().toLong() + (to - from) > MAX_ACCESS_UNIT_BYTES) {
+@@ -292,7 +349,7 @@ internal class VideoDepacketizer(
+         open.write(p, from, to - from)
+         if (end) {
+             fragment = null
+-            addNal(open.toByteArray())
++            addNal(open.toByteArray(), fragmentAfterLoss)
+         }
+     }
+ 
+@@ -303,7 +360,13 @@ internal class VideoDepacketizer(
+             fragment = null
+             auDamaged = true
+         }
+-        val units = ArrayList(nals)
++        val picture = auHasVcl
++        auHasVcl = false
++        val units = ArrayList<ByteArray>(carried.size + nals.size)
++        units.addAll(carried)
++        units.addAll(nals)
++        carried.clear()
++        carriedBytes = 0
+         nals.clear()
+         auBytes = 0
+         if (auDamaged) {
+@@ -312,6 +375,12 @@ internal class VideoDepacketizer(
+             return
+         }
+         if (units.isEmpty()) return
++        if (!picture) {
++            // no picture: a delimiter, parameter sets or SEI messages that belong to the next one
++            for (nal in units) learn(nal)
++            carry(units)
++            return
++        }
+         framesComplete++
+         for (nal in units) learn(nal)
+         val key = units.any { isKey(it) }
+@@ -338,6 +407,10 @@ internal class VideoDepacketizer(
+         // decoding starts (or resumes after a loss) with this frame
+         val start = waitForKey
+         val out = if (key) withParameterSets(units) else units
++        // resumes within the connection: a CRA starts a new coded video sequence (as BLA_N_LP)
++        if (start && codec == CameraCodec.H265 && framesEmitted > 0) {
++            for (nal in out) if (H265Nal.type(nal) == H265Nal.CRA) H265Nal.setType(nal, H265Nal.BLA_N_LP)
++        }
+         waitForKey = false
+         if (!baseSet) {
+             baseTimestamp = auExtendedTimestamp
+@@ -366,11 +439,46 @@ internal class VideoDepacketizer(
+     }
+ 
+     /**
+-     * Complete access units came since [framesComplete] was [completeBefore] and the parameter
+-     * sets are known, but decoding waits for a key frame to start or resume: the stream is fine,
+-     * its key frames may just be far apart.
++     * Complete access units came since [framesComplete] was [completeBefore], but decoding waits
++     * for a key frame to start or resume: the stream is fine, its key frames may just be far
++     * apart. Before the first key frame that holds whether the parameter sets are known or not
++     * (they may come with it); once a key frame came without them, it no longer does.
+      */
+-    fun waitsForKeyFrame(completeBefore: Long): Boolean = waitForKey && framesComplete > completeBefore && currentFormat() != null
++    fun waitsForKeyFrame(completeBefore: Long): Boolean =
++        waitForKey && framesComplete > completeBefore && (!keyFrameSeen || currentFormat() != null)
++
++    private fun isVcl(nal: ByteArray): Boolean = when (codec) {
++        CameraCodec.H264 -> H264Nal.type(nal) in H264Nal.VCL
++        else -> H265Nal.type(nal) in H265Nal.VCL
++    }
++
++    /** After picture data: the NAL unit starts the next access unit (see the class description). */
++    private fun startsAccessUnit(nal: ByteArray): Boolean = when (codec) {
++        CameraCodec.H264 -> when (H264Nal.type(nal)) {
++            H264Nal.AUD, H264Nal.SPS, H264Nal.PPS, H264Nal.SEI, in 14..18 -> true
++            // first_mb_in_slice is the first field of the slice header: ue(v) 0 is the bit 1
++            1, 2, H264Nal.IDR -> nal.size > 1 && nal[1].toInt() and 0x80 != 0
++            else -> false
++        }
++        else -> H265Nal.layer(nal) == 0 && when (H265Nal.type(nal)) {
++            H265Nal.AUD, H265Nal.VPS, H265Nal.SPS, H265Nal.PPS, H265Nal.PREFIX_SEI, in 41..44, in 48..55 -> true
++            // first_slice_segment_in_pic_flag is the first bit of the slice segment header
++            in H265Nal.VCL -> nal.size > 2 && nal[2].toInt() and 0x80 != 0
++            else -> false
++        }
++    }
++
++    /** Keeps NAL units of an access unit without picture data for the next one (bounded like an access unit). */
++    private fun carry(units: List<ByteArray>) {
++        val bytes = units.sumOf { it.size }
++        if (carriedBytes.toLong() + bytes > MAX_ACCESS_UNIT_BYTES || carried.size + units.size > MAX_NALS) {
++            carried.clear()
++            carriedBytes = 0
++        }
++        if (bytes > MAX_ACCESS_UNIT_BYTES || units.size > MAX_NALS) return
++        carried.addAll(units)
++        carriedBytes += bytes
++    }
+ 
+     private fun isKey(nal: ByteArray): Boolean = when (codec) {
+         CameraCodec.H264 -> H264Nal.type(nal) == H264Nal.IDR
+diff --git a/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraItBase.kt b/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraItBase.kt
+index 5925130..c3da4a7 100644
+--- a/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraItBase.kt
++++ b/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraItBase.kt
+@@ -142,6 +142,9 @@ abstract class CameraItBase(protected val tls: String) {
+     /** Records what a stream delivers, in order. */
+     internal class Events(private val frameDelayMs: Long = 0, private val failing: Boolean = false) : CameraListener {
+         val log = CopyOnWriteArrayList<Any>()
++
++        /** What [log] holds, each with the [System.nanoTime] at which it was delivered. */
++        val timeline = CopyOnWriteArrayList<Pair<Long, Any>>()
+         val threads = CopyOnWriteArraySet<String>()
+ 
+         @Volatile
+@@ -150,6 +153,7 @@ abstract class CameraItBase(protected val tls: String) {
+         override fun onState(state: CameraState) {
+             threads.add(Thread.currentThread().name)
+             log.add(state)
++            timeline.add(System.nanoTime() to state)
+             onStateHook?.invoke(state)
+             if (failing) throw IllegalStateException("listener failure")
+         }
+@@ -157,6 +161,7 @@ abstract class CameraItBase(protected val tls: String) {
+         override fun onFrame(frame: CameraFrame) {
+             threads.add(Thread.currentThread().name)
+             log.add(frame)
++            timeline.add(System.nanoTime() to frame)
+             if (frameDelayMs > 0) Thread.sleep(frameDelayMs)
+             if (failing) throw IllegalStateException("listener failure")
+         }
+@@ -166,6 +171,51 @@ abstract class CameraItBase(protected val tls: String) {
+         val videos: List<VideoFrame> get() = log.filterIsInstance<VideoFrame>()
+     }
+ 
++    /**
++     * One connection as the listener saw it, in [System.nanoTime]: from its [CameraState.Connecting]
++     * to the state that ended it ([ended], null while it runs or if it was stopped).
++     */
++    internal class Session(val connecting: Long, val firstPicture: Long?, val lastPicture: Long?, val ended: Long?, val end: CameraState?) {
++        /** From the first picture to the last one, 0 without pictures. */
++        val picturesMs: Long get() = if (firstPicture == null || lastPicture == null) 0 else (lastPicture - firstPicture) / 1_000_000
++    }
++
++    /** The connections in what [events] received. */
++    internal fun sessions(events: Events): List<Session> {
++        val out = ArrayList<Session>()
++        var connecting = -1L
++        var first: Long? = null
++        var last: Long? = null
++        fun close(at: Long?, end: CameraState?) {
++            if (connecting >= 0) out.add(Session(connecting, first, last, at, end))
++            connecting = -1
++            first = null
++            last = null
++        }
++        for ((time, item) in events.timeline) {
++            when (item) {
++                is CameraState.Connecting -> {
++                    close(null, null)
++                    connecting = time
++                }
++                is CameraFrame -> if (connecting >= 0) {
++                    if (first == null) first = time
++                    last = time
++                }
++                is CameraState.Streaming -> {}
++                // stopped, not ended
++                CameraState.Closed -> close(null, null)
++                is CameraState -> close(time, item)
++            }
++        }
++        close(null, null)
++        return out
++    }
++
++    /** The waits between the connections: from the end of one to the start of the next, in ms. */
++    internal fun waits(sessions: List<Session>): List<Long> =
++        sessions.zipWithNext().mapNotNull { (a, b) -> a.ended?.let { (b.connecting - it) / 1_000_000 } }
++
+     internal fun waitFor(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+         val deadline = System.nanoTime() + timeoutMs * 1_000_000
+         while (System.nanoTime() < deadline) {
+diff --git a/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStreamIntegrationTest.kt b/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStreamIntegrationTest.kt
+index 59e2b30..b320032 100644
+--- a/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStreamIntegrationTest.kt
++++ b/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraStreamIntegrationTest.kt
+@@ -358,6 +358,96 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
+         closePromptly(stream, events)
+     }
+ 
++    /** A packet that carries (a part of) a key picture: H.264 IDR, H.265 IRAP. */
++    private fun carriesKey(kind: RtpClip.Kind, packet: ByteArray): Boolean {
++        if (kind.codec == "h264") return carriesIdr(packet)
++        val rtp = RtpPacket.parse(packet) ?: return false
++        val p = rtp.data
++        val off = rtp.payloadOffset
++        if (rtp.payloadLength < 3) return false
++        fun irap(type: Int) = type in 16..23
++        return when (val type = (p[off].toInt() shr 1) and 0x3F) {
++            48 -> { // AP
++                var pos = off + 2
++                var key = false
++                while (pos + 2 < off + rtp.payloadLength) {
++                    val size = ((p[pos].toInt() and 0xFF) shl 8) or (p[pos + 1].toInt() and 0xFF)
++                    if (irap((p[pos + 2].toInt() shr 1) and 0x3F)) key = true
++                    pos += 2 + size
++                }
++                key
++            }
++            49 -> irap(p[off + 2].toInt() and 0x3F) // FU
++            else -> irap(type)
++        }
++    }
++
++    /** The packets of [clip] with the timestamp of a key picture: its slices, and the parameter sets and SEI sent with them. */
++    private fun keyPackets(clip: RtpClip): Set<Int> {
++        fun timestamp(packet: ByteArray) = RtpPacket.parse(packet)!!.timestamp
++        val keys = clip.packets.filter { carriesKey(clip.kind, it.data) }.map { timestamp(it.data) }.toSet()
++        return clip.packets.indices.filter { timestamp(clip.packets[it].data) in keys }.toSet()
++    }
++
++    /** A packet filter that leaves out the packets [drop] names and numbers the others without a gap. */
++    private fun leavingOut(drop: (index: Int) -> Boolean): (Int, ByteArray) -> ByteArray? {
++        var next = -1
++        return { index, packet ->
++            if (drop(index)) {
++                null
++            } else {
++                if (next < 0) next = ((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF)
++                packet[2] = (next shr 8).toByte()
++                packet[3] = next.toByte()
++                next = (next + 1) and 0xFFFF
++                packet
++            }
++        }
++    }
++
++    private fun aLateFirstKeyFrameWithParameterSetsOnlyInTheStream(kind: RtpClip.Kind) {
++        val clip = clip(kind)
++        val keys = keyPackets(clip)
++        assertTrue(keys.isNotEmpty() && keys.size < clip.packets.size)
++        val server = rtsp(kind).apply {
++            stripParameterSets = true
++            loop = true
++            speed = 1.0
++        }
++        // the key pictures of the first two rounds left out, and the parameter sets with them:
++        // the first key frame comes 4 s after PLAY, later than the 3 s for pictures
++        val withheld = 2 * clip.packets.size
++        server.packetFilter = leavingOut { index -> index < withheld && index % clip.packets.size in keys }
++        val events = Events()
++        val stream = stream(endpoint(closedPort(), server.port), events)
++        stream.start(rtspCamera())
++        waitFor("PLAY") { server.plays.get() >= 1 }
++        val played = System.nanoTime()
++        waitFor("pictures", 10_000) { events.videos.isNotEmpty() }
++        val waited = (System.nanoTime() - played) / 1_000_000
++        println("$kind: the first key frame, with the parameter sets, came $waited ms after PLAY")
++        // within the 6 s allowed for a key frame
++        assertTrue("first picture $waited ms after PLAY", waited in 3_500..5_500)
++        waitFor("50 frames", 10_000) { events.videos.size >= 50 }
++        closePromptly(stream, events)
++        assertFalse(server.description("x").contains("sprop"))
++        assertEquals(1, server.connections.get())
++        assertTrue(events.states.none { it is CameraState.Unsupported || it is CameraState.Unreachable })
++        val frames = events.videos.take(50)
++        assertTrue(frames[0].keyFrame)
++        val probe = ffprobe(annexBFile("late-key-${kind.name.lowercase()}", frames), kind.codec)
++        assertEquals(probe.toString(), 50, probe.frames)
++        assertEquals(probe.toString(), "", probe.errors)
++    }
++
++    @Test
++    fun h264ALateFirstKeyFrameWithParameterSetsOnlyInTheStreamIsWaitedFor() =
++        aLateFirstKeyFrameWithParameterSetsOnlyInTheStream(RtpClip.Kind.H264_IN_BAND)
++
++    @Test
++    fun h265ALateFirstKeyFrameWithParameterSetsOnlyInTheStreamIsWaitedFor() =
++        aLateFirstKeyFrameWithParameterSetsOnlyInTheStream(RtpClip.Kind.H265_IN_BAND)
++
+     @Test
+     fun packetsWithoutPicturesAfterAWorkingStartAreAStall() {
+         val clip = clip(RtpClip.Kind.H264)
+@@ -620,6 +710,148 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
+         closePromptly(stream, events)
+     }
+ 
++    @Test
++    fun picturesWithOneTimestampDecodeWithAndWithoutMarkerBits() {
++        // Some firmware gives every picture the same RTP timestamp (bambuddy camera_profiles.py,
++        // P2S). With marker bits pictures end there; without them where the next one starts.
++        val kinds = listOf(RtpClip.Kind.H264, RtpClip.Kind.H265, RtpClip.Kind.H264_SLICES, RtpClip.Kind.H265_SLICES)
++        for (kind in kinds) for (markers in listOf(true, false)) {
++            val name = "$kind, marker bits " + if (markers) "kept" else "cleared"
++            val clip = clip(kind)
++            val server = rtsp(kind).apply {
++                loop = true
++                speed = 4.0
++            }
++            server.packetFilter = { _, packet ->
++                for (i in 4..7) packet[i] = 0x5A
++                if (!markers) packet[1] = (packet[1].toInt() and 0x7F).toByte()
++                packet
++            }
++            val events = Events()
++            val stream = stream(endpoint(closedPort(), server.port), events)
++            stream.start(rtspCamera())
++            waitFor("${clip.frames} frames, $name", 15_000) { events.videos.size >= clip.frames }
++            closePromptly(stream, events)
++            val frames = events.videos.take(clip.frames)
++            assertTrue(name, frames[0].keyFrame)
++            assertEquals(name, 2, frames.count { it.keyFrame })
++            assertTrue(name, frames.all { it.presentationTimeUs == 0L })
++            val probe = ffprobe(annexBFile("one-timestamp-${kind.name.lowercase()}-$markers", frames), kind.codec)
++            assertEquals("$name: $probe", clip.frames, probe.frames)
++            assertEquals("$name: $probe", "", probe.errors)
++            assertEquals(name, 1, server.connections.get())
++        }
++    }
++
++    // ------------------------------------------------------------ TLS renegotiation
++
++    @Test
++    fun aRenegotiationOfThePrinterAtAQuietMomentIsCarriedOut() {
++        val clip = clip(RtpClip.Kind.H264)
++        val server = rtsp().apply {
++            loop = true
++            speed = 2.0
++            renegotiation = TlsStandIn.Renegotiation.QUIET
++            // twice a round, which lasts 1 s at this speed
++            renegotiateEveryPackets = clip.packets.size / 2
++        }
++        val events = Events()
++        val stream = stream(endpoint(closedPort(), server.port), events)
++        stream.start(rtspCamera())
++        waitFor("three renegotiations", 15_000) { server.renegotiationsCompleted.get() >= 3 }
++        val frames = events.videos.size
++        waitFor("pictures after them") { events.videos.size >= frames + 25 }
++        closePromptly(stream, events)
++        // the same connection all the time, with both TLS implementations
++        assertEquals(1, server.connections.get())
++        assertTrue(events.states.none { it is CameraState.Unreachable })
++        val decoded = events.videos.take(2 * clip.frames)
++        val probe = ffprobe(annexBFile("renegotiated-quiet", decoded), "h264")
++        assertEquals(probe.toString(), decoded.size, probe.frames)
++        assertEquals(probe.toString(), "", probe.errors)
++    }
++
++    @Test
++    fun aRenegotiationWhileThePrinterGoesOnSendingIsCarriedOutOrEndsAShortSession() {
++        // The JDK's TLS carries it out. Conscrypt (BoringSSL, the TLS of Android) refuses it:
++        // application data between the HelloRequest and the end of the new handshake is an
++        // UNEXPECTED_RECORD. The stream then connects again at once, as after an ordinary
++        // short session, not after the waits of one (2 s here).
++        val clip = clip(RtpClip.Kind.H264)
++        val server = rtsp().apply {
++            loop = true
++            speed = 1.0
++            renegotiation = TlsStandIn.Renegotiation.INTERLEAVED
++            // early in the second round of every connection (2 s), and then every round or so
++            renegotiateEveryPackets = clip.packets.size + 10
++        }
++        val events = Events()
++        val stream = stream(endpoint(closedPort(), server.port), events, fastTiming(backoffMs = 2_000))
++        stream.start(rtspCamera())
++        if (tls == "platform") {
++            waitFor("two renegotiations", 15_000) { server.renegotiationsCompleted.get() >= 2 }
++            val frames = events.videos.size
++            waitFor("pictures after them") { events.videos.size >= frames + 25 }
++            closePromptly(stream, events)
++            assertEquals(1, server.connections.get())
++            assertTrue(events.states.none { it is CameraState.Unreachable })
++        } else {
++            waitFor("pictures on a third connection", 15_000) { sessions(events).let { it.size >= 3 && it[2].firstPicture != null } }
++            closePromptly(stream, events)
++            assertEquals(0, server.renegotiationsCompleted.get())
++            assertTrue(server.renegotiationsStarted.get() >= 2)
++            val sessions = sessions(events)
++            val ended = sessions.filter { it.ended != null }
++            val waits = waits(sessions)
++            println("Conscrypt, renegotiations refused: pictures for ${ended.map { it.picturesMs }} ms, waits $waits ms")
++            assertTrue(ended.size >= 2)
++            for (session in ended) {
++                assertEquals(CameraState.Unreachable(UnreachableCause.LOST), session.end)
++                assertTrue("pictures for ${session.picturesMs} ms", session.picturesMs >= 1_500)
++            }
++            // the sessions lasted longer than 1 s: no wait at all
++            assertTrue("waits $waits ms", waits.size >= 2 && waits.all { it < 100 })
++            assertTrue(events.states.none { it === CameraState.Refused || it is CameraState.CertificateProblem || it is CameraState.Unsupported })
++        }
++    }
++
++    @Test
++    fun jpegARenegotiationOfThePrinterIsNoRefusal() {
++        for (afterFrames in listOf(10, 0)) {
++            val server = chamber().apply { renegotiateAfterFrames = afterFrames }
++            val events = Events()
++            val stream = stream(endpoint(server.port, closedPort()), events, fastTiming(backoffMs = 2_000))
++            stream.start(jpegCamera)
++            if (tls == "platform") {
++                waitFor("the renegotiation") { server.renegotiationsCompleted.get() == 1 }
++                val pictures = events.jpegs.size
++                waitFor("pictures after it") { events.jpegs.size >= pictures + 10 }
++                closePromptly(stream, events)
++                assertEquals(1, server.connections.get())
++                assertTrue(events.states.none { it is CameraState.Unreachable })
++            } else {
++                // Conscrypt refuses it: the connection is lost, it is not refused by the printer
++                waitFor("a second connection", 10_000) { server.goodLogins.get() >= 2 }
++                closePromptly(stream, events)
++                assertEquals(0, server.renegotiationsCompleted.get())
++                assertFalse(events.states.contains(CameraState.Refused))
++                val sessions = sessions(events)
++                assertEquals(CameraState.Unreachable(UnreachableCause.LOST), sessions[0].end)
++                val interval = (sessions[1].connecting - sessions[0].connecting) / 1_000_000
++                println("Conscrypt, port 6000, renegotiation after $afterFrames pictures: next connection $interval ms after the first")
++                if (afterFrames > 0) {
++                    // pictures came: at once, but not sooner than 1 s after the start of the one before
++                    assertTrue(sessions[0].firstPicture != null)
++                    assertTrue("$interval ms", interval in 950..1_500)
++                } else {
++                    // no picture: the wait after a connection without pictures (2 s here)
++                    assertTrue(sessions[0].firstPicture == null)
++                    assertTrue("$interval ms", interval in 1_950..3_000)
++                }
++            }
++        }
++    }
++
+     // ------------------------------------------------------------ kind selection and fallback
+ 
+     @Test
+@@ -761,15 +993,19 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
+ 
+     // ------------------------------------------------------------ one viewer at a time
+ 
+-    /** The production back-off, scaled down: 100 ms doubling up to 1.6 s; working after 2 s of pictures. */
++    /**
++     * The production waits, scaled down: 100 ms doubling up to 1.6 s, after a connection that
++     * showed pictures at most 500 ms; working after 2 s of pictures.
++     */
+     private fun scaledTiming() = CameraStream.Timing(
+         connectTimeoutMs = 3_000, handshakeTimeoutMs = 5_000, pollMs = 50, responseTimeoutMs = 5_000,
+         rtspStallMs = 3_000, jpegStallMs = 3_000, rtspPictureMs = 3_000,
+         backoffMs = { failures -> minOf(1_600L, 100L shl minOf(failures, 4)) }, stableStreamMs = 2_000,
++        shortSessionBackoffMaxMs = 500,
+     )
+ 
+     @Test
+-    fun twoViewersThatTakeTheCameraFromEachOtherWaitLongerAndLonger() {
++    fun twoViewersThatTakeTheCameraFromEachOtherWaitLongerUpToTheLimit() {
+         // A printer that serves one viewer: a new one takes the camera from the one before.
+         val server = chamber().apply { viewerLimit = TlsStandIn.ViewerLimit.DROP_OLDEST }
+         val first = Events()
+@@ -785,10 +1021,20 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
+         b.close()
+         assertSame(CameraState.Closed, second.log.last())
+         closePromptly(a, first)
+-        println("two viewers, 8 s: $logins logins, ${server.droppedViewers.get()} taken over")
+-        // Starting over after a second (100 ms here) whenever a picture had come would log in
+-        // about 50 times; the growing waits allow about 13.
+-        assertTrue("$logins logins in 8 s", logins <= 20)
++        val waitsA = waits(sessions(first))
++        val waitsB = waits(sessions(second))
++        println("two viewers, 8 s: $logins logins, ${server.droppedViewers.get()} taken over, waits $waitsA and $waitsB ms")
++        // Each one waits 100, 200, 400 ms, then 500 ms (in production 1, 2, 4, then 5 s): about
++        // 19 logins in 8 s. Starting over after 100 ms whenever a picture had come would log in
++        // about 50 times.
++        assertTrue("$logins logins in 8 s", logins <= 25)
++        for (waits in listOf(waitsA, waitsB)) {
++            assertTrue("waits $waits ms", waits.size >= 5)
++            assertTrue("waits $waits ms", waits.first() < 300)
++            // they grow up to the limit, not further (with no limit the fourth would be 800 ms)
++            assertTrue("waits $waits ms", waits.all { it <= 750 })
++            assertTrue("waits $waits ms", waits.takeLast(2).all { it >= 450 })
++        }
+         assertTrue(server.droppedViewers.get() >= 2)
+         assertTrue(first.states.contains(CameraState.Unreachable(UnreachableCause.LOST)))
+     }
+@@ -811,7 +1057,7 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
+         assertEquals(1, server.handshakes.get())
+         assertTrue(server.refusedViewers.get() >= 3)
+         assertTrue(second.videos.isEmpty())
+-        // 100, 200, 400, 800 ms between the attempts of the refused one
++        // 100, 200, 400, 800 ms between the attempts of the refused one: it never showed a picture
+         assertTrue("${b.attempts.get()} attempts", b.attempts.get() in 3..7)
+         b.close()
+         assertSame(CameraState.Closed, second.log.last())
+diff --git a/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/DepacketizerTest.kt b/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/DepacketizerTest.kt
+index f60b36d..0d4cc0b 100644
+--- a/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/DepacketizerTest.kt
++++ b/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/DepacketizerTest.kt
+@@ -36,6 +36,9 @@ class DepacketizerTest {
+     private fun radl265(size: Int = 200) = nal(byteArrayOf(0x0C, 0x01), size) // type 6, RADL_N
+     private fun idrNoLeading265(size: Int = 3000) = nal(byteArrayOf(0x28, 0x01), size) // type 20, IDR_N_LP
+ 
++    /** The NAL unit with the type BLA_N_LP (18) instead of its own. */
++    private fun asBla(nal: ByteArray) = nal.copyOf().also { it[0] = ((it[0].toInt() and 0x81) or (18 shl 1)).toByte() }
++
+     // --- packetization by hand (RFC 6184 / RFC 7798) ---
+ 
+     private fun stapA(vararg nals: ByteArray): ByteArray {
+@@ -252,6 +255,38 @@ class DepacketizerTest {
+         }
+     }
+ 
++    @Test
++    fun beforeTheFirstKeyFrameItIsWaitedForAlsoWithoutParameterSets() {
++        // parameter sets only in the stream, in front of the key frames: before the first one
++        // they are unknown, and they come with it
++        for (codec in listOf(CameraCodec.H264, CameraCodec.H265)) {
++            val frames = ArrayList<VideoFrame>()
++            val d = if (codec == CameraCodec.H264) h264(sets = emptyList(), frames = frames) else h265(sets = emptyList(), frames = frames)
++            val sender = Sender(d)
++            val picture = if (codec == CameraCodec.H264) p264() else trail265()
++            sender.accessUnit(0, listOf(picture))
++            sender.accessUnit(3600, listOf(picture))
++            assertEquals(0, frames.size)
++            assertTrue(codec.name, d.waitsForKeyFrame(0))
++            // what is told when the wait for a key frame is over: the parameter sets never came
++            assertEquals(UnsupportedCause.NO_PARAMETER_SETS, d.undecodableCause())
++            val key = if (codec == CameraCodec.H264) listOf(sps264, pps264, idr264()) else listOf(vps265, sps265, pps265, idr265())
++            sender.accessUnit(7200, key)
++            assertEquals(codec.name, 1, frames.size)
++            assertTrue(frames[0].keyFrame)
++            assertFalse(d.waitsForKeyFrame(d.framesComplete))
++        }
++        // a key frame without them ends the wait: nothing could ever be decoded
++        val d = h264(sets = emptyList(), frames = ArrayList())
++        val sender = Sender(d)
++        sender.accessUnit(0, listOf(p264()))
++        assertTrue(d.waitsForKeyFrame(0))
++        sender.accessUnit(3600, listOf(idr264()))
++        sender.accessUnit(7200, listOf(p264()))
++        assertFalse(d.waitsForKeyFrame(0))
++        assertEquals(UnsupportedCause.NO_PARAMETER_SETS, d.undecodableCause())
++    }
++
+     @Test
+     fun aLostLastPacketDamagesTheFrameEvenWithoutAMarker() {
+         val frames = ArrayList<VideoFrame>()
+@@ -493,7 +528,8 @@ class DepacketizerTest {
+             assertEquals(listOf(false, false, false, true, true, false), frames.map { it.leading })
+             assertEquals(listOf(0L, 40_000L, 160_000L, 80_000L, 120_000L, 200_000L), frames.map { it.presentationTimeUs })
+         }
+-        // decoding resumes at a CRA after a loss: its leading pictures are dropped
++        // decoding resumes at a CRA after a loss: its leading pictures are dropped, and it comes
++        // as BLA_N_LP (a new coded video sequence for the decoder)
+         run {
+             val frames = ArrayList<VideoFrame>()
+             val d = h265(frames = frames)
+@@ -508,7 +544,7 @@ class DepacketizerTest {
+             val trail = trail265()
+             sender.accessUnit(6 * t, listOf(trail))
+             assertEquals(3, frames.size)
+-            assertArrayEquals(AnnexB.join(listOf(vps265, sps265, pps265, cra)), frames[1].data)
++            assertArrayEquals(AnnexB.join(listOf(vps265, sps265, pps265, asBla(cra))), frames[1].data)
+             assertArrayEquals(AnnexB.join(listOf(trail)), frames[2].data)
+             assertEquals(listOf(0L, 200_000L, 240_000L), frames.map { it.presentationTimeUs })
+         }
+@@ -579,6 +615,348 @@ class DepacketizerTest {
+         assertTrue(fromCra.all { it.presentationTimeUs >= 0 })
+     }
+ 
++    // ------------------------------------------------------------ picture boundaries without marker bits
++
++    /** An H.264 slice of [type] (1 or 5); [first]: first_mb_in_slice 0, else 1. */
++    private fun slice264(type: Int, first: Boolean, size: Int = 300) =
++        nal(byteArrayOf((0x60 or type).toByte(), if (first) 0x88.toByte() else 0x44), size)
++
++    /** An H.265 slice segment of [type] in [layer]; [first]: first_slice_segment_in_pic_flag. */
++    private fun slice265(type: Int, first: Boolean, layer: Int = 0, size: Int = 300) =
++        nal(byteArrayOf(((type shl 1) or (layer shr 5)).toByte(), (((layer and 31) shl 3) or 1).toByte(), if (first) 0xC0.toByte() else 0x40), size)
++
++    @Test
++    fun h264PicturesEndWhereTheNextOneStartsWithoutMarkerOrNewTimestamp() {
++        val aud = byteArrayOf(0x09, 0xF0.toByte())
++        val starters = listOf(
++            "delimiter" to listOf(aud),
++            "SPS" to listOf(sps264, pps264),
++            "PPS" to listOf(pps264),
++            "SEI" to listOf(nal(byteArrayOf(0x06), 20)),
++            "type 14" to listOf(nal(byteArrayOf(0x0E), 10)),
++            "first slice" to emptyList(),
++        )
++        for ((name, before) in starters) {
++            val frames = ArrayList<VideoFrame>()
++            val sender = Sender(h264(frames = frames))
++            // a key picture in three slices, then the next picture: one timestamp, no marker bit
++            val key = listOf(slice264(5, true), slice264(5, false), slice264(5, false))
++            val next = before + listOf(slice264(1, true), slice264(1, false))
++            sender.accessUnit(0, key, marker = false)
++            assertEquals(name, 0, frames.size)
++            sender.accessUnit(0, next, marker = false)
++            assertEquals(name, 1, frames.size)
++            assertArrayEquals(name, AnnexB.join(listOf(sps264, pps264) + key), frames[0].data)
++            // the second picture is handed on when a third one starts
++            sender.accessUnit(0, listOf(aud, slice264(1, true)), marker = false)
++            assertEquals(name, 2, frames.size)
++            assertArrayEquals(name, AnnexB.join(next), frames[1].data)
++            assertFalse(frames[1].keyFrame)
++            assertEquals(listOf(0L, 0L), frames.map { it.presentationTimeUs })
++        }
++    }
++
++    @Test
++    fun h264NalUnitsOfThePictureItselfDoNotEndIt() {
++        val frames = ArrayList<VideoFrame>()
++        val sender = Sender(h264(frames = frames))
++        val filler = nal(byteArrayOf(0x0C), 30) // type 12
++        val partitionB = nal(byteArrayOf(0x23), 40) // type 3: no first_mb_in_slice
++        val picture = listOf(slice264(5, true), slice264(5, false), filler, partitionB, slice264(5, false))
++        sender.accessUnit(0, picture, marker = false)
++        assertEquals(0, frames.size)
++        // a STAP-A with the last slice of this picture and the first one of the next
++        val last = slice264(5, false)
++        val next = slice264(1, true)
++        sender.accessUnit(0, listOf(stapA(last, next)), marker = true)
++        assertEquals(2, frames.size)
++        assertArrayEquals(AnnexB.join(listOf(sps264, pps264) + picture + listOf(last)), frames[0].data)
++        assertArrayEquals(AnnexB.join(listOf(next)), frames[1].data)
++    }
++
++    @Test
++    fun h265PicturesEndWhereTheNextOneStartsWithoutMarkerOrNewTimestamp() {
++        val aud = byteArrayOf(0x46, 0x01, 0x50)
++        val starters = listOf(
++            "delimiter" to listOf(aud),
++            "VPS" to listOf(vps265, sps265, pps265),
++            "SPS" to listOf(sps265),
++            "PPS" to listOf(pps265),
++            "prefix SEI" to listOf(nal(byteArrayOf(0x4E, 0x01), 20)),
++            "type 41" to listOf(nal(byteArrayOf(0x52, 0x01), 10)),
++            "first slice segment" to emptyList(),
++        )
++        for ((name, before) in starters) {
++            val frames = ArrayList<VideoFrame>()
++            val sender = Sender(h265(frames = frames))
++            val key = listOf(slice265(19, true), slice265(19, false), slice265(19, false))
++            val next = before + listOf(slice265(1, true), slice265(1, false))
++            sender.accessUnit(0, key, marker = false)
++            assertEquals(name, 0, frames.size)
++            sender.accessUnit(0, next, marker = false)
++            assertEquals(name, 1, frames.size)
++            assertArrayEquals(name, AnnexB.join(listOf(vps265, sps265, pps265) + key), frames[0].data)
++            sender.accessUnit(0, listOf(aud), marker = false)
++            assertEquals(name, 2, frames.size)
++            assertArrayEquals(name, AnnexB.join(next), frames[1].data)
++            assertEquals(listOf(0L, 0L), frames.map { it.presentationTimeUs })
++        }
++        // NAL unit types 48 to 55 can only come in an aggregation packet
++        val frames = ArrayList<VideoFrame>()
++        val sender = Sender(h265(frames = frames))
++        val key = slice265(19, true)
++        val unspecified = nal(byteArrayOf((51 shl 1).toByte(), 0x01), 10)
++        val next = slice265(1, true)
++        sender.accessUnit(0, listOf(key), marker = false)
++        sender.accessUnit(0, listOf(ap(false, unspecified, next)), marker = true)
++        assertEquals(2, frames.size)
++        assertArrayEquals(AnnexB.join(listOf(unspecified, next)), frames[1].data)
++    }
++
++    @Test
++    fun h265NalUnitsOfThePictureItselfDoNotEndIt() {
++        val frames = ArrayList<VideoFrame>()
++        val sender = Sender(h265(frames = frames))
++        val suffixSei = nal(byteArrayOf(0x50, 0x01), 20) // type 40
++        val layer1Sei = nal(byteArrayOf(0x4E, 0x09), 20) // prefix SEI of layer 1
++        val layer1Slice = slice265(1, true, layer = 1)
++        val picture = listOf(slice265(19, true), slice265(19, false), suffixSei, layer1Sei, layer1Slice, slice265(19, false))
++        sender.accessUnit(0, picture, marker = false)
++        assertEquals(0, frames.size)
++        val next = slice265(1, true)
++        sender.accessUnit(0, listOf(next), marker = true)
++        assertEquals(2, frames.size)
++        assertArrayEquals(AnnexB.join(listOf(vps265, sps265, pps265) + picture), frames[0].data)
++        assertArrayEquals(AnnexB.join(listOf(next)), frames[1].data)
++    }
++
++    @Test
++    fun nalUnitsWithoutAPictureGoInFrontOfTheNextOne() {
++        val frames = ArrayList<VideoFrame>()
++        val d = h264(sets = emptyList(), frames = frames)
++        val sender = Sender(d)
++        // parameter sets in packets of their own, with a timestamp and marker bit of their own
++        sender.accessUnit(0, listOf(stapA(sps264, pps264)))
++        assertEquals(0, frames.size)
++        assertEquals(0L, d.framesComplete)
++        val idr = slice264(5, true)
++        sender.accessUnit(3600, listOf(idr))
++        assertEquals(1, frames.size)
++        assertArrayEquals(AnnexB.join(listOf(sps264, pps264, idr)), frames[0].data)
++        // an SEI message alone in an access unit: it goes with the next picture
++        val sei = nal(byteArrayOf(0x06), 20)
++        sender.accessUnit(7200, listOf(sei))
++        val p = slice264(1, true)
++        sender.accessUnit(10800, listOf(p))
++        assertEquals(2, frames.size)
++        assertArrayEquals(AnnexB.join(listOf(sei, p)), frames[1].data)
++        assertEquals(2L, d.framesComplete)
++    }
++
++    @Test
++    fun aLossRightBeforeTheStartOfAPictureDamagesThatPictureToo() {
++        val frames = ArrayList<VideoFrame>()
++        val d = h264(frames = frames)
++        val sender = Sender(d)
++        val aud = byteArrayOf(0x09, 0xF0.toByte())
++        sender.accessUnit(0, listOf(aud, slice264(5, true)), marker = false)
++        // lost: the delimiter and new parameter sets of the next key picture; its slice comes
++        sender.accessUnit(0, listOf(stapA(aud, sps264, pps264), slice264(5, true)), marker = false, skip = setOf(0))
++        // the key picture after that is complete
++        val idr = slice264(5, true)
++        sender.accessUnit(0, listOf(aud, idr), marker = false)
++        sender.accessUnit(0, listOf(aud), marker = false)
++        assertEquals(1L, d.packetsLost)
++        assertEquals(1, frames.size)
++        assertArrayEquals(AnnexB.join(listOf(aud, sps264, pps264, idr)), frames[0].data)
++    }
++
++    /** The access units that the depacketizer makes of [packets] of a clip of [kind]. */
++    private fun depacketize(kind: RtpClip.Kind, clip: RtpClip, packets: List<ByteArray>): List<VideoFrame> {
++        val track = VideoTrack.choose(SessionDescription.parse(clip.sdp))
++        val frames = ArrayList<VideoFrame>()
++        val codec = if (kind.codec == "h264") CameraCodec.H264 else CameraCodec.H265
++        val d = VideoDepacketizer(codec, track.payloadType, track.clockRate, track.parameterSets, track.donl, emit = { frames.add(it) })
++        for (packet in packets) d.push(RtpPacket.parse(packet)!!)
++        assertEquals(0L, d.packetsLost)
++        return frames
++    }
++
++    private fun clip(kind: RtpClip.Kind): RtpClip {
++        Assume.assumeTrue("needs ffmpeg and ffprobe", RtpClip.ffmpegAvailable())
++        return RtpClip.of(kind, File("build/camera-it/clips"))
++    }
++
++    /** Counts the pictures that ffprobe decodes from [frames] written one after the other; also gives its error output. */
++    private fun ffprobe(name: String, format: String, frames: List<VideoFrame>): Pair<Int, String> {
++        val directory = File("build/camera-it/out").apply { mkdirs() }
++        val file = File(directory, name)
++        file.outputStream().use { out -> for (frame in frames) out.write(frame.data) }
++        val errors = File(directory, "$name.errors")
++        val process = ProcessBuilder(
++            "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
++            "-show_entries", "stream=nb_read_frames", "-of", "default=noprint_wrappers=1:nokey=1", "-f", format, file.path,
++        ).redirectError(errors).start()
++        val output = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
++        assertTrue("ffprobe did not finish", process.waitFor(60, TimeUnit.SECONDS))
++        return (output.toIntOrNull() ?: -1) to errors.readText().trim()
++    }
++
++    @Test
++    fun picturesWithOneTimestampAreSeparatedAsTheEncoderMadeThem() {
++        for (kind in RtpClip.Kind.values()) {
++            val clip = clip(kind)
++            val reference = depacketize(kind, clip, clip.rounds(1))
++            assertEquals("$kind", clip.frames, reference.size)
++            // the clips with slices give what the rules have to tell apart
++            val units = reference.map { frame -> AnnexB.split(frame.data) }
++            val vcl: (ByteArray) -> Boolean = if (kind.codec == "h264") { n -> H264Nal.type(n) in 1..5 } else { n -> H265Nal.type(n) in 0..31 }
++            val delimiter = if (kind.codec == "h264") H264Nal.AUD else H265Nal.AUD
++            if (kind.slices) {
++                assertTrue("$kind: several slices per picture", units.all { u -> u.count(vcl) == 4 })
++                // (ffmpeg puts the encoder's SEI message in front of the first picture's delimiter)
++                val delimiterFirst = units.drop(1).all { u -> (if (kind.codec == "h264") H264Nal.type(u[0]) else H265Nal.type(u[0])) == delimiter }
++                assertTrue("$kind: a delimiter first", delimiterFirst)
++            } else {
++                assertTrue("$kind: one slice per picture", units.all { u -> u.count(vcl) == 1 })
++            }
++            val first = clip.rounds(1)[0].let { (it[4].toLong() and 0xFF shl 24) or (it[5].toLong() and 0xFF shl 16) or (it[6].toLong() and 0xFF shl 8) or (it[7].toLong() and 0xFF) }
++            for (markers in listOf(true, false)) {
++                // every packet with the timestamp of the first one, with or without marker bits;
++                // two plays: the last picture without a marker bit waits for the next one to start
++                val packets = clip.rounds(2).map { packet ->
++                    packet.copyOf().also {
++                        for (i in 0..3) it[7 - i] = (first shr (8 * i)).toByte()
++                        if (!markers) it[1] = (it[1].toInt() and 0x7F).toByte()
++                    }
++                }
++                val all = depacketize(kind, clip, packets)
++                assertEquals("$kind markers=$markers", 2 * clip.frames - (if (markers) 0 else 1), all.size)
++                val frames = all.take(clip.frames)
++                for (i in frames.indices) {
++                    assertArrayEquals("$kind markers=$markers picture $i", reference[i].data, frames[i].data)
++                    assertEquals(reference[i].keyFrame, frames[i].keyFrame)
++                }
++                assertTrue(all.all { it.presentationTimeUs == 0L })
++                val (decoded, errors) = ffprobe("${kind.name.lowercase()}-one-timestamp-$markers", kind.codec, frames)
++                assertEquals("$kind markers=$markers: $errors", clip.frames, decoded)
++                assertEquals("$kind markers=$markers", "", errors)
++            }
++        }
++    }
++
++    // ------------------------------------------------------------ H.265: resuming at a CRA
++
++    /**
++     * Decodes [frames] (H.265, written one after the other) with ffmpeg; asserts that every frame
++     * gives a picture and returns ffmpeg's error output.
++     */
++    private fun decodeH265(name: String, frames: List<VideoFrame>): String {
++        val directory = File("build/camera-it/out").apply { mkdirs() }
++        val file = File(directory, "$name.h265")
++        file.outputStream().use { out -> for (frame in frames) out.write(frame.data) }
++        val md5 = File(directory, "$name.md5")
++        val process = ProcessBuilder("ffmpeg", "-hide_banner", "-v", "error", "-y", "-f", "hevc", "-i", file.path, "-f", "framemd5", md5.path)
++            .redirectErrorStream(true).start()
++        val errors = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
++        assertTrue("ffmpeg did not finish", process.waitFor(60, TimeUnit.SECONDS))
++        val decoded = md5.readLines().count { it.isNotBlank() && !it.startsWith("#") }
++        assertEquals("$name: every delivered picture decodes ($errors)", frames.size, decoded)
++        return errors
++    }
++
++    /** Where the CRA of the H.265 clip is, and how many leading pictures follow it, in decoding order. */
++    private fun craOf(reference: List<VideoFrame>): Pair<Int, Int> {
++        val cra = reference.indexOfFirst { it.keyFrame && pictureType(it.data) == H265Nal.CRA }
++        assertTrue(cra > 0)
++        var leading = 0
++        while (reference[cra + 1 + leading].leading) leading++
++        assertTrue(leading > 0)
++        return cra to leading
++    }
++
++    @Test
++    fun anH265LossThatSpansAKeyFrameResumesAtTheNextCraAsANewSequence() {
++        val clip = clip(RtpClip.Kind.H265)
++        val reference = depacketize(RtpClip.Kind.H265, clip, clip.rounds(1))
++        val (cra, leading) = craOf(reference)
++        // three plays (an IDR starts each); the pictures from 45 of the first to 10 of the second are lost
++        val track = VideoTrack.choose(SessionDescription.parse(clip.sdp))
++        val frames = ArrayList<VideoFrame>()
++        val d = VideoDepacketizer(CameraCodec.H265, track.payloadType, track.clockRate, track.parameterSets, track.donl, emit = { frames.add(it) })
++        var timestamp = -1L
++        var accessUnit = -1
++        for (packet in clip.rounds(3)) {
++            val parsed = RtpPacket.parse(packet)!!
++            if (parsed.timestamp != timestamp) {
++                accessUnit++
++                timestamp = parsed.timestamp
++            }
++            if (accessUnit !in 45..60) d.push(parsed)
++        }
++        assertTrue(d.packetsLost > 0)
++        // the first play up to the loss, the second from its CRA without the leading pictures, the third
++        assertEquals(45 + (clip.frames - cra - leading) + clip.frames, frames.size)
++        assertEquals(H265Nal.BLA_N_LP, pictureType(frames[45].data))
++        assertTrue(frames[45].keyFrame)
++        // the CRA of the third play is no resume: it stays one
++        assertEquals(H265Nal.CRA, pictureType(frames[45 + clip.frames - cra - leading + cra].data))
++        assertEquals("", decodeH265("h265-loss-over-a-key-frame", frames))
++    }
++
++    @Test
++    fun anH265DropForASlowListenerThatSpansAKeyFrameResumesAtTheNextCraAsANewSequence() {
++        val clip = clip(RtpClip.Kind.H265)
++        val reference = depacketize(RtpClip.Kind.H265, clip, clip.rounds(1))
++        val (cra, leading) = craOf(reference)
++        val all = depacketize(RtpClip.Kind.H265, clip, clip.rounds(3))
++        assertEquals(3 * clip.frames, all.size)
++        // the listener holds picture 35 of the first play until the CRA of the second has come
++        val delivered = java.util.concurrent.CopyOnWriteArrayList<VideoFrame>()
++        val holding = java.util.concurrent.CountDownLatch(1)
++        val release = java.util.concurrent.CountDownLatch(1)
++        val delivery = FrameDelivery(
++            object : CameraListener {
++                override fun onFrame(frame: CameraFrame) {
++                    delivered.add(frame as VideoFrame)
++                    if (delivered.size == 36) {
++                        holding.countDown()
++                        release.await(10, TimeUnit.SECONDS)
++                    }
++                }
++            },
++            maxFrames = 30, maxBytes = 1L shl 30, maxStates = 16,
++        )
++        delivery.start()
++        fun drained() {
++            val deadline = System.nanoTime() + 10_000_000_000L
++            while (delivery.waiting() > 0 && System.nanoTime() < deadline) Thread.sleep(1)
++            assertEquals(0, delivery.waiting())
++        }
++        for (i in 0..35) {
++            delivery.video(all[i])
++            if (i < 35) drained()
++        }
++        assertTrue(holding.await(10, TimeUnit.SECONDS))
++        // 36 to 65 wait (the IDR of the second play, 50, among them); 66 overflows: all are dropped,
++        // and video resumes with the next key frame, the CRA of the second play
++        for (i in 36..clip.frames + cra) delivery.video(all[i])
++        assertEquals(1, delivery.waiting())
++        release.countDown()
++        drained()
++        for (i in clip.frames + cra + 1 until all.size) {
++            delivery.video(all[i])
++            drained()
++        }
++        delivery.finish()
++        assertTrue(delivery.awaitEnd(5_000))
++        assertEquals(36 + (clip.frames - cra - leading) + clip.frames, delivered.size)
++        assertEquals(H265Nal.BLA_N_LP, pictureType(delivered[36].data))
++        // the frame itself is not changed: the delivery hands on a copy
++        assertEquals(H265Nal.CRA, pictureType(all[clip.frames + cra].data))
++        assertEquals("", decodeH265("h265-drop-over-a-key-frame", delivered))
++    }
++
+     @Test
+     fun randomPacketsNeverBreakTheDepacketizer() {
+         val r = Random(3)
+diff --git a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/ChamberImageStandIn.kt b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/ChamberImageStandIn.kt
+index 7e244f8..aad26e5 100644
+--- a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/ChamberImageStandIn.kt
++++ b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/ChamberImageStandIn.kt
+@@ -1,6 +1,7 @@
+ package io.github.madtreasures.slicy.printerlink.camera.standin
+ 
+ import java.io.ByteArrayOutputStream
++import java.io.IOException
+ import java.io.InputStream
+ import java.io.OutputStream
+ import java.net.InetAddress
+@@ -21,6 +22,8 @@ import javax.net.ssl.SSLSocket
+  * A login that differs from the expected bytes in any byte is answered by closing the
+  * connection without sending anything, as the printers do with a wrong access code
+  * (ha-bambulab bambu_client.py:237-240, ChamberImageThread).
++ *
++ * It can start a TLS 1.2 renegotiation once per connection ([renegotiateAfterFrames]).
+  */
+ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress: InetAddress, port: Int = 0) : TlsStandIn(context, bindAddress, port) {
+     /** How the frames are cut into writes (and so into TLS records and TCP segments). */
+@@ -59,6 +62,16 @@ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress:
+     @Volatile
+     var closeAfterFrames = -1
+ 
++    /**
++     * Start a TLS 1.2 renegotiation after this many frames (0: right after the login, before the
++     * first one; less than 0: never), once per connection, sending as [renegotiation] says meanwhile.
++     */
++    @Volatile
++    var renegotiateAfterFrames = -1
++
++    @Volatile
++    var renegotiation = Renegotiation.INTERLEAVED
++
+     /** If set, called instead of sending pictures after a good login: sends whatever a test needs. */
+     @Volatile
+     var afterLogin: ((OutputStream) -> Unit)? = null
+@@ -91,12 +104,16 @@ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress:
+         }
+         var sent = 0
+         val pending = ByteArrayOutputStream()
++        val renegotiateAfter = renegotiateAfterFrames
++        // the client's part of a new handshake has to be read by someone
++        if (renegotiateAfter >= 0) readInTheBackground(input)
+         while (!socket.isClosed) {
+             val list = pictures
+             if (list.isEmpty()) {
+                 Thread.sleep(20)
+                 continue
+             }
++            if (sent == renegotiateAfter && pending.size() == 0) renegotiate(socket, renegotiation)
+             val picture = list[sent % list.size]
+             val frame = frame(picture)
+             when (chunking) {
+@@ -136,6 +153,22 @@ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress:
+         }
+     }
+ 
++    private fun readInTheBackground(input: InputStream) {
++        Thread({
++            try {
++                val buffer = ByteArray(4096)
++                while (input.read(buffer) >= 0) {
++                    // the client sends nothing after its login
++                }
++            } catch (e: IOException) {
++                // the connection ended
++            }
++        }, "stand-in-reader-$port").apply {
++            isDaemon = true
++            start()
++        }
++    }
++
+     companion object {
+         /** A frame as the printer sends it: the 16-byte header, then the picture. */
+         fun frame(picture: ByteArray): ByteArray =
+diff --git a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtpClip.kt b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtpClip.kt
+index 4c0af89..ae73b37 100644
+--- a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtpClip.kt
++++ b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtpClip.kt
+@@ -31,7 +31,7 @@ class RtpClip(
+     /** One datagram and when it came, counted from the first one. */
+     class Packet(val offsetNanos: Long, val data: ByteArray)
+ 
+-    enum class Kind(val codec: String, val width: Int, val height: Int, val inBandParameterSets: Boolean) {
++    enum class Kind(val codec: String, val width: Int, val height: Int, val inBandParameterSets: Boolean, val slices: Boolean = false) {
+         /** H.264, parameter sets only in the session description. */
+         H264("h264", 480, 270, false),
+ 
+@@ -43,6 +43,12 @@ class RtpClip(
+ 
+         /** H.265 whose stream repeats the parameter sets before every key frame (gives AP packets). */
+         H265_IN_BAND("hevc", 352, 198, true),
++
++        /** H.264 with four slices per picture and an access unit delimiter in front of every picture. */
++        H264_SLICES("h264", 480, 270, false, slices = true),
++
++        /** H.265 with four slices per picture and an access unit delimiter in front of every picture. */
++        H265_SLICES("hevc", 352, 198, false, slices = true),
+     }
+ 
+     /** RTP timestamp span of the clip (clock 90 kHz) and the packet count, to continue it in a loop. */
+@@ -55,9 +61,33 @@ class RtpClip(
+             return last + 90_000L / FPS
+         }
+ 
++    /**
++     * The packets of the clip played [rounds] times in a row, as one stream: sequence numbers and
++     * timestamps go on from round to round (copies; the recording stays as it is).
++     */
++    fun rounds(rounds: Int): List<ByteArray> {
++        val span = timestampSpan
++        val out = ArrayList<ByteArray>(rounds * packets.size)
++        for (round in 0 until rounds) for (packet in packets) out.add(shifted(packet.data, round * packets.size, round * span))
++        return out
++    }
++
+     companion object {
+         const val FPS = 25
+         const val SECONDS = 2
++
++        /** A copy of an RTP packet with [packets] added to its sequence number and [ticks] to its timestamp. */
++        fun shifted(packet: ByteArray, packets: Int, ticks: Long): ByteArray {
++            val data = packet.copyOf()
++            val sequence = ((((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)) + packets) and 0xFFFF
++            data[2] = (sequence shr 8).toByte()
++            data[3] = sequence.toByte()
++            var timestamp = 0L
++            for (i in 4..7) timestamp = (timestamp shl 8) or (data[i].toLong() and 0xFF)
++            timestamp = (timestamp + ticks) and 0xFFFFFFFFL
++            for (i in 0..3) data[7 - i] = (timestamp shr (8 * i)).toByte()
++            return data
++        }
+         private val cache = ConcurrentHashMap<Kind, RtpClip>()
+ 
+         /** True if ffmpeg and ffprobe can be run (checked once per JVM). */
+@@ -84,10 +114,11 @@ class RtpClip(
+             // an MP4 file keeps the timestamps (B-frames: presentation order differs from decoding order)
+             val source = File(directory, "$name.mp4")
+             val encoder = if (kind.codec == "h264") {
++                val params = listOfNotNull("repeat-headers=1".takeIf { kind.inBandParameterSets }, "slices=4:aud=1".takeIf { kind.slices })
+                 listOf("-c:v", "libx264", "-preset", "veryfast", "-g", "$FPS", "-crf", "12") +
+-                    (if (kind.inBandParameterSets) listOf("-x264-params", "repeat-headers=1") else emptyList())
++                    (if (params.isNotEmpty()) listOf("-x264-params", params.joinToString(":")) else emptyList())
+             } else {
+-                listOf("-c:v", "libx265", "-crf", "12", "-x265-params", "keyint=$FPS:min-keyint=$FPS:log-level=error" + if (kind.inBandParameterSets) ":repeat-headers=1" else "")
++                listOf("-c:v", "libx265", "-crf", "12", "-x265-params", "keyint=$FPS:min-keyint=$FPS:log-level=error" + (if (kind.inBandParameterSets) ":repeat-headers=1" else "") + if (kind.slices) ":slices=4:aud=1" else "")
+             }
+             run(
+                 listOf("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=${kind.width}x${kind.height}:rate=$FPS:duration=$SECONDS") +
+diff --git a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtspStandIn.kt b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtspStandIn.kt
+index 6523221..e8bf9bc 100644
+--- a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtspStandIn.kt
++++ b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/RtspStandIn.kt
+@@ -21,8 +21,9 @@ import javax.net.ssl.SSLSocket
+  * GET_PARAMETER and TEARDOWN. Asks for Digest (RFC 2617; the printers do: bambuddy camera_bridge.py)
+  * or Basic. Realm, nonce and descriptions are in the style of live555, an assumption.
+  * Variants for tests: the methods it offers ([publicMethods]), a refused keep-alive
+- * ([getParameterStatus]), a nonce that becomes outdated during the session ([staleNonceAfter])
+- * and packets changed on their way ([packetFilter]).
++ * ([getParameterStatus]), a nonce that becomes outdated during the session ([staleNonceAfter]),
++ * packets changed on their way ([packetFilter]) and TLS 1.2 renegotiations in the middle of the
++ * stream ([renegotiateEveryPackets]).
+  */
+ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddress: InetAddress, port: Int = 0) : TlsStandIn(context, bindAddress, port) {
+     enum class Auth { NONE, DIGEST, DIGEST_QOP, BASIC, BASIC_AND_DIGEST }
+@@ -84,6 +85,16 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
+     @Volatile
+     var closeAfterPackets = -1
+ 
++    /**
++     * Start a TLS 1.2 renegotiation after this many packets of a PLAY, and again after each
++     * further this many (0 or less: never), sending as [renegotiation] says meanwhile.
++     */
++    @Volatile
++    var renegotiateEveryPackets = 0
++
++    @Volatile
++    var renegotiation = Renegotiation.INTERLEAVED
++
+     /** Play the clip again and again, with sequence numbers and timestamps going on. */
+     @Volatile
+     var loop = false
+@@ -358,7 +369,7 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
+     private fun send(connection: Connection, clip: RtpClip) {
+         try {
+             // an RTCP sender report on channel 1 first: a client has to skip it
+-            connection.write(interleaved(1, ByteArray(28).also { it[0] = 0x80.toByte(); it[1] = 200.toByte(); it[3] = 6 }))
++            connection.write(senderReport())
+             val start = System.nanoTime()
+             val clipNanos = RtpClip.SECONDS * 1_000_000_000L
+             var round = 0
+@@ -371,8 +382,7 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
+                         val wait = (due - System.nanoTime()) / 1_000_000
+                         if (wait > 0) Thread.sleep(wait)
+                     }
+-                    var data = packet.data.copyOf()
+-                    if (round > 0) shift(data, round * clip.packets.size, round * clip.timestampSpan)
++                    var data = if (round > 0) RtpClip.shifted(packet.data, round * clip.packets.size, round * clip.timestampSpan) else packet.data.copyOf()
+                     val filter = packetFilter
+                     if (filter != null) data = filter(sent, data) ?: ByteArray(0)
+                     if (data.isNotEmpty()) {
+@@ -383,6 +393,12 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
+                         connection.socket.close()
+                         return
+                     }
++                    val every = renegotiateEveryPackets
++                    if (every > 0 && sent % every == 0) {
++                        renegotiate(connection.socket, renegotiation)
++                        // going on: application data right behind the HelloRequest, whatever the pace
++                        if (renegotiation == Renegotiation.INTERLEAVED) connection.write(senderReport())
++                    }
+                 }
+                 round++
+             } while (loop)
+@@ -391,15 +407,7 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
+         }
+     }
+ 
+-    private fun shift(data: ByteArray, packets: Int, ticks: Long) {
+-        val sequence = ((((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)) + packets) and 0xFFFF
+-        data[2] = (sequence shr 8).toByte()
+-        data[3] = sequence.toByte()
+-        var timestamp = 0L
+-        for (i in 4..7) timestamp = (timestamp shl 8) or (data[i].toLong() and 0xFF)
+-        timestamp = (timestamp + ticks) and 0xFFFFFFFFL
+-        for (i in 0..3) data[7 - i] = (timestamp shr (8 * i)).toByte()
+-    }
++    private fun senderReport(): ByteArray = interleaved(1, ByteArray(28).also { it[0] = 0x80.toByte(); it[1] = 200.toByte(); it[3] = 6 })
+ 
+     private fun interleaved(channel: Int, data: ByteArray): ByteArray {
+         val out = ByteArrayOutputStream(data.size + 4)
+diff --git a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/StandInTls.kt b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/StandInTls.kt
+index 7e860d5..5d65bb5 100644
+--- a/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/StandInTls.kt
++++ b/printerlink/src/testFixtures/kotlin/io/github/madtreasures/slicy/printerlink/camera/standin/StandInTls.kt
+@@ -17,7 +17,11 @@ import java.security.cert.CertificateFactory
+ import java.security.spec.PKCS8EncodedKeySpec
+ import java.util.Base64
+ import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicInteger
++import javax.net.ssl.HandshakeCompletedEvent
++import javax.net.ssl.HandshakeCompletedListener
+ import javax.net.ssl.KeyManagerFactory
+ import javax.net.ssl.SSLContext
+ import javax.net.ssl.SSLSocket
+@@ -52,6 +56,24 @@ object StandInTls {
+ 
+     fun serverContext(certificatePem: File, privateKeyPem: File): SSLContext = serverContext(certificatePem.readText(), privateKeyPem.readText())
+ 
++    /**
++     * Starts a TLS 1.2 renegotiation on the server side of [socket], an established connection
++     * of the JDK's TLS: sends a HelloRequest (RFC 5246 7.4.1.1) and returns at once. The thread
++     * that reads from the socket carries out the new handshake when the client answers; [done]
++     * is called (on a thread of its own) when it completed. TLS 1.3 has no renegotiation.
++     */
++    fun renegotiate(socket: SSLSocket, done: () -> Unit = {}) {
++        val protocol = socket.session.protocol
++        check(protocol == "TLSv1.2") { "a renegotiation needs TLS 1.2, not $protocol" }
++        socket.addHandshakeCompletedListener(object : HandshakeCompletedListener {
++            override fun handshakeCompleted(event: HandshakeCompletedEvent) {
++                socket.removeHandshakeCompletedListener(this)
++                done()
++            }
++        })
++        socket.startHandshake()
++    }
++
+     private fun privateKey(pem: String): PrivateKey {
+         val body = pem.substringAfter("-----BEGIN PRIVATE KEY-----", "").substringBefore("-----END PRIVATE KEY-----", "")
+         require(body.isNotBlank()) { "a PKCS#8 key (BEGIN PRIVATE KEY) is needed" }
+@@ -96,6 +118,15 @@ abstract class TlsStandIn(private val context: SSLContext, bindAddress: InetAddr
+         DROP_OLDEST,
+     }
+ 
++    /** What the stand-in sends while a renegotiation it started runs ([renegotiate]). */
++    enum class Renegotiation {
++        /** Nothing of its own from its HelloRequest until the client finished the new handshake, as at a quiet moment of a protocol. */
++        QUIET,
++
++        /** It goes on sending as before. */
++        INTERLEAVED,
++    }
++
+     private val server = ServerSocket(port, 50, bindAddress)
+     private val sockets = CopyOnWriteArrayList<Socket>()
+     private val threads = CopyOnWriteArrayList<Thread>()
+@@ -127,6 +158,12 @@ abstract class TlsStandIn(private val context: SSLContext, bindAddress: InetAddr
+     /** Connections whose other side closed or broke them (seen by a read or write here). */
+     val disconnects = AtomicInteger()
+ 
++    /** TLS renegotiations started here (HelloRequests sent). */
++    val renegotiationsStarted = AtomicInteger()
++
++    /** TLS renegotiations started here that the client completed. */
++    val renegotiationsCompleted = AtomicInteger()
++
+     val address: InetAddress get() = server.inetAddress
+     val port: Int get() = server.localPort
+ 
+@@ -221,6 +258,22 @@ abstract class TlsStandIn(private val context: SSLContext, bindAddress: InetAddr
+     /** Speaks the protocol on one connection; returns or throws when it is over. */
+     protected abstract fun serve(socket: SSLSocket, input: InputStream, output: OutputStream)
+ 
++    /**
++     * Starts a TLS 1.2 renegotiation on [socket] ([StandInTls.renegotiate]). With
++     * [Renegotiation.QUIET] it returns when the client completed it, at most after [waitMs]: the
++     * caller sends nothing meanwhile.
++     * @return false if a quiet renegotiation did not complete in time
++     */
++    protected fun renegotiate(socket: SSLSocket, mode: Renegotiation, waitMs: Long = 10_000): Boolean {
++        val done = CountDownLatch(1)
++        renegotiationsStarted.incrementAndGet()
++        StandInTls.renegotiate(socket) {
++            renegotiationsCompleted.incrementAndGet()
++            done.countDown()
++        }
++        return mode == Renegotiation.INTERLEAVED || done.await(waitMs, TimeUnit.MILLISECONDS)
++    }
++
+     /** Closes every open connection, as a printer that drops off would. */
+     fun dropConnections() {
+         for (socket in sockets) runCatching { socket.close() }

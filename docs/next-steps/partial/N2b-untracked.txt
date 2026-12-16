@@ -1,0 +1,2 @@
+printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/TlsRenegotiationTest.kt
+printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/camera/CameraReconnectTimingTest.kt

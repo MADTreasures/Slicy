@@ -1,0 +1,268 @@
+diff --git a/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt b/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt
+index d4fe10a..89a3349 100644
+--- a/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt
++++ b/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt
+@@ -369,7 +369,8 @@ class EngineSession internal constructor() {
+      * PC), then for its moves (progress, cancel within a fraction of a second).
+      * @param maxMemory if given: [EngineException.MEMORY] before reading if [gcodeLoadMemory] of the file is more,
+      * e.g. what ActivityManager.MemoryInfo.availMem leaves after a reserve. Without a limit, a file that needs more
+-     * memory than the device has may end the app instead of throwing.
++     * memory than the device has may end the app instead of throwing. With a limit the file is read once more before
++     * (see [gcodeLoadMemory]).
+      */
+     fun loadGcode(file: File, maxMemory: Long? = null, progress: ProgressListener? = null): LoadedGcode {
+         if (maxMemory != null) {
+@@ -386,10 +387,18 @@ class EngineSession internal constructor() {
+ 
+     /**
+      * About how much memory (bytes) [loadGcode] takes for [file] at its peak, on top of what the engine holds already:
+-     * [GCODE_LOAD_BYTES_PER_BYTE] per byte of the file. Measured on a PC (107 MB of G-code: 1.5 GiB more at the peak,
+-     * 60 MB: 0.85 GiB more); not measured on a phone, whose allocator may need more.
++     * [GCODE_LOAD_BYTES_PER_BYTE] per byte of the file and [GCODE_LOAD_BYTES_PER_ARC_POINT] per point that Bambu
++     * Studio's G-code processor draws the arcs (G2/G3) of the file with. It draws every arc with a point every 0.0125 mm
++     * of deviation (some 110 - 150 for a full circle of 30 - 60 mm radius) and keeps them all for the tool paths, so
++     * G-code with arc fitting (on in most process presets of the X1, P1 and A1 printers) can need several times what its
++     * size says: a print of a cylinder of 120 mm with concentric infill (9.2 MB, 113,644 arcs, 7.0 million points) took
++     * 404 MB more at the peak, 2.7 times the 147 MB of its bytes alone. Reads the whole file once to count the points
++     * (about 0.05 s for 9 MB on a PC, as long as reading the file takes). Measured on a PC (107 MB of G-code without
++     * arcs: 1.5 GiB more at the peak, 60 MB: 0.85 GiB more; the arc G-code above: the estimate is 598 MB); not measured
++     * on a phone, whose allocator may need more.
+      */
+-    fun gcodeLoadMemory(file: File): Long = file.length() * GCODE_LOAD_BYTES_PER_BYTE
++    fun gcodeLoadMemory(file: File): Long =
++        file.length() * GCODE_LOAD_BYTES_PER_BYTE + GcodeArcs.points(file) * GCODE_LOAD_BYTES_PER_ARC_POINT
+ 
+     /**
+      * What Bambu Studio's reader of print files finds in a .gcode.3mf: its plates with their G-code entries, whether
+@@ -555,6 +564,14 @@ class EngineSession internal constructor() {
+          * processor keeps every move until the tool paths are made), rounded up.
+          */
+         const val GCODE_LOAD_BYTES_PER_BYTE = 16L
++
++        /**
++         * Memory that [loadGcode] takes at its peak per point of the arcs of a G-code file (see [gcodeLoadMemory]): the
++         * point of the processor's move (12 bytes) and the vertex of the tool paths (18 bytes) that grows its arrays
++         * by doubling. 50 - 56 measured on a PC between files of 2 and 7 million points, up to 60 when the arrays
++         * have just doubled; rounded up.
++         */
++        const val GCODE_LOAD_BYTES_PER_ARC_POINT = 64L
+     }
+ }
+ 
+diff --git a/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt b/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt
+index 83410d6..a912275 100644
+--- a/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt
++++ b/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt
+@@ -1,6 +1,9 @@
+ package io.github.madtreasures.slicy.engine
+ 
++import java.io.DataOutputStream
+ import java.io.File
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
+ import java.nio.file.Files
+ import java.nio.file.LinkOption
+ import java.util.concurrent.CopyOnWriteArrayList
+@@ -9,6 +12,9 @@ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicLong
+ import java.util.zip.ZipFile
+ import kotlin.concurrent.thread
++import kotlin.math.PI
++import kotlin.math.cos
++import kotlin.math.sin
+ import kotlinx.coroutines.runBlocking
+ import org.junit.AfterClass
+ import org.junit.Assert.assertArrayEquals
+@@ -24,18 +30,22 @@ import org.junit.Test
+ 
+ /**
+  * Reading plain G-code files: the tool paths are those of the slice that wrote the file, the project is left alone,
+- * files that were cut off or are no G-code at all, a file of more than 100 MB (time and memory) and cancelling. Runs
+- * the real engine like [EngineTest] and is skipped unless the engine is given, see build.gradle.kts.
++ * files that were cut off or are no G-code at all, a file of more than 100 MB (time and memory), G-code with arcs
++ * (memory) and cancelling. Runs the real engine like [EngineTest] and is skipped unless the engine is given, see
++ * build.gradle.kts.
+  */
+ class GcodeLoadingTest {
+     companion object {
+         private val hostLib: String? = System.getProperty("slicy.hostLib")
+         private val resources: String? = System.getProperty("slicy.resources")
++        private val cliPath: String? = System.getProperty("slicy.cli")
+         private lateinit var work: File
+ 
+         private const val H2D = "Bambu Lab H2D 0.4 nozzle"
+         private const val X1C = "Bambu Lab X1 Carbon 0.4 nozzle"
+         private const val PLA = "Bambu PLA Basic @BBL H2D"
++        private const val PLA_X1C = "Bambu PLA Basic @BBL X1C"
++        private const val X1C_STANDARD = "0.20mm Standard @BBL X1C"
+ 
+         /** Files that the tests write; only these are deleted afterwards (the work directory of the engine has links). */
+         private val written = mutableListOf<File>()
+@@ -72,6 +82,20 @@ class GcodeLoadingTest {
+                 val path = file.toPath()
+                 if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.delete(path)
+             }
++            // the rest without following the links to the shared profiles (see TestFiles)
++            TestFiles.removeWorkDirectory(work.toPath())
++        }
++
++        /** Runs slicy_cli of the same build with its own data directory; returns its output lines. */
++        fun runCli(vararg args: String): List<String> {
++            val cli = cliPath?.let { File(it) } ?: File(hostLib!!, "slicy_cli")
++            assertTrue("slicy_cli is needed next to libslicy.so, or given with -PslicyCli: ${cli.path}", cli.canExecute())
++            val errors = File(work, "cli-errors.txt")
++            val command = listOf(cli.path, "--resources", resources!!, "--data", File(work, "cli-data").path, "--quiet", "--threads", "3") + args
++            val process = ProcessBuilder(command).redirectError(errors).start()
++            val output = process.inputStream.bufferedReader().readText()
++            assertEquals("slicy_cli failed: ${errors.readText()}", 0, process.waitFor())
++            return output.lines()
+         }
+ 
+         /** The large file, made once for the tests that need it. */
+@@ -174,6 +198,41 @@ class GcodeLoadingTest {
+ 
+     private fun mib(bytes: Long) = "%.0f MiB".format(bytes / 1048576.0)
+ 
++    /** A closed cylinder standing on z = 0 as binary STL: [segments] sides around a radius of [radius] mm. */
++    private fun cylinder(name: String, radius: Double, height: Double, segments: Int): File {
++        val file = output(name)
++        val ring = (0 until segments).map { i -> 2 * PI * i / segments }.map { a -> (radius * cos(a)).toFloat() to (radius * sin(a)).toFloat() }
++        val h = height.toFloat()
++        val facets = ArrayList<FloatArray>()
++        for (i in 0 until segments) {
++            val (x0, y0) = ring[i]
++            val (x1, y1) = ring[(i + 1) % segments]
++            facets += floatArrayOf(0f, 0f, 0f, x1, y1, 0f, x0, y0, 0f)
++            facets += floatArrayOf(0f, 0f, h, x0, y0, h, x1, y1, h)
++            facets += floatArrayOf(x0, y0, 0f, x1, y1, 0f, x1, y1, h)
++            facets += floatArrayOf(x0, y0, 0f, x1, y1, h, x0, y0, h)
++        }
++        DataOutputStream(file.outputStream().buffered()).use { out ->
++            out.write(ByteArray(80))
++            out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(facets.size).array())
++            val buffer = ByteBuffer.allocate(50).order(ByteOrder.LITTLE_ENDIAN)
++            for (facet in facets) {
++                buffer.clear()
++                repeat(3) { buffer.putFloat(0f) }
++                for (v in facet) buffer.putFloat(v)
++                buffer.putShort(0)
++                out.write(buffer.array())
++            }
++        }
++        return file
++    }
++
++    /** What a process of its own took for the slicy_cli commands [commands] beyond its start (bytes). */
++    private fun cliPeakMemory(vararg commands: String): Long {
++        val line = PaintTest.linesWith(runCli(*commands, "memory"), "peak_kib").single()
++        return parseObject(line).getValue("peak_kib").toString().toLong() * 1024
++    }
++
+     /** A G-code of more than 100 MB: a cube of 212 mm with layers of 0.08 mm, filled completely. */
+     private fun large(): LargeGcode {
+         large?.let { return it }
+@@ -360,9 +419,12 @@ class GcodeLoadingTest {
+     @Test
+     fun theMemoryThatLoadingNeedsIsKnownBeforehand() {
+         val (_, _, gcode) = slicedGcode("estimate")
++        // the H2D's process presets fit no arcs: the only ones are the spiral lifts of the nozzle (travel moves)
++        val points = GcodeArcs.points(gcode)
++        assertTrue("$points arc points", points > 0)
+         engine {
+             val needed = gcodeLoadMemory(gcode)
+-            assertEquals(gcode.length() * EngineSession.GCODE_LOAD_BYTES_PER_BYTE, needed)
++            assertEquals(gcode.length() * EngineSession.GCODE_LOAD_BYTES_PER_BYTE + points * EngineSession.GCODE_LOAD_BYTES_PER_ARC_POINT, needed)
+             // with less memory allowed the file is refused before it is read
+             val progress = CopyOnWriteArrayList<Int>()
+             try {
+@@ -376,6 +438,59 @@ class GcodeLoadingTest {
+         }
+     }
+ 
++    @Test
++    fun theArcsOfAGcodeFileCountInTheMemoryThatLoadingNeeds() {
++        // The X1C's standard process fits arcs (G2/G3) into the paths. Concentric infill of a cylinder of 120 mm is made
++        // of long arcs, and Bambu Studio's G-code processor draws each of them with dozens of points. Sliced by slicy_cli
++        // in a process of its own, so that this process does not reuse the memory of the slice when it loads the file.
++        val stl = cylinder("cylinder.stl", 60.0, 20.0, 360)
++        val archive = output("arcs.gcode.3mf")
++        val filaments = """[{"preset":"$PLA_X1C","color":"#00AE42","extruder":1}]"""
++        engine {
++            selectPrinter(X1C)
++            selectProcess(X1C_STANDARD)
++            assertTrue(describeSettings(EngineSession.SCOPE_PROCESS, listOf("enable_arc_fitting")).single().isOn)
++        }
++        val slice = PaintTest.linesWith(
++            runCli(
++                "printer", X1C, "process", X1C_STANDARD, "filaments", filaments, "add", stl.path,
++                "set", "process", "sparse_infill_pattern", "concentric", "set", "process", "sparse_infill_density", "100%",
++                "set", "process", "layer_height", "0.12", "slice", archive.path,
++            ),
++            "printable",
++        ).single()
++        assertEquals(slice, true, parseObject(slice).getValue("printable").toString().toBoolean())
++        val gcode = extract(archive, "Metadata/plate_1.gcode", output("arcs.gcode"))
++        val arcs = gcode.useLines { lines -> lines.count { it.startsWith("G2 ") || it.startsWith("G3 ") } }
++        val points = GcodeArcs.points(gcode)
++        val bytesOnly = gcode.length() * EngineSession.GCODE_LOAD_BYTES_PER_BYTE
++
++        val estimate = engine { gcodeLoadMemory(gcode) }
++        assertEquals(bytesOnly + points * EngineSession.GCODE_LOAD_BYTES_PER_ARC_POINT, estimate)
++        // what the size of the file alone says is too little now: the file is refused before it is read
++        try {
++            engine { loadGcode(gcode, maxMemory = bytesOnly) }
++            fail("expected the file to be refused")
++        } catch (e: EngineException) {
++            assertEquals(EngineException.MEMORY, e.code)
++        }
++        val load = measured { engine { loadGcode(gcode, maxMemory = estimate) } }
++        val vertices = load.value.toolpaths.vertexCount.toLong()
++        // a process that does nothing else: the peak beyond that of one that only selects the printer
++        val alone = cliPeakMemory("printer", X1C, "load-gcode", gcode.path) - cliPeakMemory("printer", X1C)
++        println(
++            "MEMORY | arc-fitted G-code of %.1f MB, %,d arcs drawn with %,d points, %,d vertices: loading took +%s in a process of its own, +%s here; estimate %s (the bytes alone: %s)"
++                .format(gcode.length() / 1e6, arcs, points, vertices, mib(alone), mib(load.peak - load.before), mib(estimate), mib(bytesOnly))
++        )
++        assertTrue("$arcs arcs", arcs > 10_000)
++        // the points are those that the processor made: nearly every vertex of the tool paths is one
++        assertTrue("$points points, $vertices vertices", points in vertices * 9 / 10..vertices)
++        // the size of the file alone says too little, the estimate enough
++        assertTrue("+${mib(alone)}, the bytes alone ${mib(bytesOnly)}", alone > bytesOnly)
++        assertTrue("+${mib(alone)}, estimate ${mib(estimate)}", alone <= estimate)
++        assertTrue("+${mib(load.peak - load.before)}, estimate ${mib(estimate)}", load.peak - load.before <= estimate)
++    }
++
+     @Test
+     fun aLargeGcodeFileOfAnotherProgramCanBeCanceled() {
+         val large = large()
+diff --git a/native/src/cli/main.cpp b/native/src/cli/main.cpp
+index 555f516..7d6597c 100644
+--- a/native/src/cli/main.cpp
++++ b/native/src/cli/main.cpp
+@@ -75,6 +75,7 @@ void usage()
+         "  toolpaths                        statistics of the preview data (plates: toolpaths_plate)\n"
+         "  load-gcode <file>                read a G-code file, print its summary and the statistics of its tool paths\n"
+         "  read-3mf <file>                  what Bambu Studio's reader finds in a print file (JSON)\n"
++        "  memory                           resident memory of this process now and at its peak (KiB, Linux; for tests)\n"
+         "  cancel-after <percent>           cancel the next long call once it reaches the percentage\n"
+         "  cancel-in <milliseconds>         cancel the next long call from another thread after the time\n"
+         "\n"
+@@ -642,6 +643,18 @@ int main(int argc, char **argv)
+                 std::printf("%s\n", summary.c_str());
+                 print_toolpath_stats(tp);
+                 std::printf("}\n");
++            } else if (cmd == "memory") {
++                // VmRSS and VmHWM of /proc/self/status: what a command took in a process of its own
++                std::ifstream status("/proc/self/status");
++                std::string   line;
++                long          rss = -1, peak = -1;
++                while (std::getline(status, line)) {
++                    if (line.rfind("VmRSS:", 0) == 0)
++                        rss = std::atol(line.c_str() + 6);
++                    else if (line.rfind("VmHWM:", 0) == 0)
++                        peak = std::atol(line.c_str() + 6);
++                }
++                std::printf("{\"rss_kib\":%ld,\"peak_kib\":%ld}\n", rss, peak);
+             } else if (cmd == "read-3mf") {
+                 std::printf("%s\n", engine.read_print_file(args.next("file")).c_str());
+             } else if (cmd == "toolpaths") {
