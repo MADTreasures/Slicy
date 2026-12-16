@@ -513,6 +513,7 @@ void Engine::Impl::invalidate_slice()
 std::string Engine::slice(const std::string &output_path, const ProgressFn &progress)
 {
     p->require_init();
+    p->refuse_while_painting();
     Impl &d = *p;
 
     if (d.model.objects.empty())

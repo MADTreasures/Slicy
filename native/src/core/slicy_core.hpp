@@ -29,6 +29,7 @@ namespace slicy {
 //   "slicing"       the engine failed while slicing
 //   "export"        the print file could not be written
 //   "file"          a model file could not be read
+//   "paint_session" refused because a painting session is open, or there is no (valid) session; see paint_begin()
 class Error : public std::runtime_error
 {
 public:
@@ -87,6 +88,32 @@ struct ToolpathData
     std::vector<float>    layer_z;         // per layer: print z
 
     void clear() { *this = ToolpathData(); }
+};
+
+// Where a ray meets the painted object (Engine::paint_hover(), Engine::paint_stroke()).
+struct PaintHit
+{
+    bool   hit             = false;
+    int    part            = -1;           // model part (index of "parts" in the scene description)
+    int    facet           = -1;           // triangle of the part's mesh
+    int    state           = 0;            // paint state at the point, of the session's kind
+    double point[3]        = {0., 0., 0.}; // plate coordinates (mm)
+    double normal[3]       = {0., 0., 0.}; // plate coordinates, unit length, pointing out of the part
+    double object_point[3] = {0., 0., 0.}; // object coordinates (those of object_mesh())
+    bool   changed         = false;        // paint_stroke(): the painting changed
+    int    revision        = 0;            // display revision after the call (see paint_display())
+};
+
+// Painted triangles for display, in object coordinates (as object_mesh()): one indexed triangle set per
+// (chunk, kind, state). Unpainted surface is not part of it.
+struct PaintData
+{
+    int                   revision = 0;    // the `since` of the next paint_display()
+    bool                  full     = true; // replaces everything; else only the chunks listed
+    std::vector<int>      chunks;          // 3 per chunk: chunk id, first vertex, vertex count
+    std::vector<float>    positions;       // 3 floats per vertex
+    std::vector<uint32_t> indices;         // 3 per triangle, into positions
+    std::vector<int>      ranges;          // 5 per range: chunk id, kind, state, first index, index count
 };
 
 class Engine
@@ -225,9 +252,61 @@ public:
     // Version of the underlying Bambu Studio engine.
     static const char *engine_version();
 
+    // --- painting ------------------------------------------------------------------------
+    // Paints the model parts of an object the way Bambu Studio's paint tools do. Kinds: 0 colour, 1 support,
+    // 2 seam. States: 0 = no paint (erase); colour: the filament, 1 .. number of filaments; support and seam:
+    // 1 = enforcer, 2 = blocker. Tools: 0 circle (as seen from the camera), 1 sphere, 2 triangle (one triangle
+    // of the mesh). Rays: origin xyz, direction xyz in plate coordinates (mm), from the camera into the scene.
+    // Display data and hits show colour states above the number of filaments as the last filament, as
+    // object_mesh() does.
+    //
+    // A session paints one kind on one object. Only one session can be open. No other call ends it;
+    // clear_scene(), remove_object() and slice() are refused while it is open, set_filaments() in a colour session
+    // if it would remove filaments (all with code "paint_session"). Everything else stays possible. If the object or
+    // a part of it is gone or has another mesh, the session is closed: the next painting call (paint_state_json()
+    // included) fails with "paint_session", scene() names no session anymore.
+    //
+    // Starts a session and returns its state (see paint_state_json()). The paint already on the object is loaded.
+    std::string paint_begin(int object_index, int kind);
+    // Ends the session. apply: writes the paint into the object (the slice result is dropped if anything changed);
+    // else the object stays as it was. Returns true if the object changed. Without a session: false.
+    bool paint_end(bool apply);
+    // The point of the copy that the ray meets first (front faces of model parts only); changes nothing.
+    PaintHit paint_hover(int instance_index, const double ray[6]);
+    // Paints along a stroke: rays holds one or more samples (6 values each). The samples of one stroke are
+    // connected with those of the previous calls until paint_stroke_end(), as the desktop connects mouse moves.
+    // start: the first call of a gesture (finger down); it ends a stroke that is still open, so that a lost
+    // paint_stroke_end() cannot connect two gestures. radius in mm, 0.05 .. 8 (ignored by the triangle tool).
+    // Returns the hit of the last sample.
+    PaintHit paint_stroke(int instance_index, const std::vector<double> &rays, int tool, double radius, int state, bool start);
+    // Ends the stroke (finger up): what it changed becomes one undo step. Returns true if it changed anything.
+    bool paint_stroke_end();
+    // Undo / redo of whole strokes and clears within the session (at most 100 steps and 64 MB; older steps are
+    // dropped, the newest step is always kept). Return false if there is nothing to do.
+    bool paint_undo();
+    bool paint_redo();
+    // Removes all paint of the session's kind from the object (one undo step). Returns false if there was none.
+    bool paint_clear();
+    // {"object", "kind", "kind_index", "max_state", "parts": [{"index", "name", "triangles", "first_chunk",
+    // "chunks"}], "chunks", "revision", "can_undo", "can_redo", "undo_steps", "redo_steps", "modified", "stroke",
+    // "history_bytes", "radius_min", "radius_max"}, or null without a session.
+    std::string paint_state_json();
+    // Painted triangles of the session. since is the revision of the display data that the caller has
+    // (PaintData::revision): 0 (or a revision of an earlier session) gives everything, which the first call after
+    // paint_begin() must ask for; else only the chunks that changed after that revision (none if nothing did). A
+    // chunk is a fixed group of triangles of one part, so a stroke only resends the chunks it touched. Everything is
+    // sent anew (full) when the parts were turned or moved within the object (auto_orient()) or the number of
+    // filaments changed; that takes a new revision as well, so a revision above `since` (PaintHit, paint_state_json())
+    // always means new data.
+    PaintData paint_display(int since);
+    // Painted triangles of an object as stored in it (not the open session): kind 0 .. 2, or -1 for all three.
+    // One chunk per painted part; chunk ids are part indexes.
+    PaintData object_paint(int object_index, int kind) const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> p;
+    friend struct EngineTesting;
 };
 
 } // namespace slicy

@@ -478,6 +478,124 @@ void n_set_nozzle_count(JNIEnv *env, jclass, jint extruder, jint count)
     guarded(env, [&] { engine().set_nozzle_count(extruder, count); });
 }
 
+// --- painting -----------------------------------------------------------------------------
+
+const char *const kPaintDataClass = "io/github/madtreasures/slicy/engine/PaintData";
+jclass            g_paint_class   = nullptr;
+jmethodID         g_paint_ctor    = nullptr;
+
+std::vector<double> paint_doubles(JNIEnv *env, jdoubleArray values)
+{
+    std::vector<double> out;
+    if (values == nullptr)
+        return out;
+    out.resize(size_t(env->GetArrayLength(values)));
+    if (!out.empty())
+        env->GetDoubleArrayRegion(values, 0, jsize(out.size()), out.data());
+    return out;
+}
+
+// hit, part, facet, state, point xyz, normal xyz, changed, revision, object point xyz
+jdoubleArray paint_hit_array(JNIEnv *env, const slicy::PaintHit &hit)
+{
+    const double values[15] = {hit.hit ? 1. : 0.,
+                               double(hit.part),
+                               double(hit.facet),
+                               double(hit.state),
+                               hit.point[0],
+                               hit.point[1],
+                               hit.point[2],
+                               hit.normal[0],
+                               hit.normal[1],
+                               hit.normal[2],
+                               hit.changed ? 1. : 0.,
+                               double(hit.revision),
+                               hit.object_point[0],
+                               hit.object_point[1],
+                               hit.object_point[2]};
+    jdoubleArray a = env->NewDoubleArray(15);
+    if (a != nullptr)
+        env->SetDoubleArrayRegion(a, 0, 15, values);
+    return a;
+}
+
+jobject paint_data_object(JNIEnv *env, const slicy::PaintData &data)
+{
+    check_size(data.positions.size());
+    check_size(data.indices.size());
+    jintArray   chunks    = to_array(env, data.chunks);
+    jfloatArray positions = to_array(env, data.positions);
+    jintArray   indices   = to_array(env, data.indices);
+    jintArray   ranges    = to_array(env, data.ranges);
+    if (chunks == nullptr || positions == nullptr || indices == nullptr || ranges == nullptr)
+        return nullptr; // OutOfMemoryError is pending
+    return env->NewObject(g_paint_class, g_paint_ctor, jint(data.revision), data.full ? JNI_TRUE : JNI_FALSE, chunks, positions, indices,
+                          ranges);
+}
+
+jstring n_paint_begin(JNIEnv *env, jclass, jint object_index, jint kind)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().paint_begin(object_index, kind)); });
+}
+
+jboolean n_paint_end(JNIEnv *env, jclass, jboolean apply)
+{
+    return guarded(env, [&]() -> jboolean { return engine().paint_end(apply == JNI_TRUE) ? JNI_TRUE : JNI_FALSE; });
+}
+
+jdoubleArray n_paint_hover(JNIEnv *env, jclass, jint instance_index, jdoubleArray ray)
+{
+    return guarded(env, [&]() -> jdoubleArray {
+        const std::vector<double> values = paint_doubles(env, ray);
+        if (values.size() != 6)
+            throw slicy::Error("Invalid ray");
+        return paint_hit_array(env, engine().paint_hover(instance_index, values.data()));
+    });
+}
+
+jdoubleArray n_paint_stroke(JNIEnv *env, jclass, jint instance_index, jdoubleArray rays, jint tool, jdouble radius, jint state,
+                            jboolean start)
+{
+    return guarded(env, [&]() -> jdoubleArray {
+        return paint_hit_array(env, engine().paint_stroke(instance_index, paint_doubles(env, rays), tool, radius, state, start == JNI_TRUE));
+    });
+}
+
+jboolean n_paint_stroke_end(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jboolean { return engine().paint_stroke_end() ? JNI_TRUE : JNI_FALSE; });
+}
+
+jboolean n_paint_undo(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jboolean { return engine().paint_undo() ? JNI_TRUE : JNI_FALSE; });
+}
+
+jboolean n_paint_redo(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jboolean { return engine().paint_redo() ? JNI_TRUE : JNI_FALSE; });
+}
+
+jboolean n_paint_clear(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jboolean { return engine().paint_clear() ? JNI_TRUE : JNI_FALSE; });
+}
+
+jstring n_paint_state(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().paint_state_json()); });
+}
+
+jobject n_paint_display(JNIEnv *env, jclass, jint since)
+{
+    return guarded(env, [&]() -> jobject { return paint_data_object(env, engine().paint_display(since)); });
+}
+
+jobject n_object_paint(JNIEnv *env, jclass, jint object_index, jint kind)
+{
+    return guarded(env, [&]() -> jobject { return paint_data_object(env, engine().object_paint(object_index, kind)); });
+}
+
 #define SLICY_STR "Ljava/lang/String;"
 #define SLICY_LISTENER "Lio/github/madtreasures/slicy/engine/ProgressListener;"
 
@@ -519,6 +637,18 @@ const JNINativeMethod kMethods[] = {
     SLICY_NATIVE("nativeEngineVersion", "()" SLICY_STR, n_engine_version),
     SLICY_NATIVE("nativePrinterModels", "()" SLICY_STR, n_printer_models),
     SLICY_NATIVE("nativeSetNozzleCount", "(II)V", n_set_nozzle_count),
+    // painting
+    SLICY_NATIVE("nativePaintBegin", "(II)" SLICY_STR, n_paint_begin),
+    SLICY_NATIVE("nativePaintEnd", "(Z)Z", n_paint_end),
+    SLICY_NATIVE("nativePaintHover", "(I[D)[D", n_paint_hover),
+    SLICY_NATIVE("nativePaintStroke", "(I[DIDIZ)[D", n_paint_stroke),
+    SLICY_NATIVE("nativePaintStrokeEnd", "()Z", n_paint_stroke_end),
+    SLICY_NATIVE("nativePaintUndo", "()Z", n_paint_undo),
+    SLICY_NATIVE("nativePaintRedo", "()Z", n_paint_redo),
+    SLICY_NATIVE("nativePaintClear", "()Z", n_paint_clear),
+    SLICY_NATIVE("nativePaintState", "()" SLICY_STR, n_paint_state),
+    SLICY_NATIVE("nativePaintDisplay", "(I)Lio/github/madtreasures/slicy/engine/PaintData;", n_paint_display),
+    SLICY_NATIVE("nativeObjectPaint", "(II)Lio/github/madtreasures/slicy/engine/PaintData;", n_object_paint),
 };
 
 jclass global_class(JNIEnv *env, const char *name)
@@ -554,6 +684,14 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)
     g_toolpath_ctor   = env->GetMethodID(g_toolpath_class, "<init>", "([F[B[B[I[I[F)V");
     g_listener_method = env->GetMethodID(listener, "onProgress", "(I" SLICY_STR ")V");
     if (g_exception_ctor == nullptr || g_mesh_ctor == nullptr || g_toolpath_ctor == nullptr || g_listener_method == nullptr)
+        return JNI_ERR;
+
+    // painting
+    g_paint_class = global_class(env, kPaintDataClass);
+    if (g_paint_class == nullptr)
+        return JNI_ERR;
+    g_paint_ctor = env->GetMethodID(g_paint_class, "<init>", "(IZ[I[F[I[I)V");
+    if (g_paint_ctor == nullptr)
         return JNI_ERR;
 
     if (env->RegisterNatives(engine, kMethods, jint(sizeof(kMethods) / sizeof(kMethods[0]))) != JNI_OK)

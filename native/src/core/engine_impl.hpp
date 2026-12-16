@@ -72,6 +72,20 @@ struct PendingImport
     ~PendingImport() { Slic3r::release_PlateData_list(plates); }
 };
 
+// An open painting session (engine_paint.cpp).
+struct PaintSession;
+struct PaintSessionDeleter
+{
+    void operator()(PaintSession *session) const;
+};
+// {"color": bool, "support": bool, "seam": bool}: the kinds of paint that a part carries
+json paint_kinds(const Slic3r::ModelVolume &volume);
+// null, or {"object": index, "kind": "color" | "support" | "seam"} of the open session
+json paint_session_json(const PaintSession *session, const Slic3r::Model &model);
+// A colour session is open on the object: its display mesh shows the parts without their colours, the session's
+// display data shows them.
+bool paint_hides_colors(const PaintSession *session, const Slic3r::Model &model, const Slic3r::ModelObject *object);
+
 struct Engine::Impl
 {
     bool        initialized = false;
@@ -208,6 +222,19 @@ struct Engine::Impl
     void build_toolpaths();
     // Writes the .gcode.3mf and returns the filament usage that is recorded in it.
     json export_3mf(const std::string &output_path);
+
+    // --- painting (engine_paint.cpp) ---
+    std::unique_ptr<PaintSession, PaintSessionDeleter> paint;
+    int                                                paint_revision      = 0;                  // display revisions, over all sessions
+    size_t                                             paint_history_limit = size_t(64) << 20; // undo memory of a session (bytes)
+    // Throws Error("paint_session") while a painting session is open: for calls that would take its object away.
+    // A session whose object is gone already is closed instead.
+    void refuse_while_painting();
+    // Throws Error("paint_session") if a colour session is open and the project would get fewer filaments.
+    void refuse_fewer_filaments(size_t count);
+    // The open session, checked against the model and brought up to date with it; throws Error("paint_session") if
+    // there is none or its object changed (then the session is closed).
+    PaintSession &live_paint();
 };
 
 // helpers shared by the implementation files

@@ -189,6 +189,85 @@ class EngineSession internal constructor() {
 
     val engineVersion: String get() = NativeEngine.nativeEngineVersion()
 
+    // --- painting ---
+    // Colours, support and seam painting as in Bambu Studio. Rays and hits are in plate coordinates, display data
+    // in object coordinates (those of objectMesh()). One session at a time; no call ends it implicitly.
+    // While it is open, clearScene(), removeObject() and slice() fail with EngineException.PAINT_SESSION, and so
+    // does setFilaments() in a colour session if it would remove filaments. Everything else works as usual. If the
+    // object or a part of it disappears or gets another mesh, the session is closed and the next painting call
+    // (paintState() included) fails with EngineException.PAINT_SESSION. In a colour session, objectMesh() of the
+    // session's object returns the parts without their colours: the session's display data ([paintDisplay]) shows
+    // them. Colour paint with a filament above the project's filament count is shown as the last filament, in the
+    // display data as in objectMesh().
+
+    /** Starts painting [kind] onto an object. The paint it has is loaded. */
+    fun beginPainting(objectIndex: Int, kind: PaintKind): PaintSessionInfo =
+        PaintSessionInfo.parse(NativeEngine.nativePaintBegin(objectIndex, kind.id))
+            ?: throw EngineException(EngineException.ERROR, "No painting session")
+
+    /**
+     * Ends the session: with [apply] the paint is written into the object (the result of the last slice is dropped
+     * if that changed anything); otherwise the object stays as it was. Returns true if the object changed.
+     */
+    fun endPainting(apply: Boolean): Boolean = NativeEngine.nativePaintEnd(apply)
+
+    /** The point of the copy that the ray meets first, and its paint state. Cheap; changes nothing. */
+    fun paintHover(instanceIndex: Int, ray: Ray): PaintHit = PaintHit.of(NativeEngine.nativePaintHover(instanceIndex, ray.toArray()))
+
+    /**
+     * Paints the samples of a stroke (finger down until [endStroke]). Samples are connected with those of the
+     * previous calls of the same stroke, so fast moves leave no gaps. Returns the hit of the last sample.
+     *
+     * Pass [start] = true with the samples of ACTION_DOWN: it ends a stroke that is still open, so that a lost
+     * [endStroke] cannot join two gestures with a line across the model. Call [endStroke] on ACTION_UP and on
+     * ACTION_CANCEL. The cost grows with the brush area: with a large brush on a big mesh, send all samples of a
+     * frame in one call.
+     */
+    fun paintStroke(instanceIndex: Int, rays: List<Ray>, brush: Brush, start: Boolean = false): PaintHit {
+        val values = DoubleArray(rays.size * 6)
+        rays.forEachIndexed { i, ray -> ray.toArray().copyInto(values, i * 6) }
+        return PaintHit.of(NativeEngine.nativePaintStroke(instanceIndex, values, brush.tool.id, brush.radius, brush.state, start))
+    }
+
+    fun paintStroke(instanceIndex: Int, ray: Ray, brush: Brush, start: Boolean = false): PaintHit =
+        paintStroke(instanceIndex, listOf(ray), brush, start)
+
+    /** Finger up (ACTION_UP, ACTION_CANCEL): the stroke becomes one undo step. Returns true if it changed anything. */
+    fun endStroke(): Boolean = NativeEngine.nativePaintStrokeEnd()
+
+    /**
+     * Undoes the last stroke or clear; false if there is none. A session keeps at most 100 steps and 64 MB of them:
+     * older steps are dropped (their changes stay, [PaintSessionInfo.modified] stays true), and a single step that
+     * is larger than that replaces all older ones.
+     */
+    fun paintUndo(): Boolean = NativeEngine.nativePaintUndo()
+
+    fun paintRedo(): Boolean = NativeEngine.nativePaintRedo()
+
+    /** Removes all paint of the session's kind from the object (one undo step). */
+    fun paintClear(): Boolean = NativeEngine.nativePaintClear()
+
+    /**
+     * State of the open session, null if there is none. Fails with EngineException.PAINT_SESSION if the session's
+     * object changed under it (the session is closed then), like the other painting calls.
+     */
+    fun paintState(): PaintSessionInfo? = PaintSessionInfo.parse(NativeEngine.nativePaintState())
+
+    /**
+     * Painted triangles of the session. [since] is the [PaintData.revision] of the display data that the caller shows:
+     * 0 (or a revision of an earlier session) gives everything (the first call after [beginPainting] must do this),
+     * otherwise only the chunks that changed after it. Everything comes anew ([PaintData.full]) after the parts were
+     * turned within the object (autoOrient) or the number of filaments changed. The result depends only on [since]:
+     * a [PaintHit.revision] or [PaintSessionInfo.revision] above the shown revision always means that there is
+     * something new, and nothing else does.
+     */
+    fun paintDisplay(since: Int = 0): PaintData = NativeEngine.nativePaintDisplay(since)
+
+    /** Painted triangles stored in an object (not those of an open session); [kind] null: all kinds. */
+    fun objectPaint(objectIndex: Int, kind: PaintKind? = null): PaintData = NativeEngine.nativeObjectPaint(objectIndex, kind?.id ?: -1)
+
+    private fun Ray.toArray() = doubleArrayOf(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
+
     /** The engine calls back from its own threads, where nobody could handle an exception. */
     private fun safe(listener: ProgressListener) = ProgressListener { percent, message ->
         try {

@@ -29,18 +29,22 @@ tasks.test {
     //   -PslicyHostLib=<directory with libslicy.so>   (native/.work/build/host)
     //   -PslicyResources=<resource directory>         (native/.work/resources)
     //   -PslicyModels=<directory with test models>    (optional, enables the tests that need files)
+    //   -PslicyCli=<slicy_cli of the same build>       (optional; default: slicy_cli next to libslicy.so)
     val hostLib = providers.gradleProperty("slicyHostLib").orNull
     val resources = providers.gradleProperty("slicyResources").orNull
     val models = providers.gradleProperty("slicyModels").orNull
+    val cli = providers.gradleProperty("slicyCli").orNull
     if (hostLib != null) {
         systemProperty("java.library.path", hostLib)
         systemProperty("slicy.hostLib", hostLib)
     }
     if (resources != null) systemProperty("slicy.resources", resources)
     if (models != null) systemProperty("slicy.models", models)
+    if (cli != null) systemProperty("slicy.cli", cli)
     inputs.property("slicyHostLib", hostLib ?: "")
     inputs.property("slicyResources", resources ?: "")
     inputs.property("slicyModels", models ?: "")
+    inputs.property("slicyCli", cli ?: "")
     if (hostLib != null) inputs.dir(hostLib)
     // one engine per process: every test class gets its own JVM
     forkEvery = 1

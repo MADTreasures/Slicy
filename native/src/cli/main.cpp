@@ -5,8 +5,11 @@
 //
 //   slicy_cli --resources <dir> --data <dir> add cube.stl arrange slice out.gcode.3mf
 #include "slicy_core.hpp"
+#include "engine_testing.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -54,7 +57,23 @@ void usage()
         "  arrange                          distribute the objects on the plate\n"
         "  slice <out.gcode.3mf>            slice and write the print file, print the summary\n"
         "  toolpaths                        statistics of the preview data of the last slice\n"
-        "  cancel-after <percent>           cancel the next slice once it reaches the percentage\n");
+        "  cancel-after <percent>           cancel the next slice once it reaches the percentage\n"
+        "\n"
+        "painting (a ray is \"ox,oy,oz,dx,dy,dz\" in plate coordinates):\n"
+        "  paint <object> <color|support|seam>  start a painting session, print its state\n"
+        "  hover <copy> <ray>               what the ray meets (JSON)\n"
+        "  stroke <copy> <circle|sphere|triangle> <radius> <state> <ray>...\n"
+        "                                   one stroke: a paint call per ray, then the end of the stroke\n"
+        "  paint-undo, paint-redo, paint-clear\n"
+        "  paint-apply, paint-cancel        end the session with / without its changes\n"
+        "  paint-state                      session state (JSON)\n"
+        "  paint-display [<since>]          statistics of the session's display data\n"
+        "  object-paint <object> [<kind>]   statistics of the paint stored in an object\n"
+        "  save-project <file.3mf>          write the plate as a Bambu Studio project (for tests)\n"
+        "  paint-history-limit <bytes>      undo memory of the next painting sessions (for tests)\n"
+        "  mirror-part <object> <part> <x|y|z>  mirror a part within its object (for tests)\n"
+        "  drop-object <object>             delete an object even while painting (for tests)\n"
+        "  part-matrix <object> <part>      matrix of a part within its object (for tests)\n");
 }
 
 struct Args
@@ -93,6 +112,138 @@ bool find_array3(const std::string &json, size_t from, const char *key, double o
     if (at == std::string::npos)
         return false;
     return std::sscanf(json.c_str() + at + needle.size(), "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
+}
+
+// --- painting ---------------------------------------------------------------------------
+
+bool parse_ray(const std::string &text, double out[6])
+{
+    char tail = 0;
+    return std::sscanf(text.c_str(), "%lf,%lf,%lf,%lf,%lf,%lf%c", &out[0], &out[1], &out[2], &out[3], &out[4], &out[5], &tail) == 6;
+}
+
+int paint_kind(const std::string &name)
+{
+    if (name == "color" || name == "0")
+        return 0;
+    if (name == "support" || name == "1")
+        return 1;
+    if (name == "seam" || name == "2")
+        return 2;
+    throw slicy::Error("unknown paint kind: " + name, "usage");
+}
+
+void print_hit(const slicy::PaintHit &hit, bool changed)
+{
+    std::printf("{\"hit\":%s,\"part\":%d,\"facet\":%d,\"state\":%d,\"point\":[%.4f,%.4f,%.4f],\"normal\":[%.4f,%.4f,%.4f],"
+                "\"object_point\":[%.4f,%.4f,%.4f],\"changed\":%s,\"revision\":%d}\n",
+                hit.hit ? "true" : "false", hit.part, hit.facet, hit.state, hit.point[0], hit.point[1], hit.point[2], hit.normal[0],
+                hit.normal[1], hit.normal[2], hit.object_point[0], hit.object_point[1], hit.object_point[2], changed ? "true" : "false",
+                hit.revision);
+}
+
+// Triangles and area per (kind, state) of display data.
+void print_paint(const slicy::PaintData &data)
+{
+    std::map<std::pair<int, int>, std::pair<size_t, double>> sums;
+    for (size_t r = 0; r + 4 < data.ranges.size(); r += 5) {
+        auto &sum = sums[{data.ranges[r + 1], data.ranges[r + 2]}];
+        for (int i = data.ranges[r + 3]; i + 2 < data.ranges[r + 3] + data.ranges[r + 4]; i += 3) {
+            const float *a = &data.positions[size_t(data.indices[size_t(i)]) * 3];
+            const float *b = &data.positions[size_t(data.indices[size_t(i) + 1]) * 3];
+            const float *c = &data.positions[size_t(data.indices[size_t(i) + 2]) * 3];
+            const double u[3] = {double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]};
+            const double v[3] = {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]};
+            const double n[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
+            sum.first += 1;
+            sum.second += 0.5 * std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        }
+    }
+    std::printf("{\"revision\":%d,\"full\":%s,\"chunks\":%zu,\"vertices\":%zu,\"triangles\":%zu,\"paint\":[", data.revision,
+                data.full ? "true" : "false", data.chunks.size() / 3, data.positions.size() / 3, data.indices.size() / 3);
+    bool first = true;
+    for (const auto &[key, sum] : sums) {
+        std::printf("%s{\"kind\":%d,\"state\":%d,\"triangles\":%zu,\"area\":%.4f}", first ? "" : ",", key.first, key.second, sum.first, sum.second);
+        first = false;
+    }
+    std::printf("]}\n");
+}
+
+// Runs a painting command; false if cmd is none.
+bool paint_command(const std::string &cmd, Args &args, slicy::Engine &engine)
+{
+    if (cmd == "paint") {
+        const int object = args.next_int("object");
+        std::printf("%s\n", engine.paint_begin(object, paint_kind(args.next("kind"))).c_str());
+    } else if (cmd == "hover") {
+        const int copy = args.next_int("copy");
+        double    ray[6];
+        if (!parse_ray(args.next("ray"), ray))
+            throw slicy::Error("invalid ray", "usage");
+        const slicy::PaintHit hit = engine.paint_hover(copy, ray);
+        print_hit(hit, false);
+    } else if (cmd == "stroke") {
+        const int         copy      = args.next_int("copy");
+        const std::string tool_name = args.next("tool");
+        const int         tool      = tool_name == "circle" ? 0 : tool_name == "sphere" ? 1 : tool_name == "triangle" ? 2 : -1;
+        if (tool < 0)
+            throw slicy::Error("unknown tool: " + tool_name, "usage");
+        const double radius = args.next_double("radius");
+        const int    state  = args.next_int("state");
+        double       ray[6];
+        if (!args.has() || !parse_ray(args.items[args.pos], ray))
+            throw slicy::Error("missing argument: ray", "usage");
+        slicy::PaintHit hit;
+        bool            changed = false, start = true;
+        while (args.has() && parse_ray(args.items[args.pos], ray)) {
+            ++args.pos;
+            hit     = engine.paint_stroke(copy, std::vector<double>(ray, ray + 6), tool, radius, state, start);
+            changed = changed || hit.changed;
+            start   = false;
+        }
+        const bool step = engine.paint_stroke_end();
+        print_hit(hit, changed);
+        std::fprintf(stderr, "[stroke %s]\n", step ? "added an undo step" : "changed nothing");
+    } else if (cmd == "paint-undo") {
+        std::printf("{\"undone\":%s}\n", engine.paint_undo() ? "true" : "false");
+    } else if (cmd == "paint-redo") {
+        std::printf("{\"redone\":%s}\n", engine.paint_redo() ? "true" : "false");
+    } else if (cmd == "paint-clear") {
+        std::printf("{\"cleared\":%s}\n", engine.paint_clear() ? "true" : "false");
+    } else if (cmd == "paint-apply") {
+        std::printf("{\"changed\":%s}\n", engine.paint_end(true) ? "true" : "false");
+    } else if (cmd == "paint-cancel") {
+        engine.paint_end(false);
+    } else if (cmd == "paint-state") {
+        std::printf("%s\n", engine.paint_state_json().c_str());
+    } else if (cmd == "paint-display") {
+        int since = 0;
+        if (args.has() && !args.items[args.pos].empty() && (std::isdigit(static_cast<unsigned char>(args.items[args.pos][0])) != 0))
+            since = args.next_int("since");
+        print_paint(engine.paint_display(since));
+    } else if (cmd == "object-paint") {
+        const int object = args.next_int("object");
+        int       kind   = -1;
+        if (args.has() && (args.items[args.pos] == "color" || args.items[args.pos] == "support" || args.items[args.pos] == "seam"))
+            kind = paint_kind(args.next("kind"));
+        print_paint(engine.object_paint(object, kind));
+    } else if (cmd == "save-project") {
+        slicy::EngineTesting::save_project(engine, args.next("file"));
+    } else if (cmd == "paint-history-limit") {
+        slicy::EngineTesting::set_paint_history_limit(engine, size_t(std::max(0., args.next_double("bytes"))));
+    } else if (cmd == "mirror-part") {
+        const int         object = args.next_int("object");
+        const int         part   = args.next_int("part");
+        const std::string axis   = args.next("axis");
+        slicy::EngineTesting::mirror_part(engine, object, part, axis == "x" ? 0 : axis == "y" ? 1 : axis == "z" ? 2 : -1);
+    } else if (cmd == "drop-object") {
+        slicy::EngineTesting::drop_object(engine, args.next_int("object"));
+    } else if (cmd == "part-matrix") {
+        const int object = args.next_int("object");
+        std::printf("%s\n", slicy::EngineTesting::part_matrix_json(engine, object, args.next_int("part")).c_str());
+    } else
+        return false;
+    return true;
 }
 
 } // namespace
@@ -298,6 +449,7 @@ int main(int argc, char **argv)
                     first_role = false;
                 }
                 std::printf("]}\n");
+            } else if (paint_command(cmd, args, engine)) {
             } else {
                 throw slicy::Error("unknown command: " + cmd, "usage");
             }

@@ -404,7 +404,11 @@ class SceneInstance(
     val scale: Vec3,
 )
 
-data class ScenePart(val index: Int, val name: String, val filament: Int, val painted: Boolean)
+/**
+ * @param painted the part has colour paint
+ * @param paint the kinds of paint that the part has
+ */
+data class ScenePart(val index: Int, val name: String, val filament: Int, val painted: Boolean, val paint: PaintKinds = PaintKinds.NONE)
 
 class SceneObject(
     val index: Int,
@@ -419,6 +423,8 @@ class SceneObject(
     val triangles: Long,
     val instances: List<SceneInstance>,
     val parts: List<ScenePart>,
+    /** the kinds of paint that the object has (painted = colour paint) */
+    val paint: PaintKinds = PaintKinds.NONE,
 )
 
 /** Space on the plate that is reserved for the prime tower of a multi filament print. */
@@ -432,6 +438,8 @@ class Scene(
     val filamentsUsed: List<Int>,
     val triangles: Long,
     val wipeTower: WipeTower?,
+    /** the painting session that is open, if any */
+    val paintSession: PaintSessionRef? = null,
 ) {
     val isEmpty: Boolean get() = objects.isEmpty()
 
@@ -472,13 +480,19 @@ class Scene(
                             scale = inst["scale"].let { if (it is JsonArray) it.vec3() else Vec3.ONE },
                         )
                     },
-                    parts = obj.objects("parts").map { ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted")) },
+                    parts = obj.objects("parts").map {
+                        ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted"), PaintKinds.parse(it.obj("paint")))
+                    },
+                    paint = PaintKinds.parse(obj.obj("paint")),
                 )
             }
             val tower = o.obj("wipe_tower")?.let {
                 WipeTower(it.double("x"), it.double("y"), it.double("width"), it.double("depth"), it.double("height"), it.double("brim"))
             }
-            return Scene(bed, objects, o.bool("all_inside", true), o.ints("filaments_used"), o.long("triangles"), tower)
+            return Scene(
+                bed, objects, o.bool("all_inside", true), o.ints("filaments_used"), o.long("triangles"), tower,
+                PaintSessionRef.parse(o.obj("paint_session")),
+            )
         }
 
         private fun JsonElement?.points1(): Point2 = doubles().let { Point2(it.getOrElse(0) { 0.0 }, it.getOrElse(1) { 0.0 }) }

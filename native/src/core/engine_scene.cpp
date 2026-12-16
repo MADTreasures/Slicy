@@ -886,6 +886,7 @@ json Engine::Impl::scene() const
         std::set<int> filaments;
         bool          painted    = false;
         int           part_index = 0;
+        json          paint      = {{"color", false}, {"support", false}, {"seam", false}};
         for (const ModelVolume *volume : obj->volumes) {
             if (!volume->is_model_part())
                 continue;
@@ -895,6 +896,9 @@ json Engine::Impl::scene() const
             part["name"]     = volume->name;
             part["filament"] = std::clamp(volume->extruder_id(), 1, n);
             part["painted"]  = !volume->mmu_segmentation_facets.empty();
+            part["paint"]    = paint_kinds(*volume);
+            for (const auto &kind : part["paint"].items())
+                paint[kind.key()] = paint[kind.key()].get<bool>() || kind.value().get<bool>();
             painted          = painted || !volume->mmu_segmentation_facets.empty();
             parts.push_back(std::move(part));
             for (int id : volume->get_extruders(features))
@@ -908,6 +912,7 @@ json Engine::Impl::scene() const
         item["filament"]  = object_filament;
         item["filaments"] = filaments;
         item["painted"]   = painted;
+        item["paint"]     = std::move(paint);
         item["triangles"] = triangles;
         item["parts"]     = std::move(parts);
 
@@ -941,6 +946,7 @@ json Engine::Impl::scene() const
     out["all_inside"]     = all_inside;
     out["triangles"]      = triangles_total;
     out["filaments_used"] = used_filaments();
+    out["paint_session"]  = paint_session_json(paint.get(), model);
     if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
         json t;
         t["x"]      = b.bbox.min.x() + tower->x;
@@ -1250,6 +1256,7 @@ std::string Engine::add_model_file(const std::string &path, const ProgressFn &pr
 void Engine::clear_scene()
 {
     p->require_init();
+    p->refuse_while_painting();
     p->model.clear_objects();
     p->place_wipe_tower();
 }
@@ -1266,6 +1273,8 @@ MeshData Engine::object_mesh(int object_index) const
     const ModelObject *obj = p->object_at(object_index);
     const int          n   = std::max(1, int(p->filament_count()));
     MeshData           out;
+    // in a colour session the session's display data shows the colours
+    const bool         colors = !paint_hides_colors(p->paint.get(), p->model, obj);
 
     auto append = [&out](const indexed_triangle_set &its, const Transform3d &trafo, int filament) {
         if (its.indices.empty())
@@ -1298,7 +1307,7 @@ MeshData Engine::object_mesh(int object_index) const
             continue;
         const int          base_filament = std::clamp(volume->extruder_id(), 1, n);
         const Transform3d &matrix        = volume->get_matrix();
-        if (!volume->mmu_segmentation_facets.empty()) {
+        if (colors && !volume->mmu_segmentation_facets.empty()) {
             // colour painted part: one sub mesh per filament
             std::vector<indexed_triangle_set> per_filament;
             volume->mmu_segmentation_facets.get_facets(*volume, per_filament);
@@ -1314,6 +1323,7 @@ MeshData Engine::object_mesh(int object_index) const
 void Engine::remove_object(int object_index)
 {
     p->require_init();
+    p->refuse_while_painting();
     p->object_at(object_index);
     p->model.delete_object(size_t(object_index));
     p->update_volume_state();

@@ -46,6 +46,19 @@ internal object NativeEngine {
     @JvmStatic external fun nativeEngineVersion(): String
     @JvmStatic external fun nativePrinterModels(): String
     @JvmStatic external fun nativeSetNozzleCount(extruder: Int, count: Int)
+
+    // painting (see EngineSession.beginPainting)
+    @JvmStatic external fun nativePaintBegin(objectIndex: Int, kind: Int): String
+    @JvmStatic external fun nativePaintEnd(apply: Boolean): Boolean
+    @JvmStatic external fun nativePaintHover(instanceIndex: Int, ray: DoubleArray): DoubleArray
+    @JvmStatic external fun nativePaintStroke(instanceIndex: Int, rays: DoubleArray, tool: Int, radius: Double, state: Int, start: Boolean): DoubleArray
+    @JvmStatic external fun nativePaintStrokeEnd(): Boolean
+    @JvmStatic external fun nativePaintUndo(): Boolean
+    @JvmStatic external fun nativePaintRedo(): Boolean
+    @JvmStatic external fun nativePaintClear(): Boolean
+    @JvmStatic external fun nativePaintState(): String
+    @JvmStatic external fun nativePaintDisplay(since: Int): PaintData
+    @JvmStatic external fun nativeObjectPaint(objectIndex: Int, kind: Int): PaintData
 }
 
 /**
@@ -65,6 +78,9 @@ class EngineException(val code: String, message: String) : RuntimeException(mess
         const val EXPORT = "export"
         const val FILE = "file"
         const val MEMORY = "memory"
+
+        /** a painting session refuses the call, or there is no (valid) session */
+        const val PAINT_SESSION = "paint_session"
     }
 }
 

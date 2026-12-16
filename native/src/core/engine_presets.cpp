@@ -1177,6 +1177,7 @@ void Engine::Impl::set_filaments(const json &arr)
         e.preset = preset->name;
         entries.push_back(std::move(e));
     }
+    refuse_fewer_filaments(n);
 
     const std::vector<std::string> old_presets = bundle->filament_presets;
     bundle->set_num_filaments(unsigned(n));
