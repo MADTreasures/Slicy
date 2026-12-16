@@ -4,10 +4,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,27 +15,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,17 +37,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -76,7 +73,6 @@ import io.github.madtreasures.slicy.printerlink.LinkProblem
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.PrinterEndpoint
 import io.github.madtreasures.slicy.printerlink.PrinterStatus
-import io.github.madtreasures.slicy.printerlink.StorageState
 import io.github.madtreasures.slicy.printerlink.nozzleToSlicerExtruder
 import kotlinx.coroutines.launch
 
@@ -87,21 +83,42 @@ const val SUPPORTED_MODEL = "O1D"
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 private const val FIRST_SDK_WITH_LOCAL_NETWORK_PERMISSION = 37
 
-private fun localNetworkDenied(context: Context): Boolean =
+fun localNetworkDenied(context: Context): Boolean =
     Build.VERSION.SDK_INT >= FIRST_SDK_WITH_LOCAL_NETWORK_PERMISSION &&
         ContextCompat.checkSelfPermission(context, LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED
 
-/** What is wrong with the connection, in words. */
-fun linkProblemText(resources: Resources, problem: LinkProblem, detail: String, ip: String): String = when (problem) {
-    LinkProblem.UNREACHABLE -> resources.getString(R.string.link_unreachable, ip)
-    LinkProblem.ACCESS_CODE -> resources.getString(R.string.link_access_code)
-    LinkProblem.CERTIFICATE_UNKNOWN -> resources.getString(R.string.link_certificate_unknown)
-    LinkProblem.CERTIFICATE_CHANGED -> resources.getString(R.string.link_certificate_changed)
-    LinkProblem.SERIAL_MISMATCH -> resources.getString(R.string.link_serial_mismatch, detail.ifBlank { "?" })
-    LinkProblem.NOT_LOCAL -> resources.getString(R.string.link_not_local)
-    LinkProblem.CONNECTION_LOST -> resources.getString(R.string.link_connection_lost)
-    LinkProblem.OTHER ->
-        if (detail.isBlank()) resources.getString(R.string.link_failed) else resources.getString(R.string.link_failed_detail, detail)
+/**
+ * Asks once for the access to the local network, where Android wants to be asked.
+ * @param wanted the user is at a place where the app talks to a printer
+ */
+@Composable
+fun LocalNetworkPermission(printers: PrinterRepository, prefs: Prefs, wanted: Boolean) {
+    val context = LocalContext.current
+    val askLocalNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) printers.reconnect()
+    }
+    LaunchedEffect(wanted) {
+        if (wanted && localNetworkDenied(context) && !prefs.askedForLocalNetwork) {
+            prefs.askedForLocalNetwork = true
+            runCatching { askLocalNetwork.launch(LOCAL_NETWORK_PERMISSION) }
+        }
+    }
+}
+
+/** What is wrong with the connection: one line, and what is behind it. */
+fun linkProblemText(resources: Resources, problem: LinkProblem, detail: String, ip: String): Issue = when (problem) {
+    LinkProblem.UNREACHABLE -> Issue(resources.getString(R.string.link_unreachable, ip), resources.getString(R.string.link_unreachable_info))
+    LinkProblem.ACCESS_CODE -> Issue(resources.getString(R.string.link_access_code), resources.getString(R.string.link_access_code_info))
+    LinkProblem.CERTIFICATE_UNKNOWN ->
+        Issue(resources.getString(R.string.link_certificate_unknown), resources.getString(R.string.link_certificate_unknown_info))
+    LinkProblem.CERTIFICATE_CHANGED ->
+        Issue(resources.getString(R.string.certificate_changed_title), resources.getString(R.string.link_certificate_changed_info))
+    LinkProblem.SERIAL_MISMATCH ->
+        Issue(resources.getString(R.string.link_serial_mismatch, detail.ifBlank { "?" }), resources.getString(R.string.link_serial_mismatch_info))
+    LinkProblem.NOT_LOCAL -> Issue(resources.getString(R.string.link_not_local), resources.getString(R.string.link_not_local_info))
+    LinkProblem.CONNECTION_LOST -> Issue(resources.getString(R.string.link_connection_lost))
+    // what the system said about the failure is for those who want to know
+    LinkProblem.OTHER -> Issue(resources.getString(R.string.link_failed), detail.trim())
 }
 
 @Composable
@@ -139,57 +156,146 @@ fun trayContent(tray: FilamentTray): String = when {
     else -> tray.type
 }
 
-// --- overview -----------------------------------------------------------------------------------
-
-/** The printer form is open: for a new printer, or for one that exists. */
-private class FormTarget(val existing: SavedPrinter?)
-
+/** What a printer needs before the app can talk to it: the help of the screens that set one up. */
 @Composable
-fun PrinterScreen(printerState: PrintersState, printers: PrinterRepository, prefs: Prefs, onBack: () -> Unit) {
-    var form by remember { mutableStateOf<FormTarget?>(null) }
-    val context = LocalContext.current
+private fun printerHelp(): String = stringResource(R.string.printer_help_info) + "\n\n" + stringResource(R.string.printer_help_privacy_info)
 
-    val askLocalNetwork = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) printers.reconnect()
-    }
-    LaunchedEffect(Unit) {
-        if (localNetworkDenied(context) && !prefs.askedForLocalNetwork) {
-            prefs.askedForLocalNetwork = true
-            runCatching { askLocalNetwork.launch(LOCAL_NETWORK_PERMISSION) }
+// --- the connection -----------------------------------------------------------------------------
+
+/**
+ * The state of the connection to the printer in use, what is wrong with it in one line, and
+ * the one thing that can be done about it.
+ */
+@Composable
+fun LinkStatus(
+    printer: SavedPrinter,
+    printerState: PrintersState,
+    onReconnect: () -> Unit,
+    onEdit: () -> Unit,
+    onAcceptCertificate: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    localNetworkRefused: Boolean = localNetworkDenied(LocalContext.current),
+) {
+    val resources = LocalResources.current
+    var shownCertificate by remember { mutableStateOf<CertificateInfo?>(null) }
+
+    Column(modifier) {
+        when (val link = printerState.link) {
+            null, LinkState.Closed -> {
+                StateLine(SlicyColors.Red, stringResource(R.string.link_closed))
+                Spacer(Modifier.height(12.dp))
+                PillButton(stringResource(R.string.link_connect), onClick = onReconnect, style = PillStyle.SECONDARY)
+            }
+            LinkState.Connecting -> StateLine(SlicyColors.Amber, stringResource(R.string.link_connecting))
+            is LinkState.Offline -> {
+                // that the app keeps trying is a part of the state, not an explanation
+                StateLine(SlicyColors.Red, stringResource(if (link.retrying) R.string.link_closed_retrying else R.string.link_closed))
+                Spacer(Modifier.height(10.dp))
+                // Without the permission the printer cannot answer, whatever its state: that comes first.
+                if (link.problem == LinkProblem.UNREACHABLE && localNetworkRefused) {
+                    StatusLine(stringResource(R.string.link_permission), kind = StatusKind.ERROR, info = stringResource(R.string.link_permission_info))
+                    Spacer(Modifier.height(8.dp))
+                }
+                val problem = linkProblemText(resources, link.problem, link.detail, printer.ip)
+                StatusLine(problem.line, kind = StatusKind.ERROR, info = problem.info)
+                Spacer(Modifier.height(12.dp))
+                val certificate = link.certificate
+                when {
+                    certificate != null && (link.problem == LinkProblem.CERTIFICATE_UNKNOWN || link.problem == LinkProblem.CERTIFICATE_CHANGED) ->
+                        PillButton(stringResource(R.string.certificate_show), onClick = { shownCertificate = certificate }, style = PillStyle.SECONDARY)
+                    link.problem == LinkProblem.ACCESS_CODE || link.problem == LinkProblem.SERIAL_MISMATCH || link.problem == LinkProblem.NOT_LOCAL ->
+                        PillButton(stringResource(R.string.printer_edit), onClick = onEdit, style = PillStyle.SECONDARY)
+                    else -> PillButton(stringResource(R.string.link_retry), onClick = onReconnect, style = PillStyle.SECONDARY)
+                }
+            }
+            LinkState.Online -> StateLine(SlicyColors.Green, stringResource(R.string.link_online) + " · " + printStateText(printerState.status))
         }
     }
 
-    val target = form
-    if (target != null) {
-        BackHandler { form = null }
-        PrinterForm(target.existing, printerState, printers, onClose = { form = null })
-        return
+    shownCertificate?.let { certificate ->
+        CertificateDialog(
+            certificate = certificate,
+            ip = printer.ip,
+            changed = (printerState.link as? LinkState.Offline)?.problem == LinkProblem.CERTIFICATE_CHANGED,
+            onDismiss = { shownCertificate = null },
+            onAccept = {
+                shownCertificate = null
+                onAcceptCertificate(certificate.sha256)
+            },
+        )
     }
+}
+
+/** Shows a certificate that the app cannot check by itself, for the user to decide. */
+@Composable
+private fun CertificateDialog(certificate: CertificateInfo, ip: String, changed: Boolean, onDismiss: () -> Unit, onAccept: () -> Unit) {
+    SlicyDialog(
+        title = stringResource(if (changed) R.string.certificate_changed_title else R.string.certificate_title),
+        info = stringResource(if (changed) R.string.certificate_changed_info else R.string.certificate_info, ip),
+        onDismiss = onDismiss,
+        buttons = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            TextButton(onClick = onAccept) { Text(stringResource(R.string.certificate_accept)) }
+        },
+    ) {
+        if (!changed) {
+            StatusLine(stringResource(R.string.link_certificate_unknown), kind = StatusKind.WARNING)
+            Spacer(Modifier.height(12.dp))
+        }
+        Text(stringResource(R.string.certificate_device, ip), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Text)
+        if (certificate.commonName.isNotBlank()) {
+            Text(stringResource(R.string.certificate_serial, certificate.commonName), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Text)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.certificate_fingerprint), style = MaterialTheme.typography.bodySmall, color = SlicyColors.TextSecondary)
+        Text(
+            certificate.sha256.uppercase().chunked(4).joinToString(" "),
+            style = MaterialTheme.typography.bodySmall,
+            color = SlicyColors.TextSecondary,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+// --- the printers that are set up ---------------------------------------------------------------
+
+@Composable
+fun PrinterSettingsScreen(printerState: PrintersState, printers: PrinterRepository, prefs: Prefs, onBack: () -> Unit, onOpen: (Screen) -> Unit) {
+    LocalNetworkPermission(printers, prefs, wanted = true)
 
     SubScreen(
-        title = stringResource(R.string.printer_title),
+        title = stringResource(R.string.printer_settings),
         onBack = onBack,
-        actions = {
-            IconButton(onClick = { form = FormTarget(null) }) {
-                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.printer_add))
-            }
-        },
+        info = printerHelp(),
+        infoTitle = stringResource(R.string.printer_help_title),
+        actions = { IconAction(SlicyIcons.Add, stringResource(R.string.printer_add), onClick = { onOpen(Screen.PrinterForm(null)) }) },
     ) {
         if (!printerState.loaded) return@SubScreen
         val active = printerState.active
         if (active == null) {
-            Text(
+            EmptyState(
+                SlicyIcons.Printer,
                 stringResource(R.string.printer_none),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            )
-            Button(onClick = { form = FormTarget(null) }, modifier = Modifier.padding(horizontal = 16.dp)) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.printer_add))
+                Modifier.fillMaxWidth(),
+                info = stringResource(R.string.printer_none_info),
+            ) {
+                PillButton(stringResource(R.string.printer_add), onClick = { onOpen(Screen.PrinterForm(null)) }, icon = SlicyIcons.Add)
             }
         } else {
-            ActivePrinter(active, printerState, printers, onEdit = { form = FormTarget(active) })
+            // the printer in use and its connection
+            Panel(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(active.title, style = MaterialTheme.typography.titleMedium, color = SlicyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(10.dp))
+                    LinkStatus(
+                        printer = active,
+                        printerState = printerState,
+                        onReconnect = { printers.reconnect() },
+                        onEdit = { onOpen(Screen.PrinterForm(active.id)) },
+                        onAcceptCertificate = { printers.acceptCertificate(it) },
+                    )
+                }
+            }
         }
 
         if (printerState.printers.isNotEmpty()) {
@@ -205,235 +311,57 @@ fun PrinterScreen(printerState: PrintersState, printers: PrinterRepository, pref
                             role = Role.RadioButton,
                             onClick = { printers.setActive(printer.id) },
                         )
-                        .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        .heightIn(min = 60.dp)
+                        .padding(start = 20.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = selected, onClick = null)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(printer.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(printer.title, style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             listOf(modelName(printer.model).takeIf { it != printer.title }, printer.ip).filter { !it.isNullOrBlank() }.joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = SlicyColors.TextSecondary,
                         )
                     }
-                    IconButton(onClick = { form = FormTarget(printer) }) {
-                        Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.printer_edit))
-                    }
+                    IconAction(SlicyIcons.Edit, stringResource(R.string.printer_edit), onClick = { onOpen(Screen.PrinterForm(printer.id)) })
                 }
             }
         }
-
-        SectionTitle(stringResource(R.string.printer_help_title))
-        Text(
-            stringResource(R.string.printer_help_text),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Text(
-            stringResource(R.string.printer_help_privacy),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
-        )
-    }
-}
-
-/** The printer in use: its connection and what it is doing. */
-@Composable
-private fun ActivePrinter(printer: SavedPrinter, printerState: PrintersState, printers: PrinterRepository, onEdit: () -> Unit) {
-    val status = printerState.status
-    val resources = LocalResources.current
-    val context = LocalContext.current
-    var confirmStop by remember { mutableStateOf(false) }
-    var acceptCertificate by remember { mutableStateOf<CertificateInfo?>(null) }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier
-            .padding(12.dp)
-            .fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(printer.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(4.dp))
-            when (val link = printerState.link) {
-                null, LinkState.Closed -> {
-                    Text(stringResource(R.string.link_closed), style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = { printers.reconnect() }) { Text(stringResource(R.string.link_connect)) }
-                }
-                LinkState.Connecting -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(stringResource(R.string.link_connecting), style = MaterialTheme.typography.bodyMedium)
-                }
-                is LinkState.Offline -> {
-                    var text = linkProblemText(resources, link.problem, link.detail, printer.ip)
-                    if (link.problem == LinkProblem.UNREACHABLE && localNetworkDenied(context)) {
-                        text += "\n" + stringResource(R.string.link_permission)
-                    }
-                    if (link.retrying) text += "\n" + stringResource(R.string.link_retrying)
-                    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val certificate = link.certificate
-                        when {
-                            certificate != null && (link.problem == LinkProblem.CERTIFICATE_UNKNOWN || link.problem == LinkProblem.CERTIFICATE_CHANGED) ->
-                                TextButton(onClick = { acceptCertificate = certificate }) { Text(stringResource(R.string.certificate_show)) }
-                            link.problem == LinkProblem.ACCESS_CODE || link.problem == LinkProblem.SERIAL_MISMATCH || link.problem == LinkProblem.NOT_LOCAL ->
-                                TextButton(onClick = onEdit) { Text(stringResource(R.string.printer_edit)) }
-                            else -> TextButton(onClick = { printers.reconnect() }) { Text(stringResource(R.string.link_retry)) }
-                        }
-                    }
-                }
-                LinkState.Online -> PrintProgress(
-                    status = status,
-                    onPause = { printers.pausePrint() },
-                    onResume = { printers.resumePrint() },
-                    onStop = { confirmStop = true },
-                )
-            }
-        }
-    }
-
-    if (printerState.isOnline) {
-        if (status.acceptsLanCommands == false) {
-            Hint(stringResource(R.string.printer_not_developer_mode), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), HintKind.ERROR)
-        }
-        when (status.storage) {
-            StorageState.NONE -> Hint(stringResource(R.string.printer_no_storage), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), HintKind.WARNING)
-            StorageState.ABNORMAL, StorageState.READ_ONLY ->
-                Hint(stringResource(R.string.printer_bad_storage), Modifier.padding(horizontal = 12.dp, vertical = 4.dp), HintKind.WARNING)
-            else -> {}
-        }
-        val messages = status.hms.map { it.text }.filter { it != PrinterStatus.HMS_COMMAND_NOT_SIGNED }
-        if (messages.isNotEmpty() || status.printError != 0L) {
-            val codes = messages + listOfNotNull(if (status.printError != 0L) errorCode(status.printError) else null)
-            Hint(
-                stringResource(R.string.printer_messages, codes.joinToString(", ")),
-                Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                HintKind.WARNING,
-            )
-        }
-        PrinterFilaments(status)
-        val details = listOfNotNull(
-            status.firmware.takeIf { it.isNotBlank() }?.let { stringResource(R.string.printer_firmware, it) },
-            status.wifiSignal.takeIf { it.isNotBlank() }?.let { stringResource(R.string.printer_wifi, it) },
-        )
-        if (details.isNotEmpty()) {
-            Text(
-                details.joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-    }
-
-    if (confirmStop) {
-        ConfirmDialog(
-            title = stringResource(R.string.print_stop_title),
-            text = stringResource(R.string.print_stop_text),
-            confirmLabel = stringResource(R.string.print_stop),
-            onDismiss = { confirmStop = false },
-            onConfirm = { printers.stopPrint() },
-        )
-    }
-    acceptCertificate?.let { certificate ->
-        CertificateDialog(
-            certificate = certificate,
-            ip = printer.ip,
-            changed = (printerState.link as? LinkState.Offline)?.problem == LinkProblem.CERTIFICATE_CHANGED,
-            onDismiss = { acceptCertificate = null },
-            onAccept = {
-                acceptCertificate = null
-                printers.acceptCertificate(certificate.sha256)
-            },
-        )
-    }
-}
-
-/** "0500-4003": the way the printers and Bambu Lab's documentation write error codes. */
-private fun errorCode(value: Long): String = "%08X".format(value and 0xFFFFFFFFL).chunked(4).joinToString("-")
-
-@Composable
-private fun PrintProgress(status: PrinterStatus, onPause: () -> Unit, onResume: () -> Unit, onStop: () -> Unit) {
-    val state = status.gcodeState
-    Text(printStateText(status), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-    if (status.isPrinting) {
-        val preparing = state == "PREPARE" || state == "SLICING"
-        Spacer(Modifier.height(8.dp))
-        if (preparing) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        } else {
-            LinearProgressIndicator(progress = { status.percent / 100f }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(6.dp))
-            val parts = listOfNotNull(
-                "${status.percent} %",
-                if (status.totalLayers > 0) stringResource(R.string.print_layer, status.layer, status.totalLayers) else null,
-                if (status.remainingMinutes > 0) stringResource(R.string.print_remaining, Format.minutes(status.remainingMinutes)) else null,
-            )
-            Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-        }
-        if (status.jobName.isNotBlank()) {
-            Text(
-                status.jobName,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-    val temperatures = ArrayList<String>()
-    for (nozzle in status.nozzles) {
-        val temperature = nozzle.temperature
-        if (temperature != null) {
-            val label = if (status.isDualNozzle) nozzleName(nozzleToSlicerExtruder(nozzle.id)) else stringResource(R.string.machine_nozzle)
-            temperatures.add(stringResource(R.string.print_temperature, label, temperature))
-        }
-    }
-    status.bedTemperature?.let { temperatures.add(stringResource(R.string.print_temperature, stringResource(R.string.print_bed), it)) }
-    status.chamberTemperature?.let { temperatures.add(stringResource(R.string.print_temperature, stringResource(R.string.print_chamber), it)) }
-    if (temperatures.isNotEmpty()) {
-        Spacer(Modifier.height(6.dp))
-        Text(temperatures.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    if (status.isPrinting) {
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (state == "RUNNING") OutlinedButton(onClick = onPause) { Text(stringResource(R.string.print_pause)) }
-            if (state == "PAUSE") Button(onClick = onResume) { Text(stringResource(R.string.print_resume)) }
-            TextButton(onClick = onStop) { Text(stringResource(R.string.print_stop), color = MaterialTheme.colorScheme.error) }
-        }
+        Spacer(Modifier.height(32.dp))
     }
 }
 
 /** The spools that the printer knows about. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PrinterFilaments(status: PrinterStatus) {
+fun PrinterFilaments(status: PrinterStatus, modifier: Modifier = Modifier) {
     if (status.amsUnits.isEmpty() && status.externalSpools.isEmpty()) return
     val dual = status.isDualNozzle
-    SectionTitle(stringResource(R.string.printer_filaments))
-    val groups = ArrayList<Pair<String, List<FilamentTray>>>()
-    for (unit in status.amsUnits) {
-        val nozzle = unit.nozzleId
-        val title = if (dual && nozzle != null) amsName(unit.id) + " · " + nozzleName(nozzleToSlicerExtruder(nozzle)) else amsName(unit.id)
-        groups.add(title to unit.trays)
-    }
-    for (spool in status.externalSpools) groups.add(trayName(spool.amsId, 0, dual) to listOf(spool))
-    for ((title, trays) in groups) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-                for (tray in trays) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ColorDot(if (tray.loaded) Format.parseColor(tray.color) else 0x00000000, size = 16.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(trayContent(tray), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(modifier) {
+        SectionTitle(stringResource(R.string.printer_filaments))
+        val groups = ArrayList<Pair<String, List<FilamentTray>>>()
+        for (unit in status.amsUnits) {
+            val nozzle = unit.nozzleId
+            val title = if (dual && nozzle != null) amsName(unit.id) + " · " + nozzleName(nozzleToSlicerExtruder(nozzle)) else amsName(unit.id)
+            groups.add(title to unit.trays)
+        }
+        for (spool in status.externalSpools) groups.add(trayName(spool.amsId, 0, dual) to listOf(spool))
+        for ((title, trays) in groups) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Text)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    for (tray in trays) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ColorDot(if (tray.loaded) Format.parseColor(tray.color) else 0x00000000, size = 16.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(trayContent(tray), style = MaterialTheme.typography.bodySmall, color = SlicyColors.TextSecondary)
+                        }
                     }
                 }
             }
@@ -441,58 +369,39 @@ private fun PrinterFilaments(status: PrinterStatus) {
     }
 }
 
-/** Shows a certificate that the app cannot check by itself, for the user to decide. */
-@Composable
-private fun CertificateDialog(certificate: CertificateInfo, ip: String, changed: Boolean, onDismiss: () -> Unit, onAccept: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(if (changed) R.string.certificate_changed_title else R.string.certificate_title)) },
-        text = {
-            Column {
-                Text(
-                    stringResource(if (changed) R.string.certificate_changed_text else R.string.certificate_text, ip),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(12.dp))
-                if (certificate.commonName.isNotBlank()) {
-                    Text(stringResource(R.string.certificate_serial, certificate.commonName), style = MaterialTheme.typography.bodySmall)
-                }
-                Text(stringResource(R.string.certificate_fingerprint), style = MaterialTheme.typography.bodySmall)
-                Text(
-                    certificate.sha256.uppercase().chunked(4).joinToString(" "),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = onAccept) { Text(stringResource(R.string.certificate_accept)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-    )
-}
-
 // --- adding and changing a printer --------------------------------------------------------------
 
 @Composable
-private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, printers: PrinterRepository, onClose: () -> Unit) {
+fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, printers: PrinterRepository, prefs: Prefs, onClose: () -> Unit) {
     // Not saved with the instance state: the access code does not belong into a system bundle.
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var ip by remember { mutableStateOf(existing?.ip.orEmpty()) }
     var serial by remember { mutableStateOf(existing?.serial.orEmpty()) }
-    var code by remember { mutableStateOf(existing?.accessCode.orEmpty()) }
+    // A saved access code is never put on the screen, not even into the field: the field starts
+    // empty, and as long as it stays empty, the saved code stays in use. The eye shows only what
+    // was typed here.
+    val savedCode = existing?.accessCode.orEmpty()
+    var code by remember { mutableStateOf("") }
+    var codeShown by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf(existing?.model.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Issue?>(null) }
     var question by remember { mutableStateOf<CertificateInfo?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    // the answers of the printer come from threads of the connection; the form takes them over on the main thread
+    val scope = rememberMainScope()
     val resources = LocalResources.current
 
+    LocalNetworkPermission(printers, prefs, wanted = true)
     if (existing == null) {
         DisposableEffect(Unit) {
             printers.startDiscovery()
             onDispose { printers.stopDiscovery() }
         }
     }
+
+    /** The code to log in with: what was typed, or else the one that is saved. */
+    fun accessCode(): String = code.trim().ifEmpty { savedCode }
 
     fun store(address: String, serialNumber: String, pinned: String?) {
         printers.save(
@@ -501,7 +410,7 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
                 name = name.trim(),
                 ip = address,
                 serial = serialNumber,
-                accessCode = code.trim(),
+                accessCode = accessCode(),
                 model = model,
                 pinnedCertificate = pinned,
                 product = existing?.product?.takeIf { existing.serial == serialNumber }.orEmpty(),
@@ -512,10 +421,10 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
 
     /** Logs in once with what was entered; only a printer that answers is saved. */
     suspend fun login(address: String, serialNumber: String, pinned: String?) {
-        when (val result = printers.test(PrinterEndpoint(address, serialNumber, code.trim(), pinned))) {
+        when (val result = printers.test(PrinterEndpoint(address, serialNumber, accessCode(), pinned))) {
             is LinkState.Online -> store(address, serialNumber, pinned)
             is LinkState.Offline -> error = linkProblemText(resources, result.problem, result.detail, address)
-            else -> error = resources.getString(R.string.link_failed)
+            else -> error = Issue(resources.getString(R.string.link_failed))
         }
     }
 
@@ -524,16 +433,16 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
         val typedSerial = serial.trim().uppercase()
         when {
             !LanGuard.isIpLiteral(address) -> {
-                error = resources.getString(R.string.form_ip_invalid)
+                error = Issue(resources.getString(R.string.form_ip_invalid))
                 return
             }
-            code.isBlank() -> {
-                error = resources.getString(R.string.form_code_missing)
+            accessCode().isEmpty() -> {
+                error = Issue(resources.getString(R.string.form_code_missing))
                 return
             }
         }
         // only the name has changed: nothing to ask the printer
-        if (existing != null && address == existing.ip && typedSerial == existing.serial.uppercase() && code.trim() == existing.accessCode) {
+        if (existing != null && address == existing.ip && typedSerial == existing.serial.uppercase() && accessCode() == existing.accessCode) {
             store(existing.ip, existing.serial, existing.pinnedCertificate)
             return
         }
@@ -549,8 +458,8 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
                         when {
                             // The certificate is signed by Bambu Lab: it says which printer this is.
                             probe.trusted && certified.isNotEmpty() && typedSerial.isNotEmpty() && typedSerial != certified ->
-                                error = resources.getString(R.string.link_serial_mismatch, certified)
-                            probe.trusted && serialNumber.isEmpty() -> error = resources.getString(R.string.form_serial_missing)
+                                error = linkProblemText(resources, LinkProblem.SERIAL_MISMATCH, certified, address)
+                            probe.trusted && serialNumber.isEmpty() -> error = serialMissing(resources)
                             probe.trusted -> {
                                 serial = serialNumber
                                 login(address, serialNumber, null)
@@ -568,7 +477,12 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
         }
     }
 
-    SubScreen(title = stringResource(if (existing == null) R.string.printer_add else R.string.printer_edit), onBack = onClose) {
+    SubScreen(
+        title = stringResource(if (existing == null) R.string.printer_add else R.string.printer_edit),
+        onBack = onClose,
+        info = printerHelp(),
+        infoTitle = stringResource(R.string.printer_help_title),
+    ) {
         if (existing == null) Discovery(printerState) { found ->
             ip = found.ip
             serial = found.serial
@@ -580,33 +494,51 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
         SectionTitle(stringResource(R.string.form_title))
         val fieldModifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 20.dp, vertical = 6.dp)
+        val fieldShape = RoundedCornerShape(14.dp)
+        val ipLabel = stringResource(R.string.form_ip)
         OutlinedTextField(
             value = ip,
             onValueChange = { ip = it.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(15) },
-            label = { Text(stringResource(R.string.form_ip)) },
-            supportingText = { Text(stringResource(R.string.form_ip_hint)) },
+            label = { Text(ipLabel) },
+            trailingIcon = { InfoButton(ipLabel, stringResource(R.string.form_ip_info)) },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false),
+            shape = fieldShape,
             modifier = fieldModifier,
         )
+        val codeLabel = stringResource(R.string.form_code)
+        val codeInfo = stringResource(R.string.form_code_info)
+        val keepInfo = stringResource(R.string.form_code_keep_info)
+        val codeSaved = stringResource(R.string.form_code_saved)
         OutlinedTextField(
             value = code,
             onValueChange = { code = it.filter { c -> !c.isWhitespace() }.take(32) },
-            label = { Text(stringResource(R.string.form_code)) },
-            supportingText = { Text(stringResource(R.string.form_code_hint)) },
+            label = { Text(codeLabel) },
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RevealToggle(codeShown, stringResource(R.string.form_code_show), onChange = { codeShown = it })
+                    InfoButton(codeLabel, if (savedCode.isEmpty()) codeInfo else codeInfo + "\n\n" + keepInfo)
+                }
+            },
+            // the state of the field while it is empty: a code is saved and stays in use
+            supportingText = if (savedCode.isNotEmpty() && code.isEmpty()) ({ Text(codeSaved) }) else null,
             singleLine = true,
             enabled = !busy,
-            // the password keyboard keeps the code out of the suggestions; it stays readable for comparing
+            // What is typed is not shown unasked; the eye shows it for comparing with the printer's screen.
+            // The password keyboard keeps it out of the suggestions.
+            visualTransformation = if (codeShown) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            shape = fieldShape,
             modifier = fieldModifier,
         )
+        val serialLabel = stringResource(R.string.form_serial)
         OutlinedTextField(
             value = serial,
             onValueChange = { serial = it.filter { c -> c.isLetterOrDigit() }.take(32).uppercase() },
-            label = { Text(stringResource(R.string.form_serial)) },
-            supportingText = { Text(stringResource(R.string.form_serial_hint)) },
+            label = { Text(serialLabel) },
+            trailingIcon = { InfoButton(serialLabel, stringResource(R.string.form_serial_info)) },
             singleLine = true,
             enabled = !busy,
             keyboardOptions = KeyboardOptions(
@@ -614,6 +546,7 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
                 capitalization = KeyboardCapitalization.Characters,
                 autoCorrectEnabled = false,
             ),
+            shape = fieldShape,
             modifier = fieldModifier,
         )
         OutlinedTextField(
@@ -622,32 +555,39 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
             label = { Text(stringResource(R.string.form_name)) },
             singleLine = true,
             enabled = !busy,
+            shape = fieldShape,
             modifier = fieldModifier,
         )
 
         if (model.isNotEmpty() && model != SUPPORTED_MODEL) {
-            Hint(
+            StatusLine(
                 stringResource(R.string.form_other_model, modelName(model)),
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                HintKind.WARNING,
+                Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                StatusKind.WARNING,
+                info = stringResource(R.string.form_other_model_info),
             )
         }
-        error?.let { Hint(it, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), HintKind.ERROR) }
+        error?.let { StatusLine(it.line, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), StatusKind.ERROR, info = it.info) }
 
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = { check() }, enabled = !busy) { Text(stringResource(R.string.form_save)) }
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton(stringResource(R.string.form_save), onClick = { check() }, enabled = !busy)
             if (busy) {
                 Spacer(Modifier.width(16.dp))
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
-                Text(stringResource(R.string.form_checking), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.form_checking), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
             }
         }
         if (existing != null) {
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            TextButton(onClick = { confirmDelete = true }, enabled = !busy, modifier = Modifier.padding(horizontal = 8.dp)) {
-                Text(stringResource(R.string.printer_remove), color = MaterialTheme.colorScheme.error)
-            }
+            Hairline(Modifier.padding(vertical = 8.dp))
+            PillButton(
+                stringResource(R.string.printer_remove),
+                onClick = { confirmDelete = true },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = PillStyle.DANGER,
+                enabled = !busy,
+                icon = SlicyIcons.Delete,
+            )
         }
         Spacer(Modifier.height(32.dp))
     }
@@ -663,7 +603,7 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
                 question = null
                 val serialNumber = serial.trim().uppercase().ifEmpty { certificate.commonName.trim().uppercase() }
                 if (serialNumber.isEmpty()) {
-                    error = resources.getString(R.string.form_serial_missing)
+                    error = serialMissing(resources)
                 } else {
                     serial = serialNumber
                     busy = true
@@ -682,7 +622,8 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
     if (confirmDelete && existing != null) {
         ConfirmDialog(
             title = stringResource(R.string.printer_remove),
-            text = stringResource(R.string.printer_remove_text, existing.title),
+            info = stringResource(R.string.printer_remove_info, existing.title),
+            subject = existing.title,
             confirmLabel = stringResource(R.string.printer_remove),
             onDismiss = { confirmDelete = false },
             onConfirm = {
@@ -693,39 +634,65 @@ private fun PrinterForm(existing: SavedPrinter?, printerState: PrintersState, pr
     }
 }
 
+private fun serialMissing(resources: Resources): Issue =
+    Issue(resources.getString(R.string.form_serial_missing), resources.getString(R.string.form_serial_missing_info))
+
+/** The eye in a field that hides what is typed: a tap shows it, the next one hides it again. */
+@Composable
+private fun RevealToggle(shown: Boolean, label: String, onChange: (Boolean) -> Unit) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .toggleable(value = shown, role = Role.Switch, onValueChange = onChange)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(SlicyIcons.Eye, contentDescription = null, tint = if (shown) SlicyColors.Cyan else SlicyColors.TextSecondary, modifier = Modifier.size(22.dp))
+    }
+}
+
 /** The printers that have announced themselves in the Wi-Fi network. */
 @Composable
-private fun Discovery(printerState: PrintersState, onPick: (DiscoveredPrinter) -> Unit) {
-    SectionTitle(stringResource(R.string.discovery_title))
+internal fun Discovery(printerState: PrintersState, onPick: (DiscoveredPrinter) -> Unit) {
+    val found = printerState.discovered
+    SectionTitle(stringResource(R.string.discovery_title), info = if (found.isEmpty()) "" else stringResource(R.string.discovery_pick_info))
     val known = printerState.printers.map { it.serial.uppercase() }.toSet()
-    for (found in printerState.discovered) {
+    for (printer in found) {
         val details = listOfNotNull(
-            modelName(found.model).takeIf { it.isNotBlank() },
-            found.ip,
-            if (found.serial.uppercase() in known) stringResource(R.string.discovery_known) else null,
-            if (found.connectType == "cloud") stringResource(R.string.discovery_cloud) else null,
+            modelName(printer.model).takeIf { it.isNotBlank() },
+            printer.ip,
+            if (printer.serial.uppercase() in known) stringResource(R.string.discovery_known) else null,
+            if (printer.connectType == "cloud") stringResource(R.string.discovery_cloud) else null,
         )
         ValueRow(
-            label = found.name.ifBlank { found.serial },
+            label = printer.name.ifBlank { printer.serial },
             value = details.joinToString(" · "),
-            onClick = { onPick(found) },
+            leading = { Icon(SlicyIcons.Printer, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(26.dp)) },
+            onClick = { onPick(printer) },
         )
     }
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (printerState.discovering) {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(12.dp))
-        }
-        Text(
-            stringResource(
-                when {
-                    printerState.discoveryFailed -> R.string.discovery_failed
-                    printerState.discovered.isEmpty() -> R.string.discovery_searching
-                    else -> R.string.discovery_pick
-                },
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    when {
+        printerState.discoveryFailed -> StatusLine(
+            stringResource(R.string.discovery_failed),
+            Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            StatusKind.WARNING,
+            info = stringResource(R.string.discovery_failed_info),
         )
+        printerState.discovering || found.isEmpty() -> Row(
+            Modifier
+                .padding(start = 20.dp, end = 8.dp)
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (printerState.discovering) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(12.dp))
+            }
+            val searching = stringResource(R.string.discovery_searching)
+            Text(searching, style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
+            // what to do if nothing shows up is only of interest while nothing has
+            if (found.isEmpty()) InfoButton(searching, stringResource(R.string.discovery_searching_info))
+        }
     }
 }

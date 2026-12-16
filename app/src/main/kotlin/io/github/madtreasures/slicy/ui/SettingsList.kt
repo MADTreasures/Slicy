@@ -17,7 +17,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,11 +54,14 @@ fun SettingsGroups(
     var settings by remember(scope) { mutableStateOf<Map<String, SettingInfo>>(emptyMap()) }
     var loaded by remember(scope) { mutableStateOf(false) }
     var editing by remember { mutableStateOf<SettingInfo?>(null) }
-    val coroutines = rememberCoroutineScope()
+    // the engine answers from its own thread; the list takes the answers over on the main thread
+    val coroutines = rememberMainScope()
 
     LaunchedEffect(scope, groups, version) {
-        settings = engine.describeSettings(scope, groups.flatMap { it.keys }.distinct()).associateBy { it.key }
-        loaded = true
+        onMain {
+            settings = engine.describeSettings(scope, groups.flatMap { it.keys }.distinct()).associateBy { it.key }
+            loaded = true
+        }
     }
 
     fun change(info: SettingInfo, value: String) {
@@ -81,8 +83,9 @@ fun SettingsGroups(
         if (loaded && groups.all { group -> group.keys.none { it in settings } }) {
             Text(
                 stringResource(R.string.settings_none),
-                modifier = Modifier.padding(16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                color = SlicyColors.TextSecondary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
             )
         }
     }
@@ -112,48 +115,47 @@ private fun valueText(info: SettingInfo, value: String = info.value): String = w
 private fun SettingRow(info: SettingInfo, onToggle: (Boolean) -> Unit, onOpen: () -> Unit) {
     val plainSwitch = info.type == SettingType.BOOL && !info.nullable
     val editable = info.type != SettingType.POINT && info.type != SettingType.OTHER
+    val tooltip = info.tooltip.trim()
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(enabled = editable, onClick = onOpen)
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .heightIn(min = 56.dp)
+            .padding(start = 20.dp, end = if (tooltip.isEmpty()) 20.dp else 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 info.label,
                 style = MaterialTheme.typography.bodyLarge,
+                color = SlicyColors.Text,
                 fontWeight = if (info.modified) FontWeight.SemiBold else FontWeight.Normal,
             )
             if (!plainSwitch) {
                 Text(
                     valueText(info),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (info.modified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (info.modified) SlicyColors.Cyan else SlicyColors.TextSecondary,
                 )
             } else if (info.modified) {
-                Text(stringResource(R.string.settings_modified), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                Text(stringResource(R.string.settings_modified), style = MaterialTheme.typography.bodySmall, color = SlicyColors.Cyan)
             }
         }
         if (plainSwitch) {
             Spacer(Modifier.width(12.dp))
             Switch(checked = info.isOn, onCheckedChange = onToggle)
         }
+        // what the engine has to say about the option
+        if (tooltip.isNotEmpty()) InfoButton(info.label, tooltip)
     }
 }
 
-/** Explains one option and lets the user change it. */
+/** Lets the user change one option. What the option does waits behind the ⓘ of the title. */
 @Composable
 private fun SettingDialog(info: SettingInfo, onDismiss: () -> Unit, onChange: (String) -> Unit) {
     val defaultText = valueText(info, info.default)
-    val explanation = buildString {
-        append(info.tooltip.trim())
-        if (info.modified) {
-            if (isNotEmpty()) append("\n\n")
-            append(stringResource(R.string.settings_default_is, defaultText))
-        }
-    }
+    val tooltip = info.tooltip.trim()
+    val defaultNote = if (info.modified) stringResource(R.string.settings_default_is, defaultText) else ""
     when {
         info.type == SettingType.BOOL || info.type == SettingType.ENUM -> {
             val choices = ArrayList<Choice>()
@@ -169,7 +171,8 @@ private fun SettingDialog(info: SettingInfo, onDismiss: () -> Unit, onChange: (S
                 title = info.label,
                 choices = choices,
                 selected = current,
-                explanation = explanation,
+                info = tooltip,
+                note = defaultNote,
                 onDismiss = onDismiss,
                 onSelect = { if (it == current) onDismiss() else onChange(it) },
             )
@@ -199,7 +202,8 @@ private fun SettingDialog(info: SettingInfo, onDismiss: () -> Unit, onChange: (S
                     SettingType.FLOAT, SettingType.PERCENT -> KeyboardType.Decimal
                     else -> KeyboardType.Text
                 },
-                explanation = listOf(rangeText, explanation).filter { it.isNotEmpty() }.joinToString("\n\n"),
+                info = tooltip,
+                note = listOf(rangeText, defaultNote).filter { it.isNotEmpty() }.joinToString(" · "),
                 check = { text -> checkValue(info, text, invalid, outOfRange) },
                 extraButton = if (info.modified) {
                     { TextButton(onClick = { onChange(info.default) }) { Text(stringResource(R.string.settings_reset_one, defaultText)) } }

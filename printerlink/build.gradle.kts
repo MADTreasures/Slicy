@@ -1,8 +1,11 @@
-// Communication with the printer over the local network (discovery, MQTT, FTPS).
+// Communication with the printer over the local network (discovery, MQTT, FTPS, camera).
 // Plain Kotlin/JVM without Android dependencies, so that it can be tested on a PC
 // against local test servers.
 plugins {
     alias(libs.plugins.kotlin.jvm)
+    // Stand-in camera services (src/testFixtures), also for the tests of other modules:
+    // testImplementation(testFixtures(project(":printerlink")))
+    `java-test-fixtures`
 }
 
 kotlin {
@@ -40,6 +43,9 @@ tasks.test {
     // session tickets of the vsftpd test server (unlimited lifetime) and then could not resume
     // the session for the FTPS data connection. Without tickets it resumes by session id.
     systemProperty("jdk.tls.client.enableSessionTicketExtension", "false")
+    // Lets a test install a security manager that only records which hosts the code connects
+    // to (the camera privacy tests); none is installed otherwise.
+    jvmArgs("-Djava.security.manager=allow")
     inputs.property("printerlinkSamples", samples ?: "")
     testLogging {
         events("failed", "skipped")

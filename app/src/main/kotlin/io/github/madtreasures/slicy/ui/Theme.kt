@@ -1,79 +1,133 @@
 package io.github.madtreasures.slicy.ui
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import io.github.madtreasures.slicy.R
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF006D2F),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF8FF9A2),
-    onPrimaryContainer = Color(0xFF002109),
-    secondary = Color(0xFF516350),
+/** The colours of the app: a dark screen that is lit in cyan, blue and purple. There is no light variant. */
+object SlicyColors {
+    val Background = Color(0xFF05070D)
+    val BackgroundRaised = Color(0xFF0A0F1C)
+    val Surface = Color(0xFF0E1422)
+    val SurfaceHigh = Color(0xFF151C2E)
+    val SurfaceHighest = Color(0xFF1B2439)
+    val Hairline = Color(0xFF1E2A44)
+    val Outline = Color(0xFF34436A)
+
+    val Cyan = Color(0xFF1FE5F0)
+    val Blue = Color(0xFF3D7BFF)
+    val Purple = Color(0xFF9B4DFF)
+    val Green = Color(0xFF22E57A)
+    val Amber = Color(0xFFFFB547)
+    val Red = Color(0xFFFF5A5F)
+
+    val Text = Color(0xFFF2F6FF)
+    val TextSecondary = Color(0xFF9AA6BF)
+    val TextDisabled = Color(0xFF5B6680)
+
+    /** Text and icons on a cyan button. */
+    val OnCyan = Color(0xFF031418)
+
+    /** The colours of progress and light, from the start to the leading edge. */
+    val Glow = listOf(Purple, Blue, Cyan)
+
+    fun glowBrush(): Brush = Brush.horizontalGradient(Glow)
+
+    /** The colour at [position] (0 to 1) of the way from purple over blue to cyan. */
+    fun glowAt(position: Float): Color {
+        val t = position.coerceIn(0f, 1f) * (Glow.size - 1)
+        val index = t.toInt().coerceAtMost(Glow.size - 2)
+        return androidx.compose.ui.graphics.lerp(Glow[index], Glow[index + 1], t - index)
+    }
+}
+
+private val ColorScheme = darkColorScheme(
+    primary = SlicyColors.Cyan,
+    onPrimary = SlicyColors.OnCyan,
+    primaryContainer = Color(0xFF0B3A46),
+    onPrimaryContainer = Color(0xFFB5F8FC),
+    inversePrimary = Color(0xFF007A83),
+    secondary = SlicyColors.Blue,
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD4E8D0),
-    onSecondaryContainer = Color(0xFF0F1F10),
-    tertiary = Color(0xFF39656C),
+    secondaryContainer = Color(0xFF152A5C),
+    onSecondaryContainer = Color(0xFFD5E2FF),
+    tertiary = SlicyColors.Purple,
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFBCEBF2),
-    onTertiaryContainer = Color(0xFF001F24),
-    error = Color(0xFFBA1A1A),
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFDAD6),
-    onErrorContainer = Color(0xFF410002),
-    background = Color(0xFFF7F9F7),
-    onBackground = Color(0xFF191C19),
-    surface = Color(0xFFF7F9F7),
-    onSurface = Color(0xFF191C19),
-    surfaceVariant = Color(0xFFDDE5D9),
-    onSurfaceVariant = Color(0xFF414941),
-    outline = Color(0xFF727970),
-    outlineVariant = Color(0xFFC1C9BE),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF1F4F0),
-    surfaceContainer = Color(0xFFEBEEEA),
-    surfaceContainerHigh = Color(0xFFE5E9E5),
-    surfaceContainerHighest = Color(0xFFE0E3DF),
+    tertiaryContainer = Color(0xFF34185E),
+    onTertiaryContainer = Color(0xFFE6D5FF),
+    error = SlicyColors.Red,
+    onError = Color(0xFF2B0507),
+    errorContainer = Color(0xFF3A1216),
+    onErrorContainer = Color(0xFFFFC9CB),
+    background = SlicyColors.Background,
+    onBackground = SlicyColors.Text,
+    surface = SlicyColors.Background,
+    onSurface = SlicyColors.Text,
+    surfaceVariant = SlicyColors.SurfaceHigh,
+    onSurfaceVariant = SlicyColors.TextSecondary,
+    surfaceTint = Color.Transparent,
+    inverseSurface = SlicyColors.SurfaceHighest,
+    inverseOnSurface = SlicyColors.Text,
+    outline = SlicyColors.Outline,
+    outlineVariant = SlicyColors.Hairline,
+    scrim = Color(0xFF000000),
+    surfaceBright = SlicyColors.SurfaceHighest,
+    surfaceDim = SlicyColors.Background,
+    surfaceContainerLowest = SlicyColors.Background,
+    surfaceContainerLow = SlicyColors.BackgroundRaised,
+    surfaceContainer = SlicyColors.Surface,
+    surfaceContainerHigh = SlicyColors.SurfaceHigh,
+    surfaceContainerHighest = SlicyColors.SurfaceHighest,
 )
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF4FDC79),
-    onPrimary = Color(0xFF003915),
-    primaryContainer = Color(0xFF005321),
-    onPrimaryContainer = Color(0xFF8FF9A2),
-    secondary = Color(0xFFB8CCB5),
-    onSecondary = Color(0xFF243424),
-    secondaryContainer = Color(0xFF3A4B39),
-    onSecondaryContainer = Color(0xFFD4E8D0),
-    tertiary = Color(0xFFA1CED6),
-    onTertiary = Color(0xFF00363D),
-    tertiaryContainer = Color(0xFF1F4D54),
-    onTertiaryContainer = Color(0xFFBCEBF2),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF101411),
-    onBackground = Color(0xFFE0E3DF),
-    surface = Color(0xFF101411),
-    onSurface = Color(0xFFE0E3DF),
-    surfaceVariant = Color(0xFF414941),
-    onSurfaceVariant = Color(0xFFC1C9BE),
-    outline = Color(0xFF8B9389),
-    outlineVariant = Color(0xFF414941),
-    surfaceContainerLowest = Color(0xFF0B0F0C),
-    surfaceContainerLow = Color(0xFF181D19),
-    surfaceContainer = Color(0xFF1C211D),
-    surfaceContainerHigh = Color(0xFF272B27),
-    surfaceContainerHighest = Color(0xFF323632),
+/** The wide, bold face of names, titles and numbers. It comes with the app; nothing is loaded from a network. */
+val DisplayFont = FontFamily(
+    Font(R.font.montserrat_semibold, FontWeight.SemiBold),
+    Font(R.font.montserrat_bold, FontWeight.Bold),
 )
 
-/** The app's own green in light and dark; the system's dynamic colours are not used so that the look is the same everywhere. */
+private fun display(size: Int, weight: FontWeight, lineHeight: Int) =
+    TextStyle(fontFamily = DisplayFont, fontWeight = weight, fontSize = size.sp, lineHeight = lineHeight.sp, letterSpacing = 0.sp)
+
+private fun body(size: Int, weight: FontWeight, lineHeight: Int, spacing: Double = 0.0) =
+    TextStyle(fontWeight = weight, fontSize = size.sp, lineHeight = lineHeight.sp, letterSpacing = spacing.sp)
+
+private val Type = Typography(
+    displayLarge = display(64, FontWeight.Bold, 68),
+    displayMedium = display(44, FontWeight.Bold, 50),
+    displaySmall = display(34, FontWeight.Bold, 40),
+    headlineLarge = display(30, FontWeight.Bold, 36),
+    headlineMedium = display(26, FontWeight.Bold, 32),
+    headlineSmall = display(23, FontWeight.Bold, 28),
+    titleLarge = display(20, FontWeight.SemiBold, 26),
+    titleMedium = display(16, FontWeight.SemiBold, 22),
+    titleSmall = display(14, FontWeight.SemiBold, 20),
+    bodyLarge = body(16, FontWeight.Normal, 23),
+    bodyMedium = body(14, FontWeight.Normal, 20, 0.1),
+    bodySmall = body(12, FontWeight.Normal, 17, 0.2),
+    labelLarge = display(15, FontWeight.SemiBold, 20),
+    labelMedium = body(13, FontWeight.Medium, 17, 0.2),
+    labelSmall = body(11, FontWeight.Medium, 15, 0.3),
+)
+
+/** Numbers that do not jump sideways while they count: all digits are equally wide. */
+const val TABULAR_NUMBERS = "tnum"
+
+/** The light around large text. */
+fun glowShadow(color: Color, radius: Float = 28f): Shadow = Shadow(color = color.copy(alpha = 0.55f), blurRadius = radius)
+
+/** The app's own dark look. It does not follow the light or dark mode of the system: it is the same everywhere. */
 @Composable
 fun SlicyTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
+    MaterialTheme(colorScheme = ColorScheme, typography = Type, content = content)
 }

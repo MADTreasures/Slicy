@@ -3,6 +3,9 @@ package io.github.madtreasures.slicy.core
 import android.app.Application
 import android.net.wifi.WifiManager
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.core.history.JobDetails
+import io.github.madtreasures.slicy.core.history.JobHistory
+import io.github.madtreasures.slicy.core.history.JobPrinter
 import io.github.madtreasures.slicy.printerlink.CertificateInfo
 import io.github.madtreasures.slicy.printerlink.DiscoveredPrinter
 import io.github.madtreasures.slicy.printerlink.FilamentSource
@@ -99,8 +102,15 @@ data class PrintersState(
 /**
  * The printers of the user and the connection to the one that is in use. All connections go to
  * addresses in the local network only (see LanGuard in :printerlink).
+ *
+ * @param history keeps the jobs that were started, and learns from the printer how they went
  */
-class PrinterRepository(private val app: Application, private val prefs: Prefs, private val store: PrinterStore) {
+class PrinterRepository(
+    private val app: Application,
+    private val prefs: Prefs,
+    private val store: PrinterStore,
+    private val history: JobHistory? = null,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storeWriter = Dispatchers.IO.limitedParallelism(1)
@@ -158,12 +168,16 @@ class PrinterRepository(private val app: Application, private val prefs: Prefs, 
         session = created
         created.addListener(object : SessionListener {
             override fun onLinkState(state: LinkState) {
-                if (session === created) mutableState.update { it.copy(link = state) }
+                if (session !== created) return
+                mutableState.update { it.copy(link = state) }
+                // what the printer reports after a gap does not show what happened in it
+                if (state !is LinkState.Online) history?.onLinkLost(printer.serial)
             }
 
             override fun onStatus(status: PrinterStatus) {
                 if (session !== created) return
                 mutableState.update { it.copy(status = status) }
+                history?.onStatus(printer.serial, status)
                 val product = status.productName
                 if (product.isNotEmpty() && mutableState.value.printers.any { it.id == printer.id && it.product != product }) {
                     scope.launch { rememberProduct(printer.id, product) }
@@ -178,7 +192,10 @@ class PrinterRepository(private val app: Application, private val prefs: Prefs, 
         val old = session
         session = null
         mutableState.update { it.copy(link = null, status = PrinterStatus()) }
-        if (old != null) worker.execute { runCatching { old.close() } }
+        if (old != null) {
+            history?.onLinkLost(old.endpoint.serial)
+            worker.execute { runCatching { old.close() } }
+        }
     }
 
     /** Tries again right away, e.g. after the printer was switched on. */
@@ -338,7 +355,13 @@ class PrinterRepository(private val app: Application, private val prefs: Prefs, 
 
     fun resumePrint() = command { it.resumePrint() }
 
-    fun stopPrint() = command { it.stopPrint() }
+    fun stopPrint() {
+        val current = session ?: return
+        // the end that the printer reports next is that of a job that was cancelled, not one that
+        // failed: told before the command goes out, as the printer answers at once
+        history?.onStopRequested(current.endpoint.serial, current.status, online = current.linkState is LinkState.Online)
+        io.launch { runCatching { current.stopPrint() } }
+    }
 
     fun refreshStatus() = command { it.requestFullStatus() }
 
@@ -349,16 +372,30 @@ class PrinterRepository(private val app: Application, private val prefs: Prefs, 
      *
      * @param filamentCount number of filaments of the project
      * @param sources spool for each used filament, by its 0-based index
+     * @param plate the plate of the print file that is printed (counted from 1)
+     * @param details what the history keeps of the job once it has started; null: nothing
      */
-    fun send(file: File, jobName: String, filamentCount: Int, sources: Map<Int, FilamentSource>, options: PrintOptions) {
+    fun send(
+        file: File,
+        jobName: String,
+        filamentCount: Int,
+        sources: Map<Int, FilamentSource>,
+        options: PrintOptions,
+        plate: Int = 1,
+        details: JobDetails? = null,
+    ) {
         val current = session ?: return
         if (mutableState.value.send?.inProgress == true) return
+        val printer = mutableState.value.active
         val remoteName = PrintJob.remoteFileName(jobName)
         val total = file.length()
         cancelSend.set(false)
         mutableState.update { it.copy(send = SendState(SendPhase.UPLOADING, 0, total, fileName = remoteName)) }
         val token = WorkService.begin(app, app.getString(R.string.work_sending))
+        // the history secures the file while it is uploaded: a change of the plate removes it
+        val pending = if (details != null && printer != null) history?.prepare(file, details.earlier) else null
         io.launch {
+            var recorded = false
             fun finish(problem: SendProblem?, detail: String = "") {
                 mutableState.update {
                     it.copy(send = SendState(if (problem == null) SendPhase.DONE else SendPhase.FAILED, total, total, problem, detail, remoteName))
@@ -384,10 +421,16 @@ class PrinterRepository(private val app: Application, private val prefs: Prefs, 
                 val jobId = PrintJob.newJobId()
                 val dualNozzle = current.status.isDualNozzle
                 val result = current.startPrint(jobId) { sequenceId ->
-                    PrintJob.startCommand(sequenceId, remoteName, 1, filamentCount, sources, options, dualNozzle, jobId)
+                    PrintJob.startCommand(sequenceId, remoteName, plate, filamentCount, sources, options, dualNozzle, jobId)
                 }
                 when (result) {
-                    is StartResult.Accepted -> finish(null)
+                    is StartResult.Accepted -> {
+                        if (pending != null && details != null && printer != null) {
+                            history?.recordSent(pending, details, JobPrinter(printer.id, printer.title, printer.model, printer.serial), remoteName, jobId)
+                            recorded = true
+                        }
+                        finish(null)
+                    }
                     is StartResult.NotSigned -> finish(SendProblem.NOT_SIGNED)
                     is StartResult.Refused -> finish(SendProblem.REFUSED, result.reason)
                     is StartResult.NoAnswer -> finish(SendProblem.NO_ANSWER)
@@ -404,6 +447,8 @@ class PrinterRepository(private val app: Application, private val prefs: Prefs, 
             } catch (e: Exception) {
                 finish(SendProblem.CONNECTION, e.message ?: e.javaClass.simpleName)
             } finally {
+                // a job that was not started is not kept
+                if (pending != null && !recorded) history?.discard(pending)
                 WorkService.end(token)
             }
         }

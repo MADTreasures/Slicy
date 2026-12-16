@@ -7,17 +7,22 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
@@ -35,7 +40,9 @@ import io.github.madtreasures.slicy.core.EngineState
 import io.github.madtreasures.slicy.core.EngineStatus
 import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.gl.PlateView
+import io.github.madtreasures.slicy.ui.INFO_BOX_TAG
 import java.io.File
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -66,13 +73,22 @@ abstract class Journey {
     @get:Rule
     val folder = TemporaryFolder()
 
+    /**
+     * The clock that the screen's coroutines and frames run by. The rule moves it on the main thread;
+     * a test can move it on another thread, to run a frame there.
+     */
+    protected val testScheduler = TestCoroutineScheduler()
+
     @get:Rule
-    val rule = createEmptyComposeRule()
+    val rule = createEmptyComposeRule(testScheduler)
 
     protected var scenario: ActivityScenario<MainActivity>? = null
     protected lateinit var activity: MainActivity
     protected var printer: FakePrinter? = null
     private var shots = 0
+
+    // the pictures of one journey stand together: "main" for JourneyTest, "files" for FilesJourneyTest, …
+    private val album = javaClass.simpleName.removeSuffix("Test").removeSuffix("Journey").ifEmpty { "main" }.lowercase()
 
     protected val app: SlicyApp get() = activity.application as SlicyApp
     protected val engine: EngineState get() = app.engine.state.value
@@ -93,10 +109,24 @@ abstract class Journey {
         rule.waitForIdle()
     }
 
-    protected fun shot(name: String) {
+    private fun capture(name: String) {
         idle()
         val root = activity.window.decorView
-        Screens.capture("%02d-%s".format(++shots, name), root.width, root.height)
+        Screens.capture("%s-%02d-%s".format(album, ++shots, name), root.width, root.height)
+    }
+
+    /** What is checked on every screen that a journey takes a picture of. */
+    protected val checks by lazy { ScreenChecks(rule, { activity }, ::idle) }
+
+    /**
+     * Keeps a picture of the screen, and checks it on the way: no explanation stands on it unasked,
+     * no text is cut off, and every ⓘ on it opens its box.
+     */
+    protected fun shot(name: String) {
+        capture(name)
+        checks.assertExplanationsAreHidden()
+        checks.assertNothingIsCut(name)
+        checks.assertEveryInfoOpens()
     }
 
     /** Everything that can be read on the screen, to explain a failure. */
@@ -119,7 +149,7 @@ abstract class Journey {
             idle()
             if (condition()) return
             if (System.nanoTime() > deadline) {
-                shot("timeout")
+                capture("timeout")
                 fail(
                     "Timed out waiting for $what.\nEngine: ${engine.status} busy=${engine.busy} objects=${engine.scene.objects.size}\n" +
                         "Printer: ${printers.link} ${printers.status.gcodeState} send=${printers.send}\nScreen: ${screenTexts()}",
@@ -152,13 +182,54 @@ abstract class Journey {
         idle()
     }
 
-    /** Goes back until the plate with its menu is on the screen. */
-    protected fun backToThePlate() {
+    /** One of the four parts of the app in the bar at the bottom. */
+    protected fun tab(id: Int): SemanticsMatcher = hasText(text(id)) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+    /** Leaves whatever is open above the four parts of the app, and shows the part with this name. */
+    protected fun openTab(id: Int) {
         repeat(6) {
-            if (exists(clickable(text(R.string.action_more)))) return
+            if (exists(tab(id))) {
+                rule.onNode(tab(id)).performClick()
+                idle()
+                assertTab(id)
+                return
+            }
             press(R.string.action_back)
         }
-        assertTrue(exists(clickable(text(R.string.action_more))))
+        fail("The bar with \"${text(id)}\" does not show up. Screen: ${screenTexts()}")
+    }
+
+    /** The part of the app with this name is the one that is shown, and the bar says so. */
+    protected fun assertTab(id: Int) {
+        waitFor("the part \"${text(id)}\" of the app", 15) { exists(tab(id) and isSelected()) }
+    }
+
+    /** The system's way back: the gesture or the button of the phone. */
+    protected fun systemBack() {
+        scenario!!.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        idle()
+    }
+
+    /**
+     * Taps the ⓘ next to [title], reads the box that opens and closes it again.
+     * @param expected a part of the explanation
+     */
+    protected fun readInfo(title: String, expected: String) {
+        val box = hasTestTag(INFO_BOX_TAG)
+        assertTrue("no info box is open before its ⓘ is tapped", !exists(box))
+        press(text(R.string.info_description, title))
+        waitFor("the info box \"$title\" with \"$expected\"", 15) { exists(box and hasText(expected, substring = true)) }
+        closeInfo()
+    }
+
+    /** Closes the info box that is open – with its own button, not with one of a dialog below it. */
+    protected fun closeInfo() {
+        val box = hasTestTag(INFO_BOX_TAG)
+        val close = clickable(text(R.string.action_close)) and hasAnyAncestor(isDialog() and hasAnyDescendant(box))
+        waitFor("the button that closes the info box", 15) { exists(close) }
+        rule.onNode(close).performClick()
+        idle()
+        waitFor("the info box to close", 15) { !exists(box) }
     }
 
     protected fun type(labelId: Int, value: String) {
@@ -178,6 +249,50 @@ abstract class Journey {
         return null
     }
 
+    /** The window in dp; a phone held sideways makes it wider than high. */
+    private fun windowDp(): Pair<Float, Float> {
+        val root = activity.window.decorView
+        val density = activity.resources.displayMetrics.density
+        return root.width / density to root.height / density
+    }
+
+    /** The phone is held sideways, with room for the plate and its panel side by side (at least 560 dp across). */
+    protected val sideways: Boolean get() = windowDp().let { (wide, high) -> wide > high && wide >= 560f }
+
+    /**
+     * The plate keeps room to be looked at and tapped into, whatever is open below or beside it:
+     * at least 140 dp high, and on a phone held sideways the panel stands beside the plate rather
+     * than taking the height below it, which leaves the plate at least 160 dp.
+     */
+    protected fun assertThePlateHasRoom() {
+        idle()
+        val plate = find(activity.window.decorView) ?: error("no plate view")
+        val density = activity.resources.displayMetrics.density
+        val (wide, high) = windowDp()
+        val plateWide = plate.width / density
+        val plateHigh = plate.height / density
+        val least = if (sideways) 160f else 140f
+        assertTrue("the plate is $plateWide × $plateHigh dp of a window of $wide × $high dp; at least $least dp high was expected", plateHigh >= least)
+        if (sideways) assertTrue("held sideways, the panel stands beside the plate: the plate is $plateWide of $wide dp wide", plateWide <= wide * 0.7f)
+    }
+
+    /** The button or row with this label is on the screen whole: nothing of it is cut off. */
+    protected fun assertWhole(label: String) {
+        waitFor("\"$label\" to appear", 15) { exists(clickable(label)) }
+        val node = rule.onAllNodes(clickable(label)).onFirst()
+        node.assertIsDisplayed()
+        val shown = node.fetchSemanticsNode()
+        val seen = shown.boundsInRoot
+        assertTrue("\"$label\" is there whole: $seen of ${shown.size}", seen.width >= shown.size.width - 1f && seen.height >= shown.size.height - 1f)
+    }
+
+    /** Scrolls the button or row with this label into view if it lies in a part that scrolls. */
+    protected fun scrollTo(label: String) {
+        waitFor("\"$label\" to appear", 15) { exists(clickable(label)) }
+        runCatching { rule.onAllNodes(clickable(label)).onFirst().performScrollTo() }
+        idle()
+    }
+
     /** Taps into the picture of the plate, at a position given in parts of its width and height. */
     protected fun tapPlate(x: Float, y: Float) {
         val plate = find(activity.window.decorView) ?: error("no plate view")
@@ -192,6 +307,7 @@ abstract class Journey {
 
     protected fun launch(intent: Intent) {
         startIntent = intent
+        Screens.prepareToReadPictures()
         scenario = ActivityScenario.launch<MainActivity>(intent).also { it.onActivity { created -> activity = created } }
     }
 

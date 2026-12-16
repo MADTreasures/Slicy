@@ -1,0 +1,60 @@
+{
+  "print": {
+    "command": "push_status",
+    "msg": 0,
+    "sequence_id": "2001",
+    "gcode_state": "IDLE",
+    "mc_percent": 0,
+    "fun": "14023FF18FFF9CB7",
+    "aux": "2001004",
+    "cfg": "3C5FDAD9",
+    "stat": "16382181F0",
+    "device": {
+      "extruder": {
+        "state": 2,
+        "info": [
+          { "id": 0, "hnow": 0, "hpre": 0, "htar": 0, "snow": 65535, "spre": 65535, "star": 255, "stat": 0, "temp": 44 },
+          { "id": 1, "hnow": 1, "hpre": 1, "htar": 1, "snow": 65279, "spre": 65279, "star": 65279, "stat": 0, "temp": 40 }
+        ]
+      },
+      "nozzle": {
+        "exist": 3080195,
+        "src_id": 20,
+        "tar_id": 20,
+        "state": 0,
+        "info": [
+          { "id": 0, "type": "HS01", "diameter": 0.4, "wear": 0.0, "stat": 0, "tm": 350, "fila_id": "GFG00", "color_m": "688197FF" },
+          { "id": 1, "type": "HS01", "diameter": 0.4, "wear": 0.0, "stat": 0, "tm": 0, "fila_id": "", "color_m": "00000000" },
+          { "id": 16, "type": "HS00", "diameter": 0.2, "wear": 0.0, "stat": 0, "tm": 350, "fila_id": "", "color_m": "00000000" },
+          { "id": 18, "type": "HS01", "diameter": 0.6, "wear": 0.0, "stat": 0, "tm": 350, "fila_id": "", "color_m": "00000000" },
+          { "id": 21, "type": "HS01", "diameter": 0.4, "wear": 0.0, "stat": 0, "tm": 350, "fila_id": "", "color_m": "00000000" },
+          { "id": 19, "type": "HH01", "diameter": 0.4, "wear": 0.0, "stat": 0, "tm": 350, "fila_id": "", "color_m": "00000000" },
+          { "id": 17, "type": "HS01", "diameter": 0.4, "wear": 0.0, "stat": 0, "tm": 350, "fila_id": "GFG02", "color_m": "00AE42FF" }
+        ]
+      },
+      "holder": { "info": 1, "job": 0, "pos": 3, "stat": 0 }
+    },
+    "ams": {
+      "ams_exist_bits": "1",
+      "tray_exist_bits": "3",
+      "ams": [
+        {
+          "id": "0",
+          "info": "1023",
+          "humidity": "4",
+          "tray": [
+            { "id": "0", "state": 11, "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_sub_brands": "PLA Basic", "tray_color": "FFFFFFFF", "remain": 90 },
+            { "id": "1", "state": 11, "tray_type": "PETG", "tray_info_idx": "GFG02", "tray_sub_brands": "PETG HF", "tray_color": "00AE42FF", "remain": 60 },
+            { "id": "2" },
+            { "id": "3" }
+          ]
+        }
+      ]
+    },
+    "vir_slot": [
+      { "id": "254", "tray_type": "", "tray_info_idx": "", "tray_color": "00000000" },
+      { "id": "255", "tray_type": "", "tray_info_idx": "", "tray_color": "00000000" }
+    ],
+    "ipcam": { "ipcam_dev": "1", "rtsp_url": "disable" }
+  }
+}

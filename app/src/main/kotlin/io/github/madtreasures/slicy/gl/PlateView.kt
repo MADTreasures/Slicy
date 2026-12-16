@@ -3,12 +3,12 @@ package io.github.madtreasures.slicy.gl
 import android.annotation.SuppressLint
 import android.content.Context
 import android.opengl.GLSurfaceView
+import android.util.Log
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import io.github.madtreasures.slicy.core.ObjectMesh
 import io.github.madtreasures.slicy.engine.Bed
-import javax.microedition.khronos.egl.EGL10
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.egl.EGLDisplay
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -19,13 +19,70 @@ class CameraMemory {
 }
 
 /**
+ * A 3D view that can hand out a second renderer, which shows what the view shows at this moment.
+ * The tests on the PC draw with it: there the view itself has no OpenGL.
+ */
+internal interface SnapshotSource {
+    fun snapshotRenderer(): GLSurfaceView.Renderer
+}
+
+/** One thread for the arithmetic that must not hold up the drawing or the fingers: the edges of meshes. */
+internal object Background {
+    private const val TAG = "Background"
+
+    private val executor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "slicy-3d").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
+
+    /**
+     * Runs [task] on the thread, after the tasks given before. Whatever a task throws goes to the
+     * log: a mistake in one task must neither end the app (through the handler of the thread for
+     * what nobody caught) nor keep the tasks after it from running.
+     */
+    fun run(task: () -> Unit) {
+        executor.execute {
+            try {
+                task()
+            } catch (e: Throwable) {
+                try {
+                    Log.e(TAG, "a task of the 3D views failed", e)
+                } catch (ignored: Throwable) {
+                    // (not even the log could take it: too little memory left)
+                }
+            }
+        }
+    }
+}
+
+/**
  * The 3D view of the plate. One finger turns the view (or moves the selected object when the
  * finger starts on it), two fingers shift and zoom, a tap selects.
  */
 @SuppressLint("ViewConstructor")
-class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceView(context) {
+class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceView(context), SnapshotSource {
     private val renderer = PlateRenderer()
     private var input = RenderInput()
+
+    /**
+     * By the id of a mesh: the edges among which the outline of a selected object is found. They
+     * are kept for the selected object and the one selected before it, which the selection often
+     * goes back to; the outlines of large meshes take megabytes.
+     */
+    private var outlines: Map<Long, FloatArray> = emptyMap()
+    private var outlineInWork = NO_MESH
+
+    /** counts up whenever the view leaves the screen: outline work for an older count is not wanted */
+    @Volatile
+    private var outlineSerial = 0
+
+    /** Finds the edges for the outline of a mesh, on the thread of [Background]; the tests watch it. */
+    internal var outlineOf: (ObjectMesh) -> FloatArray = { mesh -> MeshEdges.outline(mesh.data.positions, mesh.data.indices) }
+
+    /** The outlines that the renderer of the view has been given (for the tests). */
+    internal val shownOutlines: Map<Long, FloatArray> get() = renderer.outlines
     private var camera: Camera = memory.camera ?: Camera.fit(0f, 0f, 350f, 320f, 1f)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
@@ -59,9 +116,10 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
 
     init {
         setEGLContextClientVersion(3)
-        setEGLConfigChooser(ConfigChooser())
+        setEGLConfigChooser(SurfaceConfig())
         preserveEGLContextOnPause = true
         renderer.camera = camera
+        renderer.density = resources.displayMetrics.density
         renderer.onFailure = { message -> post { onFailure?.invoke(message) } }
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
@@ -81,7 +139,91 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
             memory.bed = bed
             if (width > 0 && height > 0) resetView()
         }
+        prepareOutline()
         requestRender()
+    }
+
+    /**
+     * The outline of the selected object is found among the edges of its mesh. Looking for them
+     * takes a moment for a large mesh: another thread does it, and until it is done the object
+     * is marked by the light on the plate around it alone.
+     */
+    private fun prepareOutline() {
+        val mesh = selectedMesh()
+        keepOutlines(mesh?.id)
+        if (mesh == null || outlines.containsKey(mesh.id) || outlineInWork == mesh.id) return
+        // nothing runs for a view that is not on the screen: it starts when the view comes (back)
+        if (!isAttachedToWindow) return
+        outlineInWork = mesh.id
+        val mine = outlineSerial
+        Background.run {
+            // a view that has left the screen in the meantime does not want it
+            if (mine != outlineSerial) return@run
+            val lines = try {
+                outlineOf(mesh)
+            } catch (e: OutOfMemoryError) {
+                // a mesh too large for the memory of the phone goes without an outline
+                FloatArray(0)
+            } catch (e: Throwable) {
+                // a mistake, not a lack of memory: it goes to the log, and the object goes without an outline
+                Log.e(TAG, "no outline for the selected object", e)
+                FloatArray(0)
+            }
+            post {
+                if (mine != outlineSerial) return@post
+                if (outlineInWork == mesh.id) outlineInWork = NO_MESH
+                if (input.meshes.any { it.id == mesh.id }) {
+                    outlines = outlines + (mesh.id to lines)
+                    keepOutlines(selectedMesh()?.id)
+                    requestRender()
+                }
+                // the selection may have moved on in the meantime
+                prepareOutline()
+            }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // what was left undone when the view left the screen
+        prepareOutline()
+    }
+
+    override fun onDetachedFromWindow() {
+        // what is waiting or running for this view is no longer wanted
+        outlineSerial++
+        outlineInWork = NO_MESH
+        super.onDetachedFromWindow()
+    }
+
+    /**
+     * Keeps the outlines of objects that are on the plate, at most [KEPT_OUTLINES] of them: the
+     * newest, and the one of the [selected] mesh, which counts as the newest.
+     */
+    private fun keepOutlines(selected: Long?) {
+        val shown = input.meshes
+        val kept = LinkedHashMap<Long, FloatArray>()
+        for ((id, lines) in outlines) if (id != selected && shown.any { it.id == id }) kept[id] = lines
+        if (selected != null) outlines[selected]?.let { kept[selected] = it }
+        while (kept.size > KEPT_OUTLINES) kept.remove(kept.keys.first())
+        // (the renderer knows the arrays it has uploaded: handing it the same ones again costs nothing)
+        outlines = kept
+        renderer.outlines = kept
+    }
+
+    private fun selectedMesh(): ObjectMesh? = if (input.preview) null else input.meshes.getOrNull(input.selectedObject)
+
+    override fun snapshotRenderer(): GLSurfaceView.Renderer {
+        val twin = PlateRenderer()
+        twin.input = input
+        twin.camera = camera
+        twin.drag = renderer.drag
+        twin.density = renderer.density
+        var lines = outlines
+        val mesh = selectedMesh()
+        if (mesh != null && !lines.containsKey(mesh.id)) lines = lines + (mesh.id to MeshEdges.outline(mesh.data.positions, mesh.data.indices))
+        twin.outlines = lines
+        return twin
     }
 
     /** Shows the whole plate again. */
@@ -260,45 +402,9 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
         return true
     }
 
-    /**
-     * Picks a surface format with 8 bits per colour, a depth buffer and, where the device offers
-     * it, smoothed edges.
-     */
-    private class ConfigChooser : EGLConfigChooser {
-        override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-            for (attempt in ATTEMPTS) {
-                val spec = intArrayOf(
-                    EGL10.EGL_RED_SIZE, 8,
-                    EGL10.EGL_GREEN_SIZE, 8,
-                    EGL10.EGL_BLUE_SIZE, 8,
-                    EGL10.EGL_DEPTH_SIZE, attempt[0],
-                    EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-                    EGL10.EGL_SAMPLE_BUFFERS, if (attempt[1] > 0) 1 else 0,
-                    EGL10.EGL_SAMPLES, attempt[1],
-                    EGL10.EGL_NONE,
-                )
-                val count = IntArray(1)
-                if (!egl.eglChooseConfig(display, spec, null, 0, count) || count[0] <= 0) continue
-                val configs = arrayOfNulls<EGLConfig>(count[0])
-                if (!egl.eglChooseConfig(display, spec, configs, configs.size, count)) continue
-                val value = IntArray(1)
-                fun attribute(config: EGLConfig, name: Int): Int =
-                    if (egl.eglGetConfigAttrib(display, config, name, value)) value[0] else 0
-                // the list starts with the deepest colour formats; the window wants plain 8 bit ones
-                val exact = configs.take(count[0]).filterNotNull().firstOrNull { config ->
-                    attribute(config, EGL10.EGL_RED_SIZE) == 8 && attribute(config, EGL10.EGL_GREEN_SIZE) == 8 &&
-                        attribute(config, EGL10.EGL_BLUE_SIZE) == 8
-                }
-                if (exact != null) return exact
-            }
-            throw IllegalArgumentException("No suitable EGL configuration")
-        }
-
-        private companion object {
-            const val EGL_OPENGL_ES3_BIT = 0x40
-
-            /** depth bits, samples per pixel */
-            val ATTEMPTS = arrayOf(intArrayOf(24, 4), intArrayOf(24, 0), intArrayOf(16, 0))
-        }
+    private companion object {
+        const val NO_MESH = Long.MIN_VALUE
+        const val KEPT_OUTLINES = 2
+        const val TAG = "PlateView"
     }
 }

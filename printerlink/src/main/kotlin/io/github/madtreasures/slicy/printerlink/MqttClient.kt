@@ -55,6 +55,9 @@ class MqttClient(
     @Volatile
     private var disconnectReported = false
 
+    // Counted down once the listener has been told that the connection ended.
+    private val disconnectDelivered = CountDownLatch(1)
+
     @Volatile
     private var lastSendNanos = System.nanoTime()
     private var readerThread: Thread? = null
@@ -267,7 +270,10 @@ class MqttClient(
         runCatching { socket?.close() }
         pingThread?.interrupt()
         for (latch in pendingAcks.values) latch.countDown()
-        if (report) runCatching { listener.onDisconnected(if (closed) null else cause) }
+        if (report) {
+            runCatching { listener.onDisconnected(if (closed) null else cause) }
+            disconnectDelivered.countDown()
+        }
     }
 
     /** Cuts the connection without saying goodbye, as a network failure would (for tests). */
@@ -275,6 +281,7 @@ class MqttClient(
         runCatching { socket?.close() }
     }
 
+    /** Ends the connection. When it returns, the listener has been told (unless it calls this itself). */
     override fun close() {
         if (closed) return
         closed = true
@@ -288,6 +295,14 @@ class MqttClient(
             }
         }
         fail(null)
+        // The receiver thread may have seen the end first and be telling the listener right now.
+        if (Thread.currentThread() !== readerThread) {
+            try {
+                disconnectDelivered.await(2, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 
     private companion object {

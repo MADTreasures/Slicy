@@ -1,15 +1,12 @@
 package io.github.madtreasures.slicy.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -20,13 +17,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import io.github.madtreasures.slicy.R
-import io.github.madtreasures.slicy.core.EngineState
 import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
@@ -35,7 +31,9 @@ import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.core.SendPhase
 import io.github.madtreasures.slicy.core.SendProblem
 import io.github.madtreasures.slicy.core.SendState
+import io.github.madtreasures.slicy.core.history.JobEntry
 import io.github.madtreasures.slicy.core.modelName
+import io.github.madtreasures.slicy.engine.Catalog
 import io.github.madtreasures.slicy.engine.SliceFilament
 import io.github.madtreasures.slicy.printerlink.Calibration
 import io.github.madtreasures.slicy.printerlink.FilamentSource
@@ -76,22 +74,73 @@ internal fun effectiveSources(
     return result
 }
 
-/** The last step: which printer, which spools, and off it goes. */
+/** What a calibration before the print is for, and what leaving it to the printer means. */
 @Composable
-fun SendScreen(
-    state: EngineState,
+private fun calibrationInfo(option: String): String {
+    val what = stringResource(
+        when (option) {
+            OPTION_BED_LEVELING -> R.string.send_bed_leveling_info
+            OPTION_FLOW -> R.string.send_flow_calibration_info
+            else -> R.string.send_nozzle_offset_info
+        },
+    )
+    return what + "\n\n" + stringResource(R.string.option_auto) + ": " + stringResource(R.string.option_auto_info)
+}
+
+/**
+ * A job of the history sent once more, with the print file that was kept of it.
+ *
+ * @param entry the job; null if it was removed meanwhile
+ */
+@Composable
+fun SendAgainScreen(
+    entry: JobEntry?,
     printerState: PrintersState,
     printers: PrinterRepository,
     prefs: Prefs,
     onBack: () -> Unit,
     onOpen: (Screen) -> Unit,
+    onShowPrinter: () -> Unit,
 ) {
-    val outcome = state.slice
+    SendScreen(
+        job = remember(entry) { entry?.let { SendJob.again(it) } },
+        // the settings of the plate on the screen are not those of the job
+        catalog = null,
+        printerState = printerState,
+        printers = printers,
+        prefs = prefs,
+        onBack = onBack,
+        onOpen = onOpen,
+        onShowPrinter = onShowPrinter,
+        nothing = stringResource(R.string.job_no_print_file),
+    )
+}
+
+/**
+ * The last step: which printer, which spools, and off it goes.
+ *
+ * @param job what is sent; null if there is nothing
+ * @param catalog the settings of the plate on the screen, to compare them with the printer's
+ * @param nothing what the page says when there is nothing to send
+ * @param onShowPrinter leads to the printer's page after the print has started
+ */
+@Composable
+fun SendScreen(
+    job: SendJob?,
+    catalog: Catalog?,
+    printerState: PrintersState,
+    printers: PrinterRepository,
+    prefs: Prefs,
+    onBack: () -> Unit,
+    onOpen: (Screen) -> Unit,
+    onShowPrinter: () -> Unit,
+    nothing: String = stringResource(R.string.send_nothing),
+) {
     val printer = printerState.active
     val status = printerState.status
     val dual = status.isDualNozzle
 
-    var chosen by remember(outcome?.serial, printerState.activeId) { mutableStateOf<Map<Int, FilamentSource>>(emptyMap()) }
+    var chosen by remember(job?.key, printerState.activeId) { mutableStateOf<Map<Int, FilamentSource>>(emptyMap()) }
     var choosingFor by remember { mutableIntStateOf(-1) }
     var choosingOption by remember { mutableStateOf<String?>(null) }
     var bedLeveling by remember { mutableStateOf(prefs.sendOption(OPTION_BED_LEVELING, "auto")) }
@@ -100,22 +149,22 @@ fun SendScreen(
     var timelapse by remember { mutableStateOf(prefs.sendOption(OPTION_TIMELAPSE, "off") == "on") }
 
     SubScreen(title = stringResource(R.string.send_title), onBack = onBack) {
-        if (outcome == null) {
-            Hint(stringResource(R.string.send_nothing), Modifier.padding(12.dp))
+        val lineModifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        if (job == null) {
+            StatusLine(nothing, lineModifier)
             return@SubScreen
         }
-        val result = outcome.result
-        val fileName = remember(outcome.serial) { PrintJob.remoteFileName(outcome.jobName) }
         ValueRow(
-            label = fileName,
-            value = listOf(Format.duration(result.timeSeconds), Format.grams(result.weightGrams), Format.fileSize(result.size)).joinToString(" · "),
+            label = job.fileName,
+            value = listOf(Format.duration(job.timeSeconds), Format.grams(job.weightGrams), Format.fileSize(job.size)).joinToString(" · "),
+            leading = { Icon(SlicyIcons.Document, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(28.dp)) },
         )
 
         // --- the printer ---
         SectionTitle(stringResource(R.string.printer_title))
         if (printer == null) {
-            Hint(stringResource(R.string.send_no_printer), Modifier.padding(horizontal = 12.dp)) {
-                TextButton(onClick = { onOpen(Screen.Printer) }) { Text(stringResource(R.string.printer_add)) }
+            StatusLine(stringResource(R.string.printer_none), lineModifier, info = stringResource(R.string.printer_none_info)) {
+                TextButton(onClick = { onOpen(Screen.PrinterForm(null)) }) { Text(stringResource(R.string.printer_add)) }
             }
             Spacer(Modifier.height(32.dp))
             return@SubScreen
@@ -128,63 +177,75 @@ fun SendScreen(
                 LinkState.Connecting -> stringResource(R.string.link_connecting)
                 else -> stringResource(R.string.link_closed)
             },
-            leading = { Icon(painterResource(R.drawable.ic_printer), contentDescription = null, modifier = Modifier.size(28.dp)) },
-            onClick = { onOpen(Screen.Printer) },
+            leading = { Icon(SlicyIcons.Printer, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(28.dp)) },
+            chevron = true,
+            onClick = { onOpen(Screen.PrinterSettings) },
         )
 
         // only what the print really uses needs a spool
-        val usedFilaments = remember(outcome.serial) {
-            result.filaments.filter { it.usedGrams > 0.0 || it.usedMeters > 0.0 }.ifEmpty { result.filaments }
+        val usedFilaments = remember(job.key) {
+            job.filaments.filter { it.usedGrams > 0.0 || it.usedMeters > 0.0 }.ifEmpty { job.filaments }
         }
-        val jobFilaments = remember(outcome.serial) {
+        val jobFilaments = remember(job.key) {
             usedFilaments.map { JobFilament(it.index, it.type, it.color, it.id, slicerExtruderToNozzle(it.extruder)) }
         }
         val sources = if (printerState.isOnline) effectiveSources(jobFilaments, status, chosen) else emptyMap()
 
         // --- what stands in the way ---
-        val blockers = ArrayList<String>()
-        val warnings = ArrayList<String>()
-        if (!result.printable) blockers.add(stringResource(R.string.preview_not_printable))
+        val blockers = ArrayList<Issue>()
+        val warnings = ArrayList<Issue>()
+        if (!job.printable) blockers.add(Issue(stringResource(R.string.preview_not_printable)))
         if (!printerState.isOnline) {
-            blockers.add(stringResource(R.string.send_offline))
+            blockers.add(Issue(stringResource(R.string.send_offline), stringResource(R.string.send_offline_info)))
         } else {
-            if (status.gcodeState.isEmpty()) blockers.add(stringResource(R.string.state_unknown))
-            if (status.acceptsLanCommands == false) blockers.add(stringResource(R.string.printer_not_developer_mode))
+            if (status.gcodeState.isEmpty()) blockers.add(Issue(stringResource(R.string.state_unknown)))
+            if (status.acceptsLanCommands == false) {
+                blockers.add(Issue(stringResource(R.string.printer_not_developer_mode), stringResource(R.string.printer_not_developer_mode_info)))
+            }
             when (status.storage) {
-                StorageState.NONE -> blockers.add(stringResource(R.string.printer_no_storage))
-                StorageState.ABNORMAL, StorageState.READ_ONLY -> blockers.add(stringResource(R.string.printer_bad_storage))
+                StorageState.NONE -> blockers.add(Issue(stringResource(R.string.printer_no_storage), stringResource(R.string.printer_no_storage_info)))
+                StorageState.ABNORMAL, StorageState.READ_ONLY ->
+                    blockers.add(Issue(stringResource(R.string.printer_bad_storage), stringResource(R.string.printer_bad_storage_info)))
                 else -> {}
             }
-            if (status.isPrinting) blockers.add(stringResource(R.string.send_printer_busy))
-            if (printer.model.isNotEmpty() && result.printerModelId.isNotEmpty() && printer.model != result.printerModelId) {
-                blockers.add(stringResource(R.string.send_other_model, modelName(result.printerModelId), modelName(printer.model)))
-            } else if (printer.model.isEmpty() && result.printerModelId.isNotEmpty() && status.productName.isNotEmpty() &&
-                !status.productName.contains(modelName(result.printerModelId), ignoreCase = true)
+            if (status.isPrinting) blockers.add(Issue(stringResource(R.string.send_printer_busy), stringResource(R.string.send_printer_busy_info)))
+            if (printer.model.isNotEmpty() && job.printerModelId.isNotEmpty() && printer.model != job.printerModelId) {
+                blockers.add(Issue(stringResource(R.string.send_other_model, modelName(job.printerModelId), modelName(printer.model))))
+            } else if (printer.model.isEmpty() && job.printerModelId.isNotEmpty() && status.productName.isNotEmpty() &&
+                !status.productName.contains(modelName(job.printerModelId), ignoreCase = true)
             ) {
                 // a printer that was set up by its address: all that is known is what it calls itself
-                warnings.add(stringResource(R.string.send_other_model, modelName(result.printerModelId), status.productName))
+                warnings.add(Issue(stringResource(R.string.send_other_model, modelName(job.printerModelId), status.productName)))
             }
             val wrongSize = usedFilaments.map { it.extruder }.distinct().mapNotNull { extruder ->
                 val diameter = status.nozzle(slicerExtruderToNozzle(extruder))?.diameter ?: return@mapNotNull null
-                if (result.nozzleDiameter > 0 && abs(diameter - result.nozzleDiameter) > 0.01) diameter else null
+                if (job.nozzleDiameter > 0 && abs(diameter - job.nozzleDiameter) > 0.01) diameter else null
             }
             if (wrongSize.isNotEmpty()) {
-                blockers.add(stringResource(R.string.send_nozzle_size, trimDiameter(result.nozzleDiameter), trimDiameter(wrongSize.first())))
-            } else {
-                val setup = PrinterSync.nozzles(status, state.catalog)
+                blockers.add(
+                    Issue(
+                        stringResource(R.string.send_nozzle_size, trimDiameter(job.nozzleDiameter), trimDiameter(wrongSize.first())),
+                        stringResource(R.string.send_nozzle_size_info),
+                    ),
+                )
+            } else if (catalog != null && job.fromPlate) {
+                // the settings of the plate on the screen; a job of the history was made with settings that are not known anymore
+                val setup = PrinterSync.nozzles(status, catalog)
                 if (setup != null && setup.differs) {
                     val text = setup.description.entries.map { (extruder, text) -> if (dual) "${nozzleName(extruder)}: $text" else text }.joinToString(", ")
-                    warnings.add(stringResource(R.string.send_nozzle_differs, text))
+                    warnings.add(Issue(stringResource(R.string.machine_printer_differs), stringResource(R.string.send_nozzle_differs_info), text))
                 }
             }
-            if (jobFilaments.any { it.index !in sources }) blockers.add(stringResource(R.string.send_filament_missing))
+            if (jobFilaments.any { it.index !in sources }) {
+                blockers.add(Issue(stringResource(R.string.send_filament_missing), stringResource(R.string.send_filament_missing_info)))
+            }
         }
-        for (text in blockers) Hint(text, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), HintKind.ERROR)
-        for (text in warnings) Hint(text, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), HintKind.WARNING)
+        for (issue in blockers) StatusLine(issue.line, lineModifier, StatusKind.ERROR, info = issue.info, detail = issue.detail)
+        for (issue in warnings) StatusLine(issue.line, lineModifier, StatusKind.WARNING, info = issue.info, detail = issue.detail)
 
         // --- which spool for which filament ---
         if (printerState.isOnline && usedFilaments.isNotEmpty()) {
-            SectionTitle(stringResource(R.string.send_filaments))
+            SectionTitle(stringResource(R.string.send_filaments), info = stringResource(R.string.send_filaments_info))
             for (filament in usedFilaments) {
                 FilamentRow(filament, sources[filament.index], status, dual, onClick = { choosingFor = filament.index })
             }
@@ -192,10 +253,25 @@ fun SendScreen(
 
         // --- before the print ---
         SectionTitle(stringResource(R.string.send_options))
-        ValueRow(stringResource(R.string.send_bed_leveling), calibrationLabel(bedLeveling), onClick = { choosingOption = OPTION_BED_LEVELING })
-        ValueRow(stringResource(R.string.send_flow_calibration), calibrationLabel(flow), onClick = { choosingOption = OPTION_FLOW })
+        ValueRow(
+            stringResource(R.string.send_bed_leveling),
+            calibrationLabel(bedLeveling),
+            info = calibrationInfo(OPTION_BED_LEVELING),
+            onClick = { choosingOption = OPTION_BED_LEVELING },
+        )
+        ValueRow(
+            stringResource(R.string.send_flow_calibration),
+            calibrationLabel(flow),
+            info = calibrationInfo(OPTION_FLOW),
+            onClick = { choosingOption = OPTION_FLOW },
+        )
         if (dual || !printerState.isOnline) {
-            ValueRow(stringResource(R.string.send_nozzle_offset), calibrationLabel(nozzleOffset), onClick = { choosingOption = OPTION_NOZZLE_OFFSET })
+            ValueRow(
+                stringResource(R.string.send_nozzle_offset),
+                calibrationLabel(nozzleOffset),
+                info = calibrationInfo(OPTION_NOZZLE_OFFSET),
+                onClick = { choosingOption = OPTION_NOZZLE_OFFSET },
+            )
         }
         ValueRow(
             label = stringResource(R.string.send_timelapse),
@@ -207,36 +283,36 @@ fun SendScreen(
             },
         )
 
-        Button(
-            enabled = blockers.isEmpty() && printerState.send?.inProgress != true,
-            onClick = {
-                printers.send(
-                    file = outcome.file,
-                    jobName = outcome.jobName,
-                    filamentCount = state.catalog.projectFilaments.size,
-                    sources = sources,
-                    options = PrintOptions(
-                        bedLeveling = calibration(bedLeveling),
-                        flowCalibration = calibration(flow),
-                        nozzleOffsetCalibration = calibration(nozzleOffset),
-                        timelapse = timelapse,
-                    ),
-                )
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-        ) { Text(stringResource(R.string.send_start)) }
-        Text(
-            stringResource(R.string.send_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 32.dp),
-        )
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 16.dp, bottom = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton(
+                stringResource(R.string.send_start),
+                enabled = blockers.isEmpty() && printerState.send?.inProgress != true,
+                onClick = {
+                    printers.send(
+                        file = job.file,
+                        jobName = job.jobName,
+                        filamentCount = job.filamentCount,
+                        sources = sources,
+                        options = PrintOptions(
+                            bedLeveling = calibration(bedLeveling),
+                            flowCalibration = calibration(flow),
+                            nozzleOffsetCalibration = calibration(nozzleOffset),
+                            timelapse = timelapse,
+                        ),
+                        plate = job.plate,
+                        details = job.details,
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                large = true,
+            )
+            // what sending does, and what to make sure of before
+            InfoButton(stringResource(R.string.send_start), stringResource(R.string.send_info))
+        }
     }
 
     // choosing a spool
-    val filament = outcome?.result?.filaments?.firstOrNull { it.index == choosingFor }
+    val filament = job?.filaments?.firstOrNull { it.index == choosingFor }
     if (filament != null && printerState.isOnline) {
         val trays = status.traysForNozzle(slicerExtruderToNozzle(filament.extruder)).filter { it.loaded || it.isExternal }
         val current = effectiveSources(
@@ -255,7 +331,7 @@ fun SendScreen(
                 )
             },
             selected = current?.let { "${it.amsId}:${it.slotId}" },
-            explanation = if (trays.isEmpty()) stringResource(R.string.send_no_spools) else "",
+            warning = if (trays.isEmpty()) stringResource(R.string.send_no_spools) else "",
             onDismiss = { choosingFor = -1 },
             onSelect = { key ->
                 val ams = key.substringBefore(':').toIntOrNull()
@@ -281,18 +357,12 @@ fun SendScreen(
                 },
             ),
             choices = listOf(
-                Choice("auto", stringResource(R.string.option_auto), stringResource(R.string.option_auto_detail)),
+                Choice("auto", stringResource(R.string.option_auto)),
                 Choice("on", stringResource(R.string.option_on)),
                 Choice("off", stringResource(R.string.option_off)),
             ),
             selected = current,
-            explanation = stringResource(
-                when (option) {
-                    OPTION_BED_LEVELING -> R.string.send_bed_leveling_hint
-                    OPTION_FLOW -> R.string.send_flow_calibration_hint
-                    else -> R.string.send_nozzle_offset_hint
-                },
-            ),
+            info = calibrationInfo(option),
             onDismiss = { choosingOption = null },
             onSelect = { value ->
                 when (option) {
@@ -317,8 +387,7 @@ fun SendScreen(
             },
             onShowPrinter = {
                 printers.clearSend()
-                onBack()
-                onOpen(Screen.Printer)
+                onShowPrinter()
             },
         )
     }
@@ -354,6 +423,7 @@ private fun FilamentRow(filament: SliceFilament, source: FilamentSource?, status
         },
         leading = { ColorDot(Format.parseColor(filament.color), size = 32.dp) },
         trailing = { if (tray != null && tray.loaded) ColorDot(Format.parseColor(tray.color), size = 24.dp) },
+        chevron = true,
         onClick = onClick,
     )
     if (tray != null) {
@@ -362,78 +432,77 @@ private fun FilamentRow(filament: SliceFilament, source: FilamentSource?, status
             !PrintJob.sameMaterial(tray.type, filament.type) -> stringResource(R.string.send_spool_other_material, tray.type, filament.type)
             else -> null
         }
-        if (text != null) Hint(text, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), HintKind.WARNING)
+        if (text != null) StatusLine(text, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), StatusKind.WARNING)
     }
+}
+
+/** Why sending did not work, in one line, and what to do about it. */
+@Composable
+private fun sendProblem(problem: SendProblem?): Issue = when (problem) {
+    SendProblem.ACCESS_CODE -> Issue(stringResource(R.string.send_failed_access_code), stringResource(R.string.send_failed_access_code_info))
+    SendProblem.STORAGE -> Issue(stringResource(R.string.send_failed_storage), stringResource(R.string.send_failed_storage_info))
+    SendProblem.NOT_SIGNED -> Issue(stringResource(R.string.send_failed_not_signed), stringResource(R.string.send_failed_not_signed_info))
+    SendProblem.REFUSED -> Issue(stringResource(R.string.send_failed_refused))
+    SendProblem.NO_ANSWER -> Issue(stringResource(R.string.send_failed_no_answer), stringResource(R.string.send_failed_no_answer_info))
+    SendProblem.CONNECTION, null -> Issue(stringResource(R.string.send_failed_connection), stringResource(R.string.send_failed_connection_info))
 }
 
 @Composable
 private fun SendDialog(send: SendState, onCancel: () -> Unit, onClose: () -> Unit, onShowPrinter: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = { if (!send.inProgress) onClose() },
-        properties = DialogProperties(dismissOnBackPress = !send.inProgress, dismissOnClickOutside = false),
-        title = {
-            Text(
-                stringResource(
-                    when (send.phase) {
-                        SendPhase.UPLOADING -> R.string.send_uploading
-                        SendPhase.STARTING -> R.string.send_starting
-                        SendPhase.DONE -> R.string.send_done
-                        SendPhase.FAILED -> R.string.send_failed
-                    },
-                ),
-            )
-        },
-        text = {
-            Column {
-                when (send.phase) {
-                    SendPhase.UPLOADING -> {
-                        val fraction = if (send.total > 0) (send.sent.toFloat() / send.total).coerceIn(0f, 1f) else 0f
-                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            stringResource(R.string.send_progress, Format.fileSize(send.sent), Format.fileSize(send.total)),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(send.fileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    SendPhase.STARTING -> {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(12.dp))
-                        Text(stringResource(R.string.send_starting_text), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    SendPhase.DONE -> Text(stringResource(R.string.send_done_text), style = MaterialTheme.typography.bodyMedium)
-                    SendPhase.FAILED -> {
-                        Text(
-                            stringResource(
-                                when (send.problem) {
-                                    SendProblem.ACCESS_CODE -> R.string.send_failed_access_code
-                                    SendProblem.STORAGE -> R.string.send_failed_storage
-                                    SendProblem.NOT_SIGNED -> R.string.send_failed_not_signed
-                                    SendProblem.REFUSED -> R.string.send_failed_refused
-                                    SendProblem.NO_ANSWER -> R.string.send_failed_no_answer
-                                    SendProblem.CONNECTION, null -> R.string.send_failed_connection
-                                },
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        if (send.detail.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            Text(send.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
+    SlicyDialog(
+        title = stringResource(
+            when (send.phase) {
+                SendPhase.UPLOADING -> R.string.send_uploading
+                SendPhase.STARTING -> R.string.send_starting
+                SendPhase.DONE -> R.string.send_done
+                SendPhase.FAILED -> R.string.send_failed
+            },
+        ),
+        // what the printer does next
+        info = if (send.phase == SendPhase.DONE) stringResource(R.string.send_done_info) else "",
+        onDismiss = { if (!send.inProgress) onClose() },
+        backCloses = !send.inProgress,
+        outsideCloses = false,
+        buttons = {
             when (send.phase) {
                 SendPhase.UPLOADING -> TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
                 SendPhase.STARTING -> {}
-                SendPhase.DONE -> TextButton(onClick = onShowPrinter) { Text(stringResource(R.string.send_show_printer)) }
+                SendPhase.DONE -> {
+                    TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
+                    TextButton(onClick = onShowPrinter) { Text(stringResource(R.string.send_show_printer)) }
+                }
                 SendPhase.FAILED -> TextButton(onClick = onClose) { Text(stringResource(R.string.action_ok)) }
             }
         },
-        dismissButton = {
-            if (send.phase == SendPhase.DONE) TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
-        },
-    )
+    ) {
+        when (send.phase) {
+            SendPhase.UPLOADING -> {
+                val fraction = if (send.total > 0) (send.sent.toFloat() / send.total).coerceIn(0f, 1f) else 0f
+                SegmentedProgress(fraction)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.send_progress, Format.fileSize(send.sent), Format.fileSize(send.total)),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TABULAR_NUMBERS),
+                    color = SlicyColors.Text,
+                )
+                FileName(send.fileName)
+            }
+            SendPhase.STARTING -> {
+                SegmentedProgress(null)
+                Spacer(Modifier.height(12.dp))
+                Text(stringResource(R.string.send_starting_text), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Text)
+            }
+            SendPhase.DONE -> FileName(send.fileName)
+            SendPhase.FAILED -> {
+                val issue = sendProblem(send.problem)
+                // what the printer or the system said stays readable below the line, however long it is
+                StatusLine(issue.line, kind = StatusKind.ERROR, info = issue.info, detail = send.detail.trim())
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileName(name: String) {
+    Text(name, style = MaterialTheme.typography.bodySmall, color = SlicyColors.TextSecondary, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
 }

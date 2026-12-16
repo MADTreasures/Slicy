@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the history of the jobs that were sent -->
+    <string name="history_info">Der Verlauf hält jeden Auftrag fest, den die App an einen Drucker gesendet und dort gestartet hat: die neuesten 200, mit ihren Bildern. Die Druckdateien der neuesten 5 Aufträge bleiben auch, zusammen höchstens 500 MB, damit du sie erneut senden kannst; die 3D-Daten der neuesten Aufträge, zusammen höchstens 300 MB. Ältere Dateien gehen zuerst; der Auftrag bleibt in der Liste und zeigt, was noch da ist.\n\nWie ein Auftrag ausging, erfährt die App vom Drucker, solange sie mit ihm verbunden ist; was sie davon nicht sehen konnte, gilt als unbekannt.</string>
+    <string name="history_empty_info">Jeder Auftrag, den die App an einen Drucker sendet und dort startet, erscheint hier – mit Bild, Drucker, Schätzung und wie er ausging. Von hier aus kannst du ihn erneut senden.</string>
+    <string name="history_clear">Verlauf leeren</string>
+    <string name="history_clear_title">Verlauf leeren?</string>
+    <string name="history_clear_info">Alle Aufträge verschwinden aus dem Verlauf, mit ihren Bildern, Druckdateien und 3D-Daten. Am Drucker und an den Dateien darauf ändert sich nichts.</string>
+    <string name="history_today">Heute</string>
+    <string name="history_yesterday">Gestern</string>
+
+    <string name="job_outcome_sent">Gesendet</string>
+    <string name="job_outcome_printing">Druckt</string>
+    <string name="job_outcome_finished">Fertig</string>
+    <string name="job_outcome_failed">Fehlgeschlagen</string>
+    <string name="job_outcome_cancelled">Abgebrochen</string>
+    <string name="job_outcome_unknown">Unbekannt</string>
+    <string name="job_outcome_info">Wie der Auftrag ausging, soweit die App es gesehen hat: Sie folgt dem, was der Drucker meldet, solange sie mit ihm verbunden ist. Das Ende seines letzten Auftrags meldet der Drucker, bis er den nächsten beginnt; so erfährt die App auch später, dass ein Auftrag fertig ist. Ob ein Auftrag abgebrochen wurde oder fehlschlug, sagt der Drucker aber nur im Moment, in dem er endet: Hat die App das nicht gesehen, ist der Ausgang unbekannt. Ebenso, wenn der Drucker schon bei etwas anderem war.</string>
+
+    <string name="job_unnamed">Auftrag ohne Namen</string>
+    <string name="job_picture">Bild der Druckplatte</string>
+    <string name="job_sent_at">Gesendet</string>
+    <string name="job_outcome">Ausgang</string>
+    <string name="job_plate">Platte</string>
+    <string name="job_estimate">Schätzung</string>
+    <string name="job_height">Höhe</string>
+    <string name="job_sliced_for">Erstellt für</string>
+    <string name="job_file_on_printer">Datei auf dem Drucker</string>
+    <string name="job_print_file">Druckdatei</string>
+    <string name="job_print_file_info">Die App behält die Druckdateien der neuesten 5 Aufträge, zusammen höchstens 500 MB, damit du sie erneut senden kannst. Ältere gehen zuerst; der Auftrag selbst bleibt im Verlauf.</string>
+    <string name="job_scene">3D-Daten</string>
+    <string name="job_scene_info">Die Druckplatte des Auftrags, wie sie gesendet wurde, für die 3D-Ansicht. Die App behält sie für die neuesten Aufträge, zusammen höchstens 300 MB. Ältere gehen zuerst; das Bild der Druckplatte bleibt.</string>
+    <string name="job_kept">Gespeichert</string>
+    <string name="job_dropped">Nicht mehr gespeichert</string>
+    <string name="job_no_scene">Keine 3D-Daten</string>
+    <string name="job_no_scene_info">Die 3D-Daten dieses Auftrags sind nicht mehr gespeichert, oder es gab keine: Das Bild aus der Druckdatei steht für sie.</string>
+    <string name="job_send_again">Erneut senden</string>
+    <string name="job_no_print_file">Die Druckdatei ist nicht mehr gespeichert.</string>
+    <string name="job_delete">Löschen</string>
+    <string name="job_delete_title">Diesen Auftrag löschen?</string>
+    <string name="job_delete_info">Der Auftrag verschwindet aus dem Verlauf, mit Bild, Druckdatei und 3D-Daten. Am Drucker und an der Datei darauf ändert sich nichts.</string>
+
+    <!-- the info components -->
+    <string name="failed_detail">Meldung des Systems</string>
+</resources>
