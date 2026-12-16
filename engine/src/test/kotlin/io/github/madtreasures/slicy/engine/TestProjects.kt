@@ -20,7 +20,7 @@ object TestProjects {
      * A cube of a project: [size] mm, standing on the plate with its middle at ([x], [y]) in the coordinates of the
      * file, printed with [filament] (1-based). [settings] are its own settings, as Bambu Studio stores them. It is
      * turned by [rotation] degrees about the vertical axis; [copies] are further copies of it, [ranges] height ranges
-     * with a layer height of their own.
+     * with a layer height of their own. [parts] are further parts of the object.
      */
     data class Cube(
         val name: String,
@@ -33,13 +33,27 @@ object TestProjects {
         val rotation: Double = 0.0,
         val copies: List<Copy> = emptyList(),
         val ranges: List<Range> = emptyList(),
+        val parts: List<Part> = emptyList(),
     )
 
     /** A further copy of a cube, with its middle at ([x], [y]) in the coordinates of the file, on [plate] (1-based). */
     data class Copy(val x: Double, val y: Double, val plate: Int)
 
-    /** A height range of an object from [minZ] to [maxZ] mm with layers of [layerHeight] mm. */
-    data class Range(val minZ: Double, val maxZ: Double, val layerHeight: Double)
+    /** A further part of an object: a cube of the size of the [Cube], with its middle ([dx], [dy]) from that of the cube. */
+    data class Part(val dx: Double, val dy: Double)
+
+    /**
+     * A height range of an object from [minZ] to [maxZ] mm with layers of [layerHeight] mm (none: the range does not
+     * say, which Bambu Studio never writes), printed with [filament] (1-based, 0: that of the object), and with further
+     * [options] of its own.
+     */
+    data class Range(
+        val minZ: Double,
+        val maxZ: Double,
+        val layerHeight: Double?,
+        val filament: Int = 0,
+        val options: Map<String, String> = emptyMap(),
+    )
 
     /** A filament of a project file. */
     data class Filament(val preset: String, val type: String, val color: String, val extruder: Int = 1)
@@ -75,8 +89,9 @@ object TestProjects {
      * A project for the H2D (settings as in [twoPlates]) with three plates in a grid of two columns:
      * - "first": "shared", a cube of 20 mm at (100, 160), and "cube20" at (250, 160), both printed with filament 1;
      * - "second" (printed by object): "cube30" at (175, 160), printed with filament 2;
-     * - "third" (on the cool plate): a copy of "shared" at (100, 160) and "small", a cube of 10 mm at (250, 160)
-     *   printed with filament 2.
+     * - "third" (on the cool plate, with its own order of the filaments from layer 2 on and its own assignment of the
+     *   filaments to the nozzles: filament 1 to the left nozzle, filament 2 to the right one, a high flow nozzle): a copy
+     *   of "shared" at (100, 160) and "small", a cube of 10 mm at (250, 160) printed with filament 2.
      * The places are those on the plate.
      */
     fun threePlates(target: File) {
@@ -90,7 +105,19 @@ object TestProjects {
         )
         write(
             target, cubes, listOf("first", "second", "third"), h2dProjectSettings(),
-            plateSettings = listOf(emptyMap(), mapOf("print_sequence" to "by object"), mapOf("bed_type" to "Cool Plate")),
+            plateSettings = listOf(
+                emptyMap(),
+                mapOf("print_sequence" to "by object"),
+                // as Bambu Studio writes them (lists separated by spaces)
+                mapOf(
+                    "bed_type" to "Cool Plate",
+                    "other_layers_print_sequence" to "2 10 2 1",
+                    "other_layers_print_sequence_nums" to "1",
+                    "filament_map_mode" to "Manual",
+                    "filament_maps" to "1 2",
+                    "filament_volume_maps" to "0 1",
+                ),
+            ),
         )
     }
 
@@ -117,12 +144,31 @@ object TestProjects {
 """
 
     /** A project with one plate, made for [printer], with [cubes] on it. */
-    fun onePlate(target: File, printer: Printer, filaments: List<Filament>, cubes: List<Cube>) {
+    fun onePlate(target: File, printer: Printer, filaments: List<Filament>, cubes: List<Cube>) =
+        project(target, printer, filaments, cubes)
+
+    /**
+     * A project made for [printer] with the plates [plateNames] (in Bambu Studio's grid, see [threePlates]) and [cubes]
+     * on them. [settings] are process settings that the author changed; [towers] are the places of the prime tower of
+     * the plates (lower left corner on the plate), as Bambu Studio keeps them (none: the file does not say).
+     */
+    fun project(
+        target: File,
+        printer: Printer,
+        filaments: List<Filament>,
+        cubes: List<Cube>,
+        plateNames: List<String> = listOf(""),
+        settings: Map<String, String> = emptyMap(),
+        towers: List<Pair<Double, Double>> = emptyList(),
+    ) {
         fun list(values: List<String>) = values.joinToString(", ", "[", "]") { "\"$it\"" }
         val w = printer.width.toInt()
         val d = printer.depth.toInt()
+        val changed = settings.entries.joinToString("") { (key, value) -> "    \"$key\": \"$value\",\n" }
+        val placed = if (towers.isEmpty()) "" else
+            "    \"wipe_tower_x\": ${list(towers.map { it.first.toString() })},\n    \"wipe_tower_y\": ${list(towers.map { it.second.toString() })},\n"
         write(
-            target, cubes, listOf(""),
+            target, cubes, plateNames,
             """{
     "from": "project",
     "name": "project_settings",
@@ -139,7 +185,7 @@ object TestProjects {
     "nozzle_diameter": ${list(List(printer.nozzles) { printer.nozzle })},
     "printable_area": ["0x0", "${w}x0", "${w}x$d", "0x$d"],
     "printable_height": "${printer.height.toInt()}",
-    "different_settings_to_system": ["", "", "", ""]
+$changed$placed    "different_settings_to_system": ["${settings.keys.joinToString(";")}", "", "", ""]
 }
 """,
         )
@@ -186,6 +232,15 @@ object TestProjects {
                 val meshId = 2 * i + 1
                 val objectId = 2 * i + 2
                 val path = "/3D/Objects/object_${i + 1}.model"
+                // the meshes of the further parts, numbered after those of all objects
+                val partIds = cube.parts.indices.map { k -> 1000 + 10 * i + k }
+                val partMeshes = partIds.withIndex().joinToString("") { (k, id) ->
+                    """  <object id="$id" p:UUID="0002${k}00$i-81cb-4c03-9d28-80fed5dfa1dc" type="model">
+   <mesh>
+${cubeMesh(cube.size)}   </mesh>
+  </object>
+"""
+                }
                 entry(
                     path.drop(1),
                     """<?xml version="1.0" encoding="UTF-8"?>
@@ -196,17 +251,22 @@ object TestProjects {
    <mesh>
 ${cubeMesh(cube.size)}   </mesh>
   </object>
- </resources>
+$partMeshes </resources>
  <build/>
 </model>
 """,
                 )
                 relations.append(" <Relationship Target=\"$path\" Id=\"rel-${i + 1}\" Type=\"$RELATIONSHIP\"/>\n")
+                val partComponents = cube.parts.zip(partIds).withIndex().joinToString("") { (k, pair) ->
+                    val (part, id) = pair
+                    "    <component p:path=\"$path\" objectid=\"$id\" p:UUID=\"0002${k}00$i-b206-40ff-9872-83e8017abed1\" " +
+                        "transform=\"1 0 0 0 1 0 0 0 1 ${part.dx} ${part.dy} 0\"/>\n"
+                }
                 objects.append(
                     """  <object id="$objectId" p:UUID="0000000${i + 1}-61cb-4c03-9d28-80fed5dfa1dc" type="model">
    <components>
     <component p:path="$path" objectid="$meshId" p:UUID="0001000$i-b206-40ff-9872-83e8017abed1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>
-   </components>
+$partComponents   </components>
   </object>
 """
                 )
@@ -222,11 +282,18 @@ ${cubeMesh(cube.size)}   </mesh>
                 if (cube.ranges.isNotEmpty()) {
                     // numbered like the objects of the model, from 1
                     ranges.append(" <object id=\"${i + 1}\">\n")
-                    for (range in cube.ranges)
+                    for (range in cube.ranges) {
+                        val options = buildMap {
+                            range.layerHeight?.let { put("layer_height", it.toString()) }
+                            if (range.filament > 0) put("extruder", range.filament.toString())
+                            putAll(range.options)
+                        }
                         ranges.append(
                             "  <range min_z=\"${range.minZ}\" max_z=\"${range.maxZ}\">\n" +
-                                "   <option opt_key=\"layer_height\">${range.layerHeight}</option>\n  </range>\n"
+                                options.entries.joinToString("") { (key, value) -> "   <option opt_key=\"$key\">$value</option>\n" } +
+                                "  </range>\n"
                         )
+                    }
                     ranges.append(" </object>\n")
                 }
                 val own = cube.settings.entries.joinToString("") { (key, value) -> "    <metadata key=\"$key\" value=\"$value\"/>\n" }
@@ -238,7 +305,13 @@ $own    <part id="$meshId" subtype="normal_part">
       <metadata key="name" value="${cube.name}"/>
       <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
     </part>
-  </object>
+${partIds.withIndex().joinToString("") { (k, id) ->
+                        """    <part id="$id" subtype="normal_part">
+      <metadata key="name" value="${cube.name} ${k + 2}"/>
+      <metadata key="matrix" value="1 0 0 ${cube.parts[k].dx} 0 1 0 ${cube.parts[k].dy} 0 0 1 0 0 0 0 1"/>
+    </part>
+"""
+                    }}  </object>
 """
                 )
             }

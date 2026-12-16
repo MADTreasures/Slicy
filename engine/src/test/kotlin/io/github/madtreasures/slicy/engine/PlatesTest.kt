@@ -31,6 +31,7 @@ class PlatesTest {
         private const val PROCESS_H2D = "0.20mm Standard @BBL H2D"
         private const val PLA_H2D = "Bambu PLA Basic @BBL H2D"
         private const val PETG_H2D = "Bambu PETG HF @BBL H2D 0.4 nozzle"
+        private const val X1C = "Bambu Lab X1 Carbon 0.4 nozzle"
 
         /** The import options that the Kotlin classes of engine 1.0.0 sent (ImportOptions().toJson() of that version). */
         private const val OPTIONS_1_0_0 = """{"plate":0,"scale":1.0,"use_filaments":true,"use_settings":true}"""
@@ -202,6 +203,19 @@ class PlatesTest {
             plates = plates()
             assertEquals(listOf(ScenePlate(0, "", 0, 0, emptyList(), true, null, false)), plates.plates)
             assertEquals(0, plates.currentPlate)
+
+            // the summary of the slice of a plate: the engine does not fill it in yet; it is read when it does
+            val read = PlateList.parse(
+                """{"current_plate":0,"max_plates":36,"plates":[{"index":0,"name":"a","objects":1,"instances":1,"filaments":[1],""" +
+                    """"all_inside":true,"wipe_tower":null,"sliced":true,"summary":{"printable":true,"layers":100,"height":20.0}},""" +
+                    """{"index":1,"name":"b","objects":0,"instances":0,"filaments":[],"all_inside":true,"wipe_tower":null,""" +
+                    """"sliced":false,"summary":null}]}""",
+            )
+            val summary = read.plates[0].summary!!
+            assertTrue(summary.printable)
+            assertEquals(100, summary.layers)
+            assertEquals(20.0, summary.height, 1e-9)
+            assertNull(read.plates[1].summary)
         }
     }
 
@@ -256,9 +270,72 @@ class PlatesTest {
             expectError(EngineException.ERROR) { moveToPlate(0, 4, 0) }
             expectError(EngineException.ERROR) { moveToPlate(0, 0, 3) }
             assertEquals(listOf(0, 4, 1), plates().plates.map { it.instances })
-            // an object goes with its copies on all plates; the plates stay
+            // removing an object removes its copies on the current plate (there are none on the first plate); with the
+            // last of them the object goes; the plates stay
+            expectError(EngineException.ERROR) { removeObject(0) }
+            assertEquals(listOf(0, 4, 1), plates().plates.map { it.instances })
+            selectPlate(1)
             removeObject(0)
             assertEquals(listOf(0, 0, 1), plates().plates.map { it.instances })
+            assertEquals(1, scene().objects.size)
+        }
+    }
+
+    @Test
+    fun objectToolsActOnTheCopiesOfTheCurrentPlate() {
+        engine {
+            addCube()
+            assertEquals(2, setInstanceCount(0, 2))
+            assertEquals(1, moveToPlate(0, 1))
+            var scene = scene()
+            assertEquals(listOf(0, 1), scene.objects[0].instances.map { it.plate })
+            val first = scene.objects[0].instances[0]
+            val second = scene.objects[0].instances[1]
+
+            // turning on the second plate turns the copy there; the copy on the first plate stays as it is
+            selectPlate(1)
+            rotateObject(0, 0, Math.PI / 4)
+            scene = scene()
+            assertEquals(first.offset, scene.objects[0].instances[0].offset)
+            assertEquals(first.rotation, scene.objects[0].instances[0].rotation)
+            assertEquals(20.0, scene.objects[0].instances[0].max.z, 1e-6)
+            val turned = scene.objects[0].instances[1]
+            assertEquals(Math.PI / 4, turned.rotation.x, 1e-6)
+            // a cube of 20 mm on its edge, on the bed
+            assertEquals(0.0, turned.min.z, 1e-6)
+            assertEquals(20.0 * Math.sqrt(2.0), turned.max.z, 1e-3)
+            assertNear("the turned copy", Point2(second.offset.x, second.offset.y), turned.offset)
+            assertTrue(scene.plates.all { it.allInside })
+
+            // putting back onto the bed acts on the copies of the current plate as well
+            setInstanceTransform(0, 0, Vec3(first.offset.x, first.offset.y, first.offset.z + 3.0), first.rotation, first.scale)
+            setInstanceTransform(0, 1, Vec3(turned.offset.x, turned.offset.y, turned.offset.z + 5.0), turned.rotation, turned.scale)
+            selectPlate(0)
+            dropToBed(0)
+            scene = scene()
+            assertEquals(0.0, scene.objects[0].instances[0].min.z, 1e-6)
+            assertEquals(5.0, scene.objects[0].instances[1].min.z, 1e-6)
+            selectPlate(1)
+            dropToBed(0)
+            assertEquals(0.0, scene().objects[0].instances[1].min.z, 1e-6)
+
+            // removing on the second plate removes the copy there; the object stays with its copy on the first plate
+            removeObject(0)
+            scene = scene()
+            assertEquals(1, scene.objects.size)
+            assertEquals(listOf(0), scene.objects[0].instances.map { it.plate })
+            assertEquals(first.offset, scene.objects[0].instances[0].offset)
+            assertEquals(listOf(1, 0), scene.plates.map { it.instances })
+            // the second plate has no copy of the object any more
+            expectError(EngineException.ERROR) { removeObject(0) }
+            expectError(EngineException.ERROR) { rotateObject(0, 2, 1.0) }
+            expectError(EngineException.ERROR) { dropToBed(0) }
+            assertEquals(1, scene().objects.size)
+            // on the first plate, the last copy goes with the object
+            selectPlate(0)
+            removeObject(0)
+            assertTrue(scene().isEmpty)
+            assertEquals(listOf(0, 0), plates().plates.map { it.instances })
         }
     }
 
@@ -318,6 +395,38 @@ class PlatesTest {
     }
 
     @Test
+    fun aCopyWithoutOutlineStaysWhereItIsWhenAllPlatesAreArranged() {
+        engine {
+            selectPrinter(A1_MINI)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            // a wall without thickness: it covers no area of the plate
+            openFile(model("wall.stl"))
+            importPending()
+            addCube()
+            addPlate()
+            addCube()
+            var scene = scene()
+            assertEquals(listOf(2, 1), scene.plates.map { it.instances })
+            val wall = scene.objects[0].instances.single()
+            assertEquals(0.0, wall.max.y - wall.min.y, 1e-6)
+
+            // it is neither moved nor counted as a copy that fits nowhere
+            assertTrue(arrangeAll())
+            scene = scene()
+            assertEquals(listOf("wall.stl", "cube20.stl", "cube20.stl"), scene.objects.map { it.name })
+            assertEquals(wall.offset, scene.objects[0].instances.single().offset)
+            assertEquals(0, scene.objects[0].instances.single().plate)
+            // the cubes fit onto the first plate, the empty plate is gone
+            assertEquals(listOf(3), scene.plates.map { it.instances })
+            assertEquals(0, scene.currentPlate)
+            assertTrue(scene.objects.drop(1).all { obj -> obj.instances.single().inside })
+            // (the wall does not count as inside the printable volume, before as after)
+            assertFalse(wall.inside)
+            assertFalse(scene.objects[0].instances.single().inside)
+        }
+    }
+
+    @Test
     fun whatFindsNoPlaceOnTheCurrentPlateGoesOntoNewPlates() {
         engine {
             selectPrinter(A1_MINI)
@@ -342,6 +451,49 @@ class PlatesTest {
     }
 
     @Test
+    fun copiesMovedOntoNewPlatesKeepRoomForTheirOwnPrimeTowerOnly() {
+        engine {
+            selectPrinter(A1_MINI)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            val pla = catalog().filaments.first { it.label == "Bambu PLA Basic" }.name
+            setFilaments(listOf(FilamentChoice(pla, "#FF0000", 1), FilamentChoice(pla, "#0000FF", 1)))
+            /** Two cubes of 20 mm in two filaments on the plate, and four cubes of 80 mm beside it ([twoColours]: two of them in the second filament). */
+            fun prepare(twoColours: Boolean) {
+                clearScene()
+                addCube()
+                addCube()
+                setObjectFilament(1, -1, 2)
+                for (k in 0 until 4) {
+                    val copy = addCube(scale = 4.0).objects.last().instances.single()
+                    setInstanceTransform(2 + k, 0, Vec3(300.0 + 100.0 * k, 90.0, copy.offset.z), copy.rotation, copy.scale)
+                    if (twoColours && k >= 2) setObjectFilament(2 + k, -1, 2)
+                }
+                val plate = plates().plates.single()
+                assertNotNull(plate.wipeTower)
+                assertFalse(plate.allInside)
+            }
+
+            // the cubes beside the plate use one filament: their plate needs no prime tower, and all four fit onto it
+            prepare(twoColours = false)
+            assertEquals(1, moveOutsideToNewPlates())
+            var scene = scene()
+            assertEquals(0, scene.currentPlate)
+            assertEquals(listOf(2, 4), scene.plates.map { it.instances })
+            assertEquals(listOf(true, false), scene.plates.map { it.wipeTower != null })
+            assertTrue(scene.plates.all { it.allInside })
+            assertLaidOut(scene)
+
+            // with two filaments they need one: there is room for three of them and the tower on a plate
+            prepare(twoColours = true)
+            assertEquals(2, moveOutsideToNewPlates())
+            scene = scene()
+            assertEquals(listOf(2, 3, 1), scene.plates.map { it.instances })
+            assertTrue(scene.plates.all { it.allInside })
+            assertLaidOut(scene)
+        }
+    }
+
+    @Test
     fun aProjectGoesOntoTheCurrentPlateAsWithEngine100() {
         val project = threePlates()
         engine {
@@ -352,7 +504,23 @@ class PlatesTest {
             // what the plates of the file have set for themselves, which the engine does not take over
             assertEquals(emptyList<ImportSetting>(), info.plates[0].settings)
             assertEquals(listOf("print_sequence" to "by object"), info.plates[1].settings.map { it.key to it.value })
-            assertEquals(listOf("curr_bed_type" to "Cool Plate"), info.plates[2].settings.map { it.key to it.value })
+            val third = info.plates[2].settings
+            assertEquals(
+                listOf(
+                    "curr_bed_type" to "Cool Plate",
+                    "other_layers_print_sequence" to "2,10,2,1",
+                    "other_layers_print_sequence_nums" to "1",
+                    "filament_map_mode" to "Manual",
+                    "filament_map" to "1,2",
+                    "filament_volume_map" to "0,1",
+                ),
+                third.map { it.key to it.value },
+            )
+            // the kind of nozzle per filament, under the name that Bambu Studio gives the kind of nozzle
+            val volumes = third.single { it.key == "filament_volume_map" }
+            assertEquals("Nozzle Volume Type", volumes.label)
+            assertEquals("Standard, High Flow", volumes.display)
+            assertEquals("Manual", third.single { it.key == "filament_map_mode" }.display)
 
             // the options of engine 1.0.0: everything onto the current plate
             val old = NativeEngine.nativeImportPending(OPTIONS_1_0_0)
@@ -365,6 +533,15 @@ class PlatesTest {
             assertTrue(scene.allInside)
             assertLaidOut(scene)
             assertEquals(emptyList<LayerRangeChange>(), scene.rangeChanges)
+            // the places that engine 1.0.0 gives them (its scene for this file and these options)
+            assertNear("shared", Point2(126.0, 155.0), scene.objects[0].instances[0].offset)
+            assertNear("shared, copy", Point2(104.0, 155.0), scene.objects[0].instances[1].offset)
+            assertNear("cube20", Point2(115.0, 133.0), scene.objects[1].instances[0].offset)
+            assertNear("cube30", Point2(121.0, 182.0), scene.objects[2].instances[0].offset)
+            assertNear("small", Point2(99.0, 192.0), scene.objects[3].instances[0].offset)
+            val tower = scene.wipeTower!!
+            assertEquals(225.4, tower.x, 1e-3)
+            assertEquals(273.795, tower.y, 1e-3)
             // exactly the same with the options of now
             reset()
             openFile(project)
@@ -415,6 +592,110 @@ class PlatesTest {
             assertEquals(listOf(1, 2), third.filamentsUsed)
             assertEquals(third.plates[2].wipeTower, third.wipeTower)
             assertNotNull(third.wipeTower)
+        }
+    }
+
+    /** Points of the prime tower in the tool paths of the last slice that lie in [tower] (with its brim). */
+    private fun EngineSession.towerPointsIn(result: SliceResult, tower: WipeTower): Int {
+        val ids = result.roles.filter { it.name == "Prime tower" }.map { it.id }.toSet()
+        assertTrue(result.roles.toString(), ids.isNotEmpty())
+        val paths = toolpaths()
+        var inside = 0
+        for (v in 0 until paths.vertexCount) {
+            if (paths.roles[v].toInt() !in ids) continue
+            val x = paths.positions[3 * v]
+            val y = paths.positions[3 * v + 1]
+            if (x >= tower.x - tower.brim - 1 && x <= tower.x + tower.width + tower.brim + 1 &&
+                y >= tower.y - tower.brim - 1 && y <= tower.y + tower.depth + tower.brim + 1
+            ) inside++
+        }
+        releaseToolpaths()
+        return inside
+    }
+
+    /** No copy of [plate] lies on its prime tower (with its brim), and the tower lies on the plate. */
+    private fun assertClearOfTower(scene: Scene, plate: Int) {
+        val tower = scene.plates[plate].wipeTower!!
+        val bed = scene.bed
+        assertTrue(
+            "the prime tower of plate $plate at $tower",
+            tower.x >= -1e-6 && tower.y >= -1e-6 && tower.x + tower.width <= bed.width + 1e-6 && tower.y + tower.depth <= bed.depth + 1e-6,
+        )
+        for (obj in scene.objects)
+            for (c in obj.instances.filter { it.plate == plate })
+                assertFalse(
+                    "${obj.name} lies on the prime tower of plate $plate",
+                    c.min.x < bed.min.x + tower.x + tower.width + tower.brim && c.max.x > bed.min.x + tower.x - tower.brim &&
+                        c.min.y < bed.min.y + tower.y + tower.depth + tower.brim && c.max.y > bed.min.y + tower.y - tower.brim,
+                )
+    }
+
+    @Test
+    fun aProjectKeepsThePlacesOfItsPrimeTowersWithItsPlates() {
+        // made for the X1 Carbon: two plates with two filaments each, whose prime towers the author moved away from
+        // where the printer puts them; on the first plate a cube stands there
+        val project = File(work, "own-towers.3mf")
+        val column = 256.0 * 1.2
+        TestProjects.project(
+            project,
+            TestProjects.Printer(X1C, "Bambu Lab X1 Carbon", "0.4", 1, "0.20mm Standard @BBL X1C", "0.2", 256.0, 256.0, 250.0),
+            listOf(
+                TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#FF8000"),
+                TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#0080FF"),
+            ),
+            listOf(
+                TestProjects.Cube("back", 20.0, 178.0, 232.0, filament = 1, plate = 1),
+                TestProjects.Cube("front", 20.0, 100.0, 60.0, filament = 2, plate = 1),
+                TestProjects.Cube("left", 20.0, column + 100.0, 100.0, filament = 1, plate = 2),
+                TestProjects.Cube("right", 20.0, column + 140.0, 100.0, filament = 2, plate = 2),
+            ),
+            plateNames = listOf("first", "second"),
+            towers = listOf(30.0 to 180.0, 200.0 to 30.0),
+        )
+        engine {
+            selectPrinter(X1C)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            openFile(project)
+            var scene = importPending(ImportOptions(keepPlates = true))
+            assertEquals(listOf("first", "second"), scene.plates.map { it.name })
+            // everything where the author had it, the prime towers as well
+            val places = listOf(Point2(178.0, 232.0), Point2(100.0, 60.0), Point2(100.0, 100.0), Point2(140.0, 100.0))
+            for ((obj, place) in scene.objects.zip(places))
+                assertNear(obj.name, place, obj.instances.single().offset)
+            assertEquals(listOf(listOf(0), listOf(0), listOf(1), listOf(1)), scene.objects.map { it.plates })
+            assertEquals(listOf(Point2(30.0, 180.0), Point2(200.0, 30.0)), scene.plates.map { Point2(it.wipeTower!!.x, it.wipeTower!!.y) })
+            assertTrue(scene.plates.all { it.allInside })
+            // and the slice of each plate prints it there
+            for (plate in 0..1) {
+                selectPlate(plate)
+                val result = slice(File(work, "out/own-tower-${plate + 1}.gcode.3mf"))
+                assertTrue(result.errors.toString(), result.printable)
+                assertTrue(result.wipeTower)
+                val inside = towerPointsIn(result, scene.plates[plate].wipeTower!!)
+                assertTrue("points of the prime tower of plate $plate in its place: $inside", inside > 1000)
+            }
+
+            // a printer with a smaller plate: the plates are fitted anew, each with its prime tower clear of its objects
+            selectPrinter(A1_MINI)
+            scene = scene()
+            assertEquals(180.0, scene.bed.width, 1e-6)
+            assertTrue(scene.plates.toString(), scene.plates.all { it.allInside && it.wipeTower != null })
+            assertLaidOut(scene)
+            for (plate in 0..1) assertClearOfTower(scene, plate)
+
+            // with the options of engine 1.0.0 everything goes onto the current plate as before: the prime tower stands
+            // where the printer puts it
+            reset()
+            selectPrinter(X1C)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            openFile(project)
+            scene = Scene.parse(NativeEngine.nativeImportPending(OPTIONS_1_0_0))
+            assertEquals(1, scene.plates.size)
+            val usual = scene.wipeTower!!
+            assertTrue("$usual", abs(usual.x - 30.0) > 1.0 || abs(usual.y - 180.0) > 1.0)
+            assertTrue(scene.allInside)
+            assertLaidOut(scene)
+            assertClearOfTower(scene, 0)
         }
     }
 
@@ -582,6 +863,18 @@ class PlatesTest {
             addPlate()
             assertEquals(0, covered(plateThumbnail(3, 32, 32)))
             expectError(EngineException.EMPTY_PLATE) { slice(File(work, "out/empty-plate.gcode.3mf")) }
+            assertEquals(listOf(false, false, true, false), plates().plates.map { it.sliced })
+
+            // the sliced plate stays sliced when objects of other plates go, also those before its objects
+            selectPlate(1)
+            removeObject(2)
+            assertEquals(listOf("shared", "cube20", "small"), scene().objects.map { it.name })
+            assertEquals(listOf(false, false, true, false), plates().plates.map { it.sliced })
+            // ... and when a plate goes before it, with a copy of an object of the sliced plate
+            removePlate(0)
+            assertEquals(listOf("shared", "small"), scene().objects.map { it.name })
+            assertEquals(listOf(listOf(1), listOf(1)), scene().objects.map { it.plates })
+            assertEquals(listOf(false, true, false), plates().plates.map { it.sliced })
         }
     }
 }

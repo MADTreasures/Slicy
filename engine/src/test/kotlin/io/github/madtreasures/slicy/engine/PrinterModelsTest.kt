@@ -1645,4 +1645,217 @@ class PrinterModelsTest {
             assertTrue(result.errors.toString(), result.printable)
         }
     }
+
+    /** The filaments (0-based) of the lines of the objects, not those of the prime tower, above [from] and up to [to] mm. */
+    private fun objectFilaments(paths: ToolpathData, result: SliceResult, from: Double, to: Double): Set<Int> {
+        val tower = result.roles.filter { it.name == "Prime tower" }.map { it.id }.toSet()
+        val out = mutableSetOf<Int>()
+        for (v in 0 until paths.vertexCount) {
+            val role = paths.roles[v].toInt()
+            val z = paths.positions[3 * v + 2].toDouble()
+            if (role != SliceResult.ROLE_CUSTOM && role !in tower && z > from && z <= to) out.add(paths.filaments[v].toInt())
+        }
+        return out
+    }
+
+    @Test
+    fun heightRangesKeepTheirOwnLayerHeightForTheNextNozzle() {
+        // made for the H2D with 0.4 mm nozzles: a cube with ranges of 0.28 mm and of 0.24 mm layers, the latter printed
+        // with a filament of its own (PETG, left nozzle)
+        val project = File(work, "height-ranges-round-trip.3mf")
+        TestProjects.onePlate(
+            project,
+            TestProjects.Printer(H2D, "Bambu Lab H2D", "0.4", 2, PROCESS_H2D, "0.2", 350.0, 320.0, 325.0),
+            listOf(TestProjects.Filament(PLA_H2D, "PLA", "#FF8000", 2), TestProjects.Filament(PETG_H2D, "PETG", "#0080FF", 1)),
+            listOf(
+                TestProjects.Cube(
+                    "ranged", 20.0, 175.0, 160.0,
+                    ranges = listOf(TestProjects.Range(2.0, 6.0, 0.28), TestProjects.Range(8.0, 12.0, 0.24, filament = 2)),
+                ),
+            ),
+        )
+        fun EngineSession.assertOwnHeights(result: SliceResult) {
+            assertTrue(result.errors.toString(), result.printable)
+            val paths = toolpaths()
+            assertTrue(layerHeights(paths, 2.3, 6.0).toString(), layerHeights(paths, 2.3, 6.0).any { abs(it - 0.28) < 0.005 })
+            assertTrue(layerHeights(paths, 8.3, 12.0).toString(), layerHeights(paths, 8.3, 12.0).any { abs(it - 0.24) < 0.005 })
+            assertEquals(setOf(0), objectFilaments(paths, result, 2.3, 6.0))
+            assertEquals(setOf(1), objectFilaments(paths, result, 8.3, 12.0))
+            releaseToolpaths()
+        }
+        engine {
+            openFile(project)
+            assertEquals(emptyList<LayerRangeChange>(), importPending().rangeChanges)
+            val process = catalog().process
+            val original = slice(File(work, "out/round-trip-04.gcode.3mf"))
+            assertOwnHeights(original)
+
+            // 0.2 mm nozzles print them with layers of 0.14 mm; the range keeps its filament
+            selectPrinter("Bambu Lab H2D 0.2 nozzle")
+            assertEquals(
+                listOf(LayerRangeChange(0, "ranged", 2.0, 6.0, 0.28, 0.14), LayerRangeChange(0, "ranged", 8.0, 12.0, 0.24, 0.14)),
+                scene().rangeChanges,
+            )
+            val fine = slice(File(work, "out/round-trip-02.gcode.3mf"))
+            assertTrue(fine.errors.toString(), fine.printable)
+            var paths = toolpaths()
+            for ((from, to) in listOf(2.3 to 6.0, 8.3 to 12.0)) {
+                val heights = layerHeights(paths, from, to)
+                assertTrue("$from..$to: $heights", heights.isNotEmpty() && heights.all { it <= 0.14 + 1e-3 })
+            }
+            assertEquals(setOf(1), objectFilaments(paths, fine, 8.3, 12.0))
+            releaseToolpaths()
+
+            // back to 0.4 mm nozzles: the ranges have their own heights again, the slice is the one of before
+            selectPrinter(H2D)
+            assertEquals(process, catalog().process)
+            assertEquals(emptyList<LayerRangeChange>(), scene().rangeChanges)
+            val again = slice(File(work, "out/round-trip-04-again.gcode.3mf"))
+            assertOwnHeights(again)
+            assertEquals(original.layers, again.layers)
+            assertEquals(original.weightGrams, again.weightGrams, 0.01)
+        }
+    }
+
+    @Test
+    fun aHeightRangeWithoutLayerHeightIsPrintedWithThatOfItsObject() {
+        // made for the A1 mini: a cube of 20 mm with more walls near its top, in a height range that does not say its
+        // layer height (Bambu Studio always writes one; the slicer used to crash on such a range)
+        val project = File(work, "range-without-layer-height.3mf")
+        TestProjects.onePlate(
+            project,
+            TestProjects.Printer(A1_MINI, "Bambu Lab A1 mini", "0.4", 1, "0.20mm Standard @BBL A1M", "0.2", 180.0, 180.0, 180.0),
+            listOf(TestProjects.Filament("Bambu PLA Basic @BBL A1M", "PLA", "#FF8000")),
+            listOf(
+                TestProjects.Cube(
+                    "walls", 20.0, 90.0, 90.0,
+                    ranges = listOf(TestProjects.Range(18.0, 19.0, null, options = mapOf("wall_loops" to "4"))),
+                ),
+            ),
+        )
+        engine {
+            selectPrinter(A1_MINI)
+            openFile(project)
+            assertEquals(emptyList<LayerRangeChange>(), importPending().rangeChanges)
+            val result = slice(File(work, "out/range-without-layer-height.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertEquals(100, result.layers)
+            val paths = toolpaths()
+            val heights = layerHeights(paths, 17.0, 20.0)
+            assertTrue(heights.toString(), heights.isNotEmpty() && heights.all { abs(it - 0.2) < 0.005 })
+            releaseToolpaths()
+            // a nozzle of 0.2 mm: the layers of its process
+            selectPrinter("Bambu Lab A1 mini 0.2 nozzle")
+            assertEquals(emptyList<LayerRangeChange>(), scene().rangeChanges)
+            val fine = slice(File(work, "out/range-without-layer-height-02.gcode.3mf"))
+            assertTrue(fine.errors.toString(), fine.printable)
+            assertEquals(200, fine.layers)
+        }
+    }
+
+    @Test
+    fun anObjectPrintedByObjectKeepsItsWholeOutlineClearOfAnExcludedCorner() {
+        // made for the X1 Carbon: an object of two cubes of 10 mm, with the front left corner that the printer needs for
+        // itself between them: each cube is clear of the corner, the outline of the whole object is not
+        fun project(name: String, settings: Map<String, String>) = File(work, name).also {
+            TestProjects.project(
+                it,
+                TestProjects.Printer("Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab X1 Carbon", "0.4", 1, "0.20mm Standard @BBL X1C", "0.2", 256.0, 256.0, 250.0),
+                listOf(TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#FF8000")),
+                listOf(TestProjects.Cube("pair", 10.0, 30.0, 12.0, parts = listOf(TestProjects.Part(-20.0, 30.0)))),
+                settings = settings,
+            )
+        }
+        engine {
+            selectPrinter("Bambu Lab X1 Carbon 0.4 nozzle")
+            // printed layer by layer, the parts count: the object keeps its place
+            openFile(project("x1c-pair.3mf", emptyMap()))
+            var scene = importPending()
+            assertEquals(listOf(2), scene.objects.map { it.parts.size })
+            var pair = scene.objects.single().instances.single()
+            assertNear("lower left corner", Point2(5.0, 7.0), pair.min, 1e-3)
+            assertNear("upper right corner", Point2(35.0, 47.0), pair.max, 1e-3)
+            assertTrue(onExcludedPlace(scene.bed, pair))
+            val layered = slice(File(work, "out/x1c-pair-layers.gcode.3mf"))
+            assertTrue(layered.errors.toString(), layered.printable)
+
+            // printed object by object, Bambu Studio checks the outline of the whole object: it gets another place
+            clearScene()
+            openFile(project("x1c-pair-by-object.3mf", mapOf("print_sequence" to "by object")))
+            scene = importPending()
+            assertEquals("by object", describeSettings(EngineSession.SCOPE_PROCESS, listOf("print_sequence")).single().value)
+            pair = scene.objects.single().instances.single()
+            assertTrue(scene.allInside)
+            assertFalse("the object lies at x ${pair.min.x}..${pair.max.x}, y ${pair.min.y}..${pair.max.y}", onExcludedPlace(scene.bed, pair))
+            val sequential = slice(File(work, "out/x1c-pair-by-object.gcode.3mf"))
+            assertTrue(sequential.errors.toString(), sequential.printable)
+        }
+    }
+
+    @Test
+    fun anObjectWhoseOutlineIsClearOfThePrimeTowerKeepsItsPlace() {
+        // made for the X1 Carbon with two filaments: a cube turned by 45 degrees and a cube of the other filament
+        val printer = TestProjects.Printer(
+            "Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab X1 Carbon", "0.4", 1, "0.20mm Standard @BBL X1C", "0.2", 256.0, 256.0, 250.0,
+        )
+        val filaments = listOf(
+            TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#FF8000"),
+            TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#0080FF"),
+        )
+        fun project(name: String, x: Double, y: Double) = File(work, name).also {
+            TestProjects.onePlate(
+                it, printer, filaments,
+                listOf(TestProjects.Cube("diamond", 20.0, x, y, filament = 1, rotation = 45.0), TestProjects.Cube("other", 20.0, 100.0, 60.0, filament = 2)),
+            )
+        }
+        engine {
+            selectPrinter("Bambu Lab X1 Carbon 0.4 nozzle")
+            // where the printer puts the prime tower
+            openFile(project("x1c-tower.3mf", 60.0, 60.0))
+            val tower = importPending().wipeTower!!
+
+            // the turned cube 9 mm to the left of and below the room that is kept around the tower (its brim and 2 mm):
+            // its box reaches into that room, its outline (corners 14.1 mm from its middle) does not
+            val gap = tower.brim + 2.0
+            val x = tower.x - gap - 9.0
+            val y = tower.y - gap - 9.0
+            clearScene()
+            openFile(project("x1c-near-tower.3mf", x, y))
+            val scene = importPending()
+            assertEquals(tower, scene.wipeTower)
+            val diamond = scene.objects[0].instances.single()
+            assertTrue("box x ${diamond.min.x}..${diamond.max.x}, y ${diamond.min.y}..${diamond.max.y}", diamond.max.x > tower.x - gap && diamond.max.y > tower.y - gap)
+            assertNear("turned cube", Point2(x, y), diamond.offset, 1e-3)
+            assertNear("other cube", Point2(100.0, 60.0), scene.objects[1].instances.single().offset, 1e-3)
+            val result = slice(File(work, "out/x1c-near-tower.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertTrue(result.wipeTower)
+        }
+    }
+
+    @Test
+    fun theResultCheckNamesTheNozzlesOfTheX2dAsBambuStudioDoes() {
+        engine {
+            selectPrinter("Bambu Lab X2D 0.4 nozzle")
+            val pla = preset("Bambu PLA Basic")
+            setFilaments(listOf(FilamentChoice(pla, "#FFFFFF", 2)))
+            addCube()
+            // the auxiliary nozzle does not reach the left 20.5 mm of the plate: the cube lies within its reach, a skirt
+            // around it does not
+            setInstanceTransform(0, 0, Vec3(31.0, 128.0, 10.0), Vec3.ZERO, Vec3.ONE)
+            assertTrue(scene().allInside)
+            setSetting(EngineSession.SCOPE_PROCESS, "skirt_loops", "2")
+            setSetting(EngineSession.SCOPE_PROCESS, "skirt_distance", "2")
+            val refused = slice(File(work, "out/x2d-auxiliary-skirt.gcode.3mf"))
+            assertFalse(refused.printable)
+            assertEquals(
+                listOf("Filament 1 is placed in the auxiliary nozzle, but the generated G-code path exceeds the printable range of the auxiliary nozzle."),
+                refused.errors,
+            )
+            // the main nozzle reaches the whole plate
+            setFilaments(listOf(FilamentChoice(pla, "#FFFFFF", 1)))
+            val result = slice(File(work, "out/x2d-main-skirt.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+        }
+    }
 }

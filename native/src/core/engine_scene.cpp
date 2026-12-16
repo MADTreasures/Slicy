@@ -96,10 +96,16 @@ json setting_entry(const std::string &key, const std::string &value)
         boost::split(kinds, value, boost::is_any_of(","));
         std::string shown;
         for (const std::string &kind : kinds) {
-            char      *end   = nullptr;
-            const long index = std::strtol(kind.c_str(), &end, 10);
-            const bool known = end != kind.c_str() && index >= 0 && size_t(index) < named->enum_labels.size();
-            shown += (shown.empty() ? "" : ", ") + (known ? translate(named->enum_labels[size_t(index)]) : kind);
+            char       *end    = nullptr;
+            const long  number = std::strtol(kind.c_str(), &end, 10);
+            std::string name   = kind;
+            if (end != kind.c_str() && *end == '\0' && named->enum_keys_map != nullptr)
+                for (const auto &[enum_key, enum_number] : *named->enum_keys_map)
+                    if (enum_number == number)
+                        for (size_t i = 0; i < named->enum_values.size(); ++i)
+                            if (named->enum_values[i] == enum_key)
+                                name = translate(i < named->enum_labels.size() ? named->enum_labels[i] : enum_key);
+            shown += (shown.empty() ? "" : ", ") + name;
         }
         s["display"] = shown;
     }
@@ -197,6 +203,17 @@ int max_filament_of(const ModelObject &object)
                             "solid_infill_filament"})
         if (const ConfigOption *opt = object.config.option(key))
             out = std::max(out, opt->getInt());
+    return out;
+}
+
+// The filaments (1-based) that height ranges of an object have for themselves: in its range they print the parts of
+// the object. Bambu Studio counts them among the filaments of a plate.
+std::vector<int> range_filaments(const ModelObject &object)
+{
+    std::vector<int> out;
+    for (const auto &[range, config] : object.layer_config_ranges)
+        if (const ConfigOption *opt = config.option("extruder"); opt != nullptr && opt->getInt() > 0)
+            out.push_back(opt->getInt());
     return out;
 }
 
@@ -364,6 +381,8 @@ std::set<int> Engine::Impl::used_filaments_of(const std::vector<const ModelInsta
         for (const ModelVolume *volume : obj->volumes)
             for (int id : volume->get_extruders(features))
                 add(id);
+        for (int id : range_filaments(*obj))
+            add(id);
         auto option = [&](const char *key) -> const ConfigOption * {
             const ConfigOption *opt = obj->config.option(key);
             return opt != nullptr ? opt : process.option(key);
@@ -880,17 +899,20 @@ bool Engine::Impl::layout_fits(bool footprint_only, int plate) const
     const GlobalFeatureFilaments features = GlobalFeatureFilaments::from_config(process_config(), size_t(n));
     for (const ModelObject *obj : model.objects) {
         // the part of the plate that the nozzles of this object reach
-        Vec2d lo = b.bbox.min, hi = b.bbox.max;
+        Vec2d            lo = b.bbox.min, hi = b.bbox.max;
+        std::vector<int> ids = range_filaments(*obj);
         for (const ModelVolume *volume : obj->volumes)
-            for (int id : volume->get_extruders(features)) {
-                const size_t filament = size_t(std::clamp(id, 1, n)) - 1;
-                const size_t extruder = filament < maps.size() ? size_t(maps[filament]) : 1;
-                if (extruder < 1 || extruder > b.extruder_areas.size() || b.extruder_areas[extruder - 1].size() < 3)
-                    continue;
-                const BoundingBoxf reach(b.extruder_areas[extruder - 1]);
-                lo = lo.cwiseMax(reach.min);
-                hi = hi.cwiseMin(reach.max);
-            }
+            for (int id : volume->get_extruders(features))
+                ids.push_back(id);
+        for (int id : ids) {
+            const size_t filament = size_t(std::clamp(id, 1, n)) - 1;
+            const size_t extruder = filament < maps.size() ? size_t(maps[filament]) : 1;
+            if (extruder < 1 || extruder > b.extruder_areas.size() || b.extruder_areas[extruder - 1].size() < 3)
+                continue;
+            const BoundingBoxf reach(b.extruder_areas[extruder - 1]);
+            lo = lo.cwiseMax(reach.min);
+            hi = hi.cwiseMin(reach.max);
+        }
         for (size_t i = 0; i < obj->instances.size(); ++i) {
             const ModelInstance *inst = obj->instances[i];
             if (!lies_on(inst, plate))
@@ -1112,6 +1134,8 @@ json Engine::Impl::scene() const
                 if (id > 0)
                     filaments.insert(std::min(id, n));
         }
+        for (int id : range_filaments(*obj))
+            filaments.insert(std::min(id, n));
         triangles_total += triangles;
         int object_filament = 1;
         if (const ConfigOption *opt = obj->config.option("extruder"))

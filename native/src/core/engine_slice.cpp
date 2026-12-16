@@ -619,7 +619,7 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
         }
     } fitted_ranges;
     for (ModelObject *object : d.model.objects) {
-        if (object->layer_config_ranges.empty() || d.copies_on(*object, d.current_plate).empty())
+        if (object->layer_config_ranges.empty())
             continue;
         t_layer_config_ranges ranges = object->layer_config_ranges;
         if (!d.fit_layer_ranges(*object, ranges))
