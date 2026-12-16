@@ -450,7 +450,10 @@ class Scene(
     val plates: List<ScenePlate> = emptyList(),
     /** the plate that the functions of the scene act on */
     val currentPlate: Int = 0,
-    /** height ranges whose layer height the last change of the printer or the last import adapted to the nozzle */
+    /**
+     * height ranges of the objects whose own layer height the nozzles that print them cannot print: the slice prints
+     * them with the nearest one that they can print, the objects keep their own (for another nozzle)
+     */
     val rangeChanges: List<LayerRangeChange> = emptyList(),
 ) {
     val isEmpty: Boolean get() = objects.isEmpty()
@@ -533,6 +536,8 @@ data class ScenePlate(
     val wipeTower: WipeTower?,
     /** the result of the last slice is that of this plate, and nothing it depends on has changed since */
     val sliced: Boolean,
+    /** what the slice of the plate gave, as [EngineSession.slice] returns it; the engine does not fill it in yet */
+    val summary: SliceResult? = null,
 ) {
     val isEmpty: Boolean get() = instances == 0
 
@@ -546,6 +551,7 @@ data class ScenePlate(
             allInside = o.bool("all_inside", true),
             wipeTower = o.obj("wipe_tower")?.let(::parseWipeTower),
             sliced = o.bool("sliced"),
+            summary = o.obj("summary")?.let { SliceResult.parse(it) },
         )
     }
 }
@@ -563,9 +569,9 @@ data class PlateList(val currentPlate: Int, val maxPlates: Int, val plates: List
 }
 
 /**
- * A height range of an object whose layer height the engine brought into the limits of the nozzle.
+ * A height range of an object whose layer height the nozzles that print it cannot print.
  * @param objectIndex index of the object in the scene
- * @param from the layer height before, [to] the one now (mm)
+ * @param from the layer height of the range, [to] the one that the slice prints it with (mm)
  */
 data class LayerRangeChange(val objectIndex: Int, val name: String, val minZ: Double, val maxZ: Double, val from: Double, val to: Double)
 
@@ -722,8 +728,9 @@ data class SliceResult(
         /** Lines of this kind are machine movements (start and end sequence), hidden in the preview by default. */
         const val ROLE_CUSTOM = 19
 
-        fun parse(text: String): SliceResult {
-            val o = parseObject(text)
+        fun parse(text: String): SliceResult = parse(parseObject(text))
+
+        internal fun parse(o: JsonObject): SliceResult {
             return SliceResult(
                 output = o.str("output"),
                 size = o.long("size"),

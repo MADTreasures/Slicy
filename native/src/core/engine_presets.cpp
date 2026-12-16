@@ -1009,10 +1009,6 @@ void Engine::Impl::change_printer(const std::string &preset_name)
         }
     }
     clamp_object_filaments();
-    // (with the nozzles that print the filaments of an object now)
-    range_changes.clear();
-    if (!same_nozzle)
-        fit_layer_ranges(model.objects);
     recalc_flush_volumes();
     place_wipe_tower();
     refit_objects();
@@ -1025,18 +1021,19 @@ void Engine::Impl::drop_nozzle_bound_object_settings(const std::vector<ModelObje
         drop_nozzle_bound(obj->config);
         for (ModelVolume *volume : obj->volumes)
             drop_nozzle_bound(volume->config);
-        // A height range keeps its layer height: without it the range would not be one anymore. The slicer takes
-        // it as it is, so fit_layer_ranges() has to bring it into the limits of the new nozzle.
+        // A height range keeps its layer height, as in Bambu Studio: the slice prints it with one that the nozzles
+        // can print (see fit_layer_ranges()), and with the old nozzle again as it was.
         for (auto &[range, config] : obj->layer_config_ranges)
             drop_nozzle_bound(config, "layer_height");
     }
 }
 
-void Engine::Impl::fit_layer_ranges(const std::vector<ModelObject *> &objects)
+bool Engine::Impl::fit_layer_ranges(const ModelObject &object, t_layer_config_ranges &ranges, std::vector<RangeChange> *changes) const
 {
     const DynamicPrintConfig &printer = printer_config();
-    if (printer.option("min_layer_height") == nullptr || printer.option("max_layer_height") == nullptr || printer.option("nozzle_diameter") == nullptr)
-        return;
+    if (ranges.empty() || printer.option("min_layer_height") == nullptr || printer.option("max_layer_height") == nullptr ||
+        printer.option("nozzle_diameter") == nullptr)
+        return false;
     const int                    extruders = std::max(1, extruder_count());
     const int                    n         = std::max(1, int(filament_count()));
     const std::vector<int>       maps      = filament_map();
@@ -1045,37 +1042,56 @@ void Engine::Impl::fit_layer_ranges(const std::vector<ModelObject *> &objects)
         const size_t i = size_t(std::clamp(filament, 1, n)) - 1;
         return std::clamp(i < maps.size() ? maps[i] : main_extruder(), 1, extruders);
     };
-    for (ModelObject *obj : objects) {
-        std::set<int> object_extruders;
-        for (const ModelVolume *volume : obj->volumes)
-            for (int id : volume->get_extruders(features))
-                if (id > 0)
-                    object_extruders.insert(extruder_of(id));
-        for (auto &[range, config] : obj->layer_config_ranges) {
-            const ConfigOption *height = config.option("layer_height");
-            if (height == nullptr)
-                continue;
-            // The layer height that the nozzles of the range can print: as Bambu Studio limits it when a range is
-            // edited, and as the slicer limits a variable layer height.
-            std::set<int> used = object_extruders;
-            if (const ConfigOption *opt = config.option("extruder"); opt != nullptr && opt->getInt() > 0)
-                used.insert(extruder_of(opt->getInt()));
-            if (used.empty())
-                used.insert(main_extruder());
-            double lo = 0., hi = std::numeric_limits<double>::max();
-            for (int extruder : used) {
-                lo = std::max(lo, Slicing::min_layer_height_from_nozzle(printer, extruder));
-                hi = std::min(hi, Slicing::max_layer_height_from_nozzle(printer, extruder));
-            }
-            lo = std::min(lo, hi);
-            const double from = height->getFloat();
-            const double to   = std::clamp(from, lo, hi);
-            if (!(std::abs(to - from) > 1e-6))
-                continue;
-            config.set("layer_height", to);
-            range_changes.push_back({obj->id().id, obj->name, range.first, range.second, from, to});
+    std::set<int> object_extruders;
+    for (const ModelVolume *volume : object.volumes)
+        for (int id : volume->get_extruders(features))
+            if (id > 0)
+                object_extruders.insert(extruder_of(id));
+    // What Bambu Studio gives a new range: the layer height of the object.
+    const ConfigOption *object_height = object.config.option("layer_height");
+    const double        own_height    = object_height != nullptr ? object_height->getFloat() : process_config().opt_float("layer_height");
+
+    bool changed = false;
+    for (auto &[range, config] : ranges) {
+        const ConfigOption *height = config.option("layer_height");
+        // The layer height that the nozzles of the range can print: as Bambu Studio limits it when a range is
+        // edited, and as the slicer limits a variable layer height.
+        std::set<int> used = object_extruders;
+        if (const ConfigOption *opt = config.option("extruder"); opt != nullptr && opt->getInt() > 0)
+            used.insert(extruder_of(opt->getInt()));
+        if (used.empty())
+            used.insert(main_extruder());
+        double lo = 0., hi = std::numeric_limits<double>::max();
+        for (int extruder : used) {
+            lo = std::max(lo, Slicing::min_layer_height_from_nozzle(printer, extruder));
+            hi = std::min(hi, Slicing::max_layer_height_from_nozzle(printer, extruder));
+        }
+        lo = std::min(lo, hi);
+        // (a range without a layer height, which Bambu Studio never writes, would crash the slicer)
+        const double from = height != nullptr ? height->getFloat() : own_height;
+        const double to   = std::clamp(from, lo, hi);
+        if (height != nullptr && !(std::abs(to - from) > 1e-6))
+            continue;
+        config.set("layer_height", to);
+        changed = true;
+        if (changes != nullptr && height != nullptr) {
+            const auto it = std::find(model.objects.begin(), model.objects.end(), &object);
+            changes->push_back({size_t(it - model.objects.begin()), object.name, range.first, range.second, from, to});
         }
     }
+    return changed;
+}
+
+std::vector<RangeChange> Engine::Impl::range_changes() const
+{
+    std::vector<RangeChange> changes;
+    for (const ModelObject *obj : model.objects) {
+        if (obj->layer_config_ranges.empty())
+            continue;
+        t_layer_config_ranges ranges = obj->layer_config_ranges;
+        fit_layer_ranges(*obj, ranges, &changes);
+    }
+    return changes;
 }
 
 void Engine::select_process(const std::string &preset_name)

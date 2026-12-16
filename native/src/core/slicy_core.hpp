@@ -133,11 +133,11 @@ public:
     // same layer height), for every filament the preset of the same material, the changed settings that still apply,
     // the colours and the objects. Filaments of the main nozzle stay on the main nozzle. With another nozzle size the
     // settings that depend on it (layer heights, line widths) are dropped from the process and from objects and
-    // parts; height ranges of objects keep their layer height where the new nozzles can print it, otherwise it is
-    // brought into the limits of the printer for them (the scene's "range_changes" lists what changed). Objects
-    // that are not on their plate anymore, or not where their nozzles reach, are put back onto it, plate by plate
-    // (the layout of the plate is centred or, if that is not enough, arranged anew); what fits nowhere lies beside
-    // the plate, an object that is only too tall stays where it is. The result of the last slice is dropped.
+    // parts; height ranges of objects keep their own layer height, as in Bambu Studio (see the scene's
+    // "range_changes" for what the slice makes of it). Objects that are not on their plate anymore, or not where
+    // their nozzles reach, are put back onto it, plate by plate (the layout of the plate is centred, with a prime
+    // tower that the author of a project placed, or, if that is not enough, arranged anew); what fits nowhere lies
+    // beside the plate, an object that is only too tall stays where it is. The result of the last slice is dropped.
     void select_printer(const std::string &preset_name);
     void select_process(const std::string &preset_name);
     void set_bed_type(const std::string &bed_type_key);
@@ -190,11 +190,12 @@ public:
     // Filaments and settings are only taken over when the scene is empty. The objects of a project keep their layout
     // where it suits the selected printer (on the plate, where their nozzles reach, clear of the places the printer
     // needs for itself), otherwise they are arranged anew. Objects of a project for another nozzle size lose their own
-    // layer heights and line widths, and the layer height of a height range is brought into the limits of the nozzle
-    // (see select_printer()).
+    // layer heights and line widths; their height ranges keep theirs (see select_printer()).
     // With "keep_plates" the plates of the file replace the plates of an empty scene; otherwise they are added after
     // the last plate (error, and nothing imported, if that would make more than 36 plates). The first of them becomes
-    // the current plate. A file without plates of its own (plain geometry, a 3MF of another program) goes onto the
+    // the current plate. On a plate of the same size as in the file every plate keeps the place of its prime tower
+    // (wipe_tower_x / wipe_tower_y of the file); otherwise, and without "keep_plates", the tower stands where the
+    // printer puts it. A file without plates of its own (plain geometry, a 3MF of another program) goes onto the
     // current plate as without the option.
     std::string import_pending(const std::string &options_json = "{}");
     void        discard_pending();
@@ -205,12 +206,15 @@ public:
     // Objects with their transformations and sizes, plus bed information. Objects of all plates are listed; every
     // copy names its plate ("plate"), every object the plates it has copies on ("plates"), and the coordinates of a
     // copy are those on its plate. "all_inside", "filaments_used" and "wipe_tower" are those of the current plate,
-    // "plates" and "current_plate" are those of plates_json(). "range_changes" lists the height ranges whose layer
-    // height the last change of the printer or the last import adapted to the nozzle:
-    // [{"object": index, "name", "min_z", "max_z", "from", "to"}].
+    // "plates" and "current_plate" are those of plates_json(). "range_changes" lists the height ranges of all objects
+    // whose own layer height ("from") the nozzles that print them cannot print, with the one that the slice prints
+    // instead ("to", the nearest that they can print; the object keeps its own, for another nozzle):
+    // [{"object": index, "name", "min_z", "max_z", "from", "to"}]. (A range without a layer height of its own, which
+    // Bambu Studio does not write, is printed with that of its object and not listed.)
     std::string scene_json() const;
     MeshData    object_mesh(int object_index) const;
-    // Removes the object with all its copies on all plates.
+    // Removes the copies of the object on the current plate; the object itself is removed with its last copy (the
+    // indices of the objects after it shift down then). Error if it has no copy on the current plate.
     void        remove_object(int object_index);
     // Sets the number of copies of the object on the current plate (the object may have copies on other plates as
     // well). New copies are put beside the objects that are on the plate; copies that find no place are dropped.
@@ -219,20 +223,25 @@ public:
     // offset in mm, rotation in radians (XYZ euler angles), scale factors.
     void set_instance_transform(int object_index, int instance_index, const double offset[3], const double rotation[3],
                                 const double scale[3]);
-    // Assigns a filament (1-based) to the whole object (part_index < 0) or to a single part.
+    // Assigns a filament (1-based) to the whole object (part_index < 0) or to a single part. This belongs to the
+    // object, so its copies on all plates print with it.
     void set_object_filament(int object_index, int part_index, int filament);
-    // Rotates all copies of the object around a plate axis (0 = X, 1 = Y, 2 = Z) and puts it back onto the bed.
+    // Rotates the copies of the object on the current plate around a plate axis (0 = X, 1 = Y, 2 = Z) and puts them
+    // back onto the bed. Its copies on other plates stay as they are. Error if it has no copy on the current plate.
     void rotate_object(int object_index, int axis, double angle_rad);
-    // Puts the object back onto the bed after it has been rotated or scaled.
+    // Puts the copies of the object on the current plate back onto the bed after they have been rotated or scaled.
+    // Error if it has no copy on the current plate.
     void drop_to_bed(int object_index);
-    // Lays the object onto the face that is best suited for printing.
+    // Lays the object onto the face that is best suited for printing. This turns the object itself (as Bambu Studio
+    // turns every copy of the object), so its copies on all plates; they keep their places.
     void auto_orient(int object_index);
     // Distributes the objects of the current plate over it. Returns false if they do not all fit.
     bool arrange();
 
     // --- plates --------------------------------------------------------------------------
     // Plates count from 0 here (the plates of a project file in open_file() / import_pending() count from 1).
-    // Every copy of an object lies on one plate; all functions above act on the current plate.
+    // Every copy of an object lies on one plate; the functions above act on the current plate, except where they say
+    // otherwise (what belongs to an object itself: its filament and its orientation).
     // {"current_plate": 0, "max_plates": 36, "plates": [{"index": 0, "name": "", "objects": 2, "instances": 3,
     //  "filaments": [1, 2], "all_inside": true, "wipe_tower": {...} | null, "sliced": false, "summary": null}]}
     // "objects" counts the objects with a copy on the plate, "instances" the copies. "sliced" is true for the plate
@@ -252,14 +261,16 @@ public:
     // what fits nowhere lies beside that plate. The current plate stays the same. Returns the plate.
     int move_to_plate(int object_index, int instance_index, int plate);
     // Distributes the objects of all plates over the plates like Bambu Studio's "arrange all plates": the first plate
-    // is filled first, what does not fit goes on to the next plates, with new plates as needed (up to 36). Plates that
+    // is filled first, what does not fit goes on to the next plates, with new plates as needed (up to 36). Every plate
+    // keeps room for the prime tower that all objects together need, in the place that the plate has for it. Plates that
     // are empty afterwards are removed, except the first one (the current plate then follows the rule of
     // remove_plate(); otherwise it keeps its index). What fits on no plate lies beside its plate.
     // Returns false if something fits on no plate.
     bool arrange_all();
     // Moves the copies that lie completely beside the current plate (those that found no place there, e.g. on an
-    // import) onto new plates after the last one, arranged as by arrange_all(). The current plate stays the same.
-    // Returns the number of new plates.
+    // import) onto new plates after the last one, arranged as by arrange_all() (with room for the prime tower that
+    // these copies need together, if they need one). The current plate stays the same. Returns the number of new
+    // plates.
     int move_outside_to_new_plates();
     // A picture of the plate with the copies on it in the colours of their filaments: RGBA, 8 bit per channel, top
     // row first. view 0: from the front at an angle, zoomed to the objects; 1: from above, the whole plate.

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 
 #include <boost/format.hpp>
@@ -86,6 +87,37 @@ std::vector<ModelInstance *> Engine::Impl::instances_on(int plate) const
             if (lies_on(inst, plate))
                 out.push_back(inst);
     return out;
+}
+
+std::vector<size_t> Engine::Impl::copies_on(const ModelObject &object, int plate) const
+{
+    std::vector<size_t> out;
+    for (size_t i = 0; i < object.instances.size(); ++i)
+        if (lies_on(object.instances[i], plate))
+            out.push_back(i);
+    return out;
+}
+
+std::vector<size_t> Engine::Impl::copies_on_current_plate(const ModelObject &object) const
+{
+    std::vector<size_t> out = copies_on(object, CURRENT_PLATE);
+    if (out.empty())
+        throw Error("The object has no copy on the current plate");
+    return out;
+}
+
+void Engine::Impl::drop_copies_to_bed(ModelObject &object, int plate)
+{
+    const std::vector<size_t> copies = copies_on(object, plate);
+    if (copies.empty())
+        return;
+    double min_z = std::numeric_limits<double>::max();
+    for (size_t i : copies)
+        min_z = std::min(min_z, object.get_instance_min_z(i));
+    if (min_z != 0.)
+        for (size_t i : copies)
+            object.translate_instance(i, -min_z * Vec3d::UnitZ());
+    object.invalidate_bounding_box();
 }
 
 void Engine::Impl::erase_plate(int plate)

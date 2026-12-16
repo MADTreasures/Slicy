@@ -607,6 +607,27 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
                 other_plates.hidden.push_back(instance);
             }
 
+    // Height ranges are printed with a layer height that the nozzles printing them can print (see
+    // fit_layer_ranges()); the objects keep the heights that their author gave them.
+    struct FittedRanges
+    {
+        std::vector<std::pair<ModelObject *, t_layer_config_ranges>> authored;
+        ~FittedRanges()
+        {
+            for (auto &[object, ranges] : authored)
+                object->layer_config_ranges = std::move(ranges);
+        }
+    } fitted_ranges;
+    for (ModelObject *object : d.model.objects) {
+        if (object->layer_config_ranges.empty() || d.copies_on(*object, d.current_plate).empty())
+            continue;
+        t_layer_config_ranges ranges = object->layer_config_ranges;
+        if (!d.fit_layer_ranges(*object, ranges))
+            continue;
+        fitted_ranges.authored.emplace_back(object, std::move(object->layer_config_ranges));
+        object->layer_config_ranges = std::move(ranges);
+    }
+
     // From here on cancel() has something to stop.
     {
         std::lock_guard<std::mutex> lock(d.print_mutex);

@@ -49,12 +49,12 @@ class EngineSession internal constructor() {
      * layer height), for every filament the preset of the same material, the changed settings that still apply, the
      * colours and the objects. Filaments of the main nozzle stay on the main nozzle. With another nozzle size the
      * settings that depend on it (layer heights, line widths) are dropped from the process and from objects and parts;
-     * a height range of an object keeps its layer height where the new nozzles can print it, otherwise the layer
-     * height is brought into the limits of the printer for them ([Scene.rangeChanges] lists what changed). Objects
-     * that are not on their plate anymore, or not where their nozzles reach, are put back onto it, plate by plate (the
-     * layout of the plate is centred or, if that is not enough, arranged anew); what fits nowhere lies beside the
-     * plate, see [Scene.allInside] and [ScenePlate.allInside]. An object that is only too tall stays where it is. The
-     * result of the last slice is dropped.
+     * height ranges of objects keep their own layer height, as in Bambu Studio ([Scene.rangeChanges] lists those that
+     * the slice prints with another one because the nozzles cannot print theirs). Objects that are not on their plate
+     * anymore, or not where their nozzles reach, are put back onto it, plate by plate (the layout of the plate is
+     * centred, with a prime tower that the author of a project placed, or, if that is not enough, arranged anew); what
+     * fits nowhere lies beside the plate, see [Scene.allInside] and [ScenePlate.allInside]. An object that is only too
+     * tall stays where it is. The result of the last slice is dropped.
      */
     fun selectPrinter(name: String) = NativeEngine.nativeSelectPrinter(name)
 
@@ -128,14 +128,15 @@ class EngineSession internal constructor() {
      * Puts the file read by [openFile] onto the current plate. The objects of a project keep their layout where it
      * suits the selected printer (on the plate, where their nozzles reach, clear of the places the printer needs for
      * itself), otherwise they are arranged anew. Objects of a project for another nozzle size lose their own layer
-     * heights and line widths, and the layer heights of their height ranges are brought into the limits of the nozzle
-     * (see [selectPrinter]). Filaments and settings of a project are only taken over when the scene is empty.
+     * heights and line widths; their height ranges keep theirs (see [selectPrinter]). Filaments and settings of a
+     * project are only taken over when the scene is empty.
      *
      * With [ImportOptions.keepPlates] the plates of a project become plates of the scene, with their names and the
      * objects on the plate where the author put them: they replace the plates of an empty scene and are added after
      * the last plate otherwise ([EngineException.TOO_MANY_PLATES], and nothing imported, if that would make more than
-     * [MAX_PLATES]). The first of them becomes the current plate. A file without plates of its own (plain geometry,
-     * a 3MF of another program) goes onto the current plate as without the option.
+     * [MAX_PLATES]). The first of them becomes the current plate. On a plate of the same size as in the file every
+     * plate keeps the place of its prime tower. A file without plates of its own (plain geometry, a 3MF of another
+     * program) goes onto the current plate as without the option.
      */
     fun importPending(options: ImportOptions = ImportOptions()): Scene = Scene.parse(NativeEngine.nativeImportPending(options.toJson()))
 
@@ -148,7 +149,10 @@ class EngineSession internal constructor() {
 
     fun objectMesh(objectIndex: Int): MeshData = NativeEngine.nativeObjectMesh(objectIndex)
 
-    /** Removes the object with its copies on all plates. */
+    /**
+     * Removes the copies of the object on the current plate; the object itself goes with its last copy (the indices
+     * of the objects after it shift down then). [EngineException] if it has no copy on the current plate.
+     */
     fun removeObject(objectIndex: Int) = NativeEngine.nativeRemoveObject(objectIndex)
 
     /**
@@ -166,16 +170,27 @@ class EngineSession internal constructor() {
             doubleArrayOf(offset.x, offset.y, offset.z, rotation.x, rotation.y, rotation.z, scale.x, scale.y, scale.z),
         )
 
-    /** Assigns a filament (1-based) to the whole object ([partIndex] < 0) or to one part. */
+    /**
+     * Assigns a filament (1-based) to the whole object ([partIndex] < 0) or to one part. This belongs to the object, so
+     * its copies on all plates print with it.
+     */
     fun setObjectFilament(objectIndex: Int, partIndex: Int, filament: Int) =
         NativeEngine.nativeSetObjectFilament(objectIndex, partIndex, filament)
 
-    /** Turns all copies around a plate axis (0 = X, 1 = Y, 2 = Z) and puts the object back onto the bed. */
+    /**
+     * Turns the copies of the object on the current plate around a plate axis (0 = X, 1 = Y, 2 = Z) and puts them back
+     * onto the bed; its copies on other plates stay as they are. [EngineException] if it has no copy on the current
+     * plate.
+     */
     fun rotateObject(objectIndex: Int, axis: Int, angleRad: Double) = NativeEngine.nativeRotateObject(objectIndex, axis, angleRad)
 
+    /** Puts the copies of the object on the current plate back onto the bed. [EngineException] if there are none. */
     fun dropToBed(objectIndex: Int) = NativeEngine.nativeDropToBed(objectIndex)
 
-    /** Lays the object onto the face that suits printing best. */
+    /**
+     * Lays the object onto the face that suits printing best. This turns the object itself (as Bambu Studio turns every
+     * copy of it), so its copies on all plates; they keep their places.
+     */
     fun autoOrient(objectIndex: Int) = NativeEngine.nativeAutoOrient(objectIndex)
 
     /** Distributes the objects of the current plate over it. False if they do not all fit. */
@@ -212,7 +227,8 @@ class EngineSession internal constructor() {
     /**
      * Distributes the objects of all plates over the plates like Bambu Studio's "arrange all plates": the first plate
      * is filled first, what does not fit goes on to the next plates, with new plates as needed (up to [MAX_PLATES]).
-     * Plates that are empty afterwards are removed, except the first one (the current plate then follows the rule of
+     * Every plate keeps room for the prime tower that all objects together need, in the place that the plate has for
+     * it. Plates that are empty afterwards are removed, except the first one (the current plate then follows the rule of
      * [removePlate]; otherwise it keeps its index). What fits on no plate lies beside its plate. False if something
      * fits on no plate.
      */
@@ -220,8 +236,9 @@ class EngineSession internal constructor() {
 
     /**
      * Moves the copies that lie completely beside the current plate (e.g. those that found no place there when a file
-     * was added) onto new plates after the last one, arranged as by [arrangeAll]. The current plate stays the same.
-     * Returns the number of new plates.
+     * was added) onto new plates after the last one, arranged as by [arrangeAll] (with room for the prime tower that
+     * these copies need together, if they need one). The current plate stays the same. Returns the number of new
+     * plates.
      */
     fun moveOutsideToNewPlates(): Int = NativeEngine.nativeMoveOutsideToNewPlates()
 
