@@ -1,0 +1,489 @@
+{
+ "step": "E3a",
+ "impl": {
+  "summary": "Step E3a is done in the PAINT tree (/home/user/Slicy/.work/painttree, branch work/paint, HEAD still 9516bb9, nothing committed). The engine can now paint colours, supports and seams on the model parts of an object, using Bambu Studio's own TriangleSelector and FacetsAnnotation. It has a session API, picking, strokes, undo/redo/clear and incremental display data. The work is exposed through C++ (slicy_core.hpp), JNI, Kotlin (:engine) and CLI commands. Nothing ran on a phone. The ARM build was run only under qemu-aarch64-static.\n\nINCIDENT, my fault, please read: one of my test runs deleted the shared printer profiles that every agent uses. In run E3a-engine-test-5, the cleanup I had added to PaintTest (@AfterClass with Kotlin File.deleteRecursively on the work directory) went through the link <work>/cli-data/system -> /home/user/Slicy/native/.work/resources/profiles. That link is made by Engine::initialize. The cleanup deleted all 2862 files under /home/user/Slicy/native/.work/resources/profiles at 11:13:08 UTC. I restored them at 11:24:39 UTC from MAIN's app/src/main/assets/engine-resources.zip, which was made in the same bundle-resources.py run (08:34:33) and is identical to the PAINT copy. Two checks confirm the restore: the archive's checksum, computed the way bundle-resources.py does it, equals its .version file (9d7d8169d3693ebe), and the 12 files that were not deleted are byte-identical to their archive entries. After the restore, the whole directory (2874 files) has checksum 9d7d8169d3693ebe again. I checked once more after the final test run: MATCH. Script: /tmp/claude-0/s/909065034985/scratchpad/agents/E3a/restore_profiles.py. The cleanup now deletes only plain files at the top of the work directory and never follows links (Files.isRegularFile with NOFOLLOW_LINKS). Engine tests or slicy_cli runs by other agents between 11:13:08 and 11:24:39 UTC that used that resources directory may have failed with \"Printer profiles not found\" and should be re-run.\n\nDONE MEANS\n1. :engine:test, final run (log /tmp/claude-0/s/909065034985/scratchpad/work/E3a-engine-test-6.log, 11:25-11:26 UTC, after the last source change and the last host and Android builds): 63 tests, 0 failures, 0 errors, 0 skipped. That is EngineTest 13 + PrinterModelsTest 30 (both unchanged from the base) + PaintTest 20 (new).\n2. Host build: build-host.sh with SLICY_BUILD_DIR=.../host-paint JOBS=2, final run logs/host-build-4.log, exit 0 (10:38-10:40). libslicy.so 28,782,408 bytes, sha256 07564c8dd62ff0dc786b14d74a6d64bac17ca7ba27790067db50a79426b16911. slicy_cli 29,075,680 bytes, sha256 4dc35e1ced4a8bd3c92bd19d8470f9889533756eced4556c2f9efa5da492afc6. All native sources are older than these files.\n3. Android build: build-android.sh with SLICY_BUILD_DIR=.../android-paint JOBS=2. The full first build (logs/android-build-1.log, 10:32-11:08) ended with exit 0. An incremental build with the final sources (logs/android-build-2.log, 11:09-11:10) also ended with exit 0. It installed app/src/main/jniLibs/arm64-v8a/libslicy.so: 16,090,976 bytes, 11:10:26 UTC, sha256 fe4ac2fe70ce0bb7fc30c6cd853637608e49e310e01b9604eca4022b8f71ed64 (version 1 was 15,898,624 bytes, 09:34:58). That file is skip-worktree. Its 287 imported symbols are exactly the list of the version 1 library (diff empty), with no socket or network functions. It exports JNI_OnLoad. The ARM slicy_cli run under qemu-aarch64-static gives byte-identical output to the PC slicy_cli for a 21-line painting script (qemu/run.sh, host.txt == arm.txt).\n4. Additive API: git diff 9516bb9 -- NativeEngine.kt slicy_jni.cpp shows 2 files, 153 insertions(+), 0 deletions; no line is removed or changed (additive.diff). The JNI table grows by 11 entries, all at the end.\n5. JSON of the base binary against the new binary for the same inputs (compare_json.py; output compare-2.txt, RESULT: \"the new output only adds keys\"). catalog, models and every import-info (project file, cube, T shape, painted project) are identical. Scenes (from import and scene) differ only by the added keys objects[].paint, objects[].parts[].paint and paint_session. Mesh statistics are identical, including the colour regions of the painted project.\n6. :app:compileDebugUnitTestKotlin passes (E3a-app-compile-2.log, BUILD SUCCESSFUL). It needed ANDROID_HOME=/opt/android-sdk because the PAINT tree has no local.properties: E3a-app-compile-1 failed with \"SDK location not found\".\n7. sha256sum /home/user/Slicy/native/.work/build/host-paint/libslicy.so = 07564c8dd62ff0dc786b14d74a6d64bac17ca7ba27790067db50a79426b16911.\n\nAPI FOR THE APP (Kotlin, EngineSession; on the engine thread like every other engine call)\nSession\n- beginPainting(objectIndex, kind: PaintKind): PaintSessionInfo. Opens the session and loads the paint already on the object.\n- endPainting(apply): Boolean. apply=true writes the paint into the parts' FacetsAnnotations; if anything changed it drops the last slice result (and places the wipe tower again for colours). apply=false leaves the object untouched. Returns true only if the object changed; without a session it returns false.\n- paintHover(copy, ray): PaintHit. Changes nothing.\n- paintStroke(copy, rays: List<Ray>, brush) and paintStroke(copy, ray, brush): PaintHit. Opens the stroke if needed; returns the hit of the last sample. changed = this call changed paint.\n- endStroke(): Boolean. Finger up: the stroke becomes one undo step if it changed anything.\n- paintUndo(), paintRedo(), paintClear(): Boolean. All three close an open stroke first. Clear removes all paint of the session's kind from all parts as one undo step.\n- paintState(): PaintSessionInfo?. Null without a session.\n- paintDisplay(since = 0): PaintData.\n- objectPaint(objectIndex, kind: PaintKind? = null): PaintData. Paint stored in the object, all kinds when kind is null; not the open session.\n\nTypes (Painting.kt)\n- PaintKind: COLOR(0, \"color\"), SUPPORT(1, \"support\"), SEAM(2, \"seam\").\n- PaintState: NONE=0 erases. Colour states are filament numbers 1..n (n = project filaments = PaintSessionInfo.maxState, at most 96, the engine's filament limit); 0 means the part's own filament. Support and seam use ENFORCER=1 and BLOCKER=2.\n- PaintTool: CIRCLE(0), SPHERE(1), TRIANGLE(2).\n  - CIRCLE: a cylinder of radius r around the view ray; it paints the connected facets inside it that face the camera.\n  - SPHERE: a ball of radius r around the hit; it paints the connected surface inside the ball, also surface that faces away.\n  - TRIANGLE: paints the leaf triangle under the point (the whole mesh triangle if it was never split); the radius is ignored.\n- Ray(origin, direction): the direction may have any non-zero length.\n- Brush(tool, radius mm, state), with RADIUS_MIN 0.4, RADIUS_MAX 8.0, RADIUS_DEFAULT 1.0 (Bambu Studio's brush values; its step is 0.2). The engine accepts 0.05..100 (radiusMin and radiusMax in PaintSessionInfo).\n- PaintHit(hit, part, facet, state, point, normal, objectPoint, changed, revision). Without a hit: part = facet = -1.\n- PaintSessionInfo(objectIndex, kind, maxState, parts = [PaintSessionPart(index, name, triangles, firstChunk, chunks)], chunks, revision, canUndo, canRedo, undoSteps, redoSteps, modified, stroke, radiusMin, radiusMax).\n- PaintKinds(color, support, seam), with .any and contains(kind); PaintKinds.NONE.\n- PaintSessionRef(objectIndex, kind).\n- PaintData(revision, full, chunks: IntArray, 3 per chunk = id, firstVertex, vertexCount; positions: FloatArray xyz; indices: IntArray, 3 per triangle, indexes into this PaintData's positions (subtract chunkFirstVertex for chunk-local buffers); ranges: IntArray, 5 per range = chunk id, kind, state, first index, index count), with accessors. The class is created by JNI; its constructor signature must not change.\n- Scene additions: Scene.paintSession: PaintSessionRef?, SceneObject.paint: PaintKinds, ScenePart.paint: PaintKinds, all defaulted and at the end. SceneObject.painted still means colour paint only.\n- EngineException.PAINT_SESSION = \"paint_session\".\n\nJSON\n- scene: objects[].paint and objects[].parts[].paint = {\"color\": bool, \"support\": bool, \"seam\": bool}; top level \"paint_session\": null | {\"object\": int, \"kind\": \"color\"|\"support\"|\"seam\"}.\n- paint_begin and paint_state: {\"object\", \"kind\", \"kind_index\", \"max_state\", \"parts\": [{\"index\", \"name\", \"triangles\", \"first_chunk\", \"chunks\"}], \"chunks\", \"revision\", \"can_undo\", \"can_redo\", \"undo_steps\", \"redo_steps\", \"modified\", \"stroke\", \"radius_min\": 0.05, \"radius_max\": 100.0}, or null.\n\nJNI (NativeEngine, appended)\n- nativePaintBegin(II)String, nativePaintEnd(Z)Z, nativePaintHover(I[D)[D, nativePaintStroke(I[DIDI)[D (6 doubles per ray), nativePaintStrokeEnd()Z, nativePaintUndo()Z, nativePaintRedo()Z, nativePaintClear()Z, nativePaintState()String, nativePaintDisplay(I)PaintData, nativeObjectPaint(II)PaintData.\n- The hit array has 15 doubles: hit, part, facet, state, point xyz, normal xyz, changed, revision, object point xyz.\n- C++: Engine::paint_begin / paint_end / paint_hover / paint_stroke / paint_stroke_end / paint_undo / paint_redo / paint_clear / paint_state_json / paint_display / object_paint, and the structs PaintHit and PaintData in slicy_core.hpp.\n\nCoordinate spaces, units\n- Everything is in mm.\n- Rays, PaintHit.point and PaintHit.normal are in plate coordinates. The normal is unit length and points out of the part, also on mirrored copies.\n- PaintHit.objectPoint and all PaintData positions are in object coordinates, the space of objectMesh/MeshData: the part (volume) matrix is applied, the copy (instance) matrix is not. Draw paint with the same model matrix as the object's mesh, once per copy. Paint belongs to the object, so every copy shows it.\n- Triangles are counter-clockwise seen from outside (flipped for mirrored parts).\n- The brush radius is in plate mm, as on the desktop: upstream converts it for scaled copies.\n\nSession rules\n- One session at a time. beginPainting while one is open throws PAINT_SESSION. No other call ends a session.\n- Refused with PAINT_SESSION while a session is open: clearScene(), removeObject() (any object), slice(), and setFilaments() with fewer filaments during a colour session.\n- Everything else works: settings, selectPrinter, setFilaments with the same or more filaments, open/import of more objects, copies, setInstanceTransform, rotate, dropToBed, autoOrient, arrange, setObjectFilament, objectMesh, scene. Strokes use the object's transformation at the time of the call. The g-code loader in MAIN is untouched: it neither ends nor is refused by a session.\n- If the object or a part of it disappears or gets another mesh, the next painting call closes the session and throws PAINT_SESSION.\n- Painting calls without a session throw PAINT_SESSION; endPainting returns false and paintState returns null.\n- Bad copy index, tool, radius, state or ray throw ERROR.\n- During a colour session, objectMesh() of that object returns its parts without colours; the session's display data shows the colours.\n\nDisplay protocol\n1. Call paintDisplay(0) once after beginPainting.\n2. After each change call paintDisplay(shownRevision). A PaintHit.revision or PaintSessionInfo.revision above shownRevision means there is new data.\n3. With full=true, drop everything you show first. Otherwise replace only the listed chunks; a listed chunk without ranges has no paint left.\n4. A chunk is up to 2048 mesh triangles of one part, grouped in space. Chunk ids run from 0 to info.chunks-1 and stay fixed during the session; part k owns firstChunk .. firstChunk+chunks-1.\n5. full=true also comes when the part matrices changed (autoOrient turns the parts).\n6. Revisions grow across sessions; a revision of an earlier session gives a full update.\n7. Draw the paint over objectMesh with polygon offset or depth LEQUAL, because the triangles lie in the same plane as the mesh.\n8. After endPainting(true), reload objectMesh (the colours are now in the parts) and objectPaint for support and seam overlays.\n\nUndo\n- One step per stroke (finger down to endStroke) and per clear. A stroke that changes nothing is not a step; a new stroke drops the redo steps.\n- At most 100 steps and 64 MB. Older steps are dropped, and modified then stays true.\n\nImplementation\n- native/src/core/engine_paint.cpp (new). PaintSelector subclasses TriangleSelector to read the facets a cursor reaches, to save and restore the paint of single facets for undo, and for the triangle tool. A compact AABB tree (BVH) per part, built once in paint_begin, picks only front faces and returns the closest hit over all parts.\n- Strokes are drawn with upstream select_patch, using the desktop's cursor factories (SinglePointCursor, and DoublePointCursor capsules between samples). Rays between two samples are filled in every radius/2 mm, and the path is simplified with radius/10 tolerance, so fast moves leave no gaps.\n- Upstream splits triangles down to edges of min(r/5, 0.2) mm and leaves partly covered leaves unpainted, so the painted area is 85-100% of the nominal circle in the tests.\n\nTimings (final run test-6, PC x86-64, load average 0.5-1.9; sphere with 1,310,720 triangles generated in the test; per call)\n- Import of the STL: 7.7 s (earlier runs 7.1-10.4 s).\n- beginPainting: 396 ms, 640 chunks (earlier runs 352-436).\n- paintHover: 0.007 ms (earlier runs 0.006-0.013).\n- Strokes, samples 1 mm apart: circle r=2 1.66 ms per sample (max 29.3); sphere r=2 0.51 ms (max 0.64); triangle 0.01 ms.\n- Strokes, samples 10 mm apart: circle 3.62 ms (max 10.8); sphere 2.68 ms (max 8.4); triangle 0.04 ms.\n- endStroke: 1-2 ms. One more sample plus the incremental display: 0.07-3.75 ms for 1-5 chunks.\n- Full display: 12.0 ms for 40,651 painted triangles.\n- Undo: under 0.1 ms. Apply: 227 ms. objectPaint: 205 ms. objectMesh with colours: 215 ms.\n- Memory (measure_memory.py with slicy_cli, glibc with a fixed mmap threshold): an open session on these 1.31M triangles adds 116 MB resident (193 -> 309 MB). Four strokes add 2 MB more, a full display 5 MB, and endPainting frees it all. A phone will be several times slower.",
+  "files_changed": [
+   "/home/user/Slicy/.work/painttree/native/src/core/engine_paint.cpp (new: sessions, picking tree, strokes, undo, display data, object_paint)",
+   "/home/user/Slicy/.work/painttree/native/src/cli/engine_testing.hpp (new: EngineTesting::save_project, test hook of the CLI only)",
+   "/home/user/Slicy/.work/painttree/native/src/cli/engine_testing.cpp (new: project export with upstream store_bbs_3mf; built into slicy_cli only, not into libslicy.so - nm shows 0 EngineTesting symbols in the host and Android libraries)",
+   "/home/user/Slicy/.work/painttree/native/src/core/slicy_core.hpp (error code doc line, structs PaintHit/PaintData, painting methods after engine_version(), friend struct EngineTesting)",
+   "/home/user/Slicy/.work/painttree/native/src/core/engine_impl.hpp (PaintSession forward declaration, deleter, helper declarations after PendingImport; members paint, paint_revision, refuse_while_painting(), refuse_fewer_filaments() at the end of Engine::Impl)",
+   "/home/user/Slicy/.work/painttree/native/src/core/engine_scene.cpp (scene(): paint per part/object, paint_session; clear_scene/remove_object refuse; object_mesh hides colours of the object of a colour session)",
+   "/home/user/Slicy/.work/painttree/native/src/core/engine_slice.cpp (slice() refuses while painting: 1 line)",
+   "/home/user/Slicy/.work/painttree/native/src/core/engine_presets.cpp (set_filaments refuses fewer filaments in a colour session: 2 lines)",
+   "/home/user/Slicy/.work/painttree/native/src/jni/slicy_jni.cpp (additions only: painting block before #define SLICY_STR, 11 table entries at the end, PaintData class lookup in JNI_OnLoad)",
+   "/home/user/Slicy/.work/painttree/native/src/cli/main.cpp (painting commands paint/hover/stroke/paint-undo/paint-redo/paint-clear/paint-apply/paint-cancel/paint-state/paint-display/object-paint/save-project)",
+   "/home/user/Slicy/.work/painttree/native/CMakeLists.txt (+4 lines: engine_paint.cpp in slicy_core, engine_testing.* in slicy_cli)",
+   "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Painting.kt (new: PaintKind, PaintState, PaintTool, Ray, Brush, PaintHit, PaintSessionPart, PaintSessionInfo, PaintKinds, PaintSessionRef, PaintData)",
+   "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt (EngineSession painting functions after engineVersion)",
+   "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt (11 externals appended, EngineException.PAINT_SESSION)",
+   "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt (ScenePart.paint, SceneObject.paint, Scene.paintSession: defaulted, at the end; parsing)",
+   "/home/user/Slicy/.work/painttree/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PaintTest.kt (new: 20 tests)",
+   "/home/user/Slicy/.work/painttree/app/src/main/jniLibs/arm64-v8a/libslicy.so (build product, skip-worktree: 16,090,976 bytes, 11:10:26 UTC)",
+   "OUTSIDE MY FILES, restoring damage I caused: /home/user/Slicy/native/.work/resources/profiles/** (2862 files deleted by my test cleanup at 11:13:08, rewritten from engine-resources.zip at 11:24:39; directory checksum 9d7d8169d3693ebe = the bundle's .version)"
+  ],
+  "commands_run": [
+   {
+    "command": "cd /home/user/Slicy/.work/painttree && SLICY_WORK_DIR=/home/user/Slicy/native/.work SLICY_BUILD_DIR=/home/user/Slicy/native/.work/build/host-paint JOBS=2 bash native/scripts/build-host.sh (logs /tmp/claude-0/s/909065034985/scratchpad/agents/E3a/logs/host-build-1, -1b (base tree, binaries saved to agents/E3a/base/), -2, -3, -4)",
+    "result": "all exit 0 (host-build-1 was cut off by the background time limit and resumed as 1b); final host-build-4 10:38-10:40: libslicy.so sha256 07564c8dd62ff0dc786b14d74a6d64bac17ca7ba27790067db50a79426b16911"
+   },
+   {
+    "command": "cd /home/user/Slicy/.work/painttree && SLICY_WORK_DIR=/home/user/Slicy/native/.work SLICY_BUILD_DIR=/home/user/Slicy/native/.work/build/android-paint JOBS=2 bash native/scripts/build-android.sh (logs agents/E3a/logs/android-build-1.log, android-build-2.log)",
+    "result": "both exit 0; final install 16,090,976 bytes at 11:10:26, sha256 fe4ac2fe70ce0bb7fc30c6cd853637608e49e310e01b9604eca4022b8f71ed64"
+   },
+   {
+    "command": "llvm-nm -D --undefined-only on the new and the version 1 phone library, diff; llvm-nm -C | grep EngineTesting",
+    "result": "287 imports each, identical lists, no socket/network functions; exports JNI_OnLoad; 0 EngineTesting symbols in host and Android libslicy.so, present in both slicy_cli"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/painttree E3a-engine-test-N :engine:test -PslicyHostLib=/home/user/Slicy/native/.work/build/host-paint -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models --console=plain (N = 1..6)",
+    "result": "1: JUnit rejected test methods returning values (fixed with ': Unit'). 2: 63 run, 1 failed (project test compared against a cube in another place; test fixed). 3 and 4: 63 passed. 5: 34 run, 1 failed - PrinterModelsTest 'Printer profiles not found', caused by my PaintTest cleanup deleting the shared profiles (see summary). 6 (final, 11:25-11:26): 63 tests, 0 failures, 0 errors, 0 skipped"
+   },
+   {
+    "command": "ANDROID_HOME=/opt/android-sdk bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/painttree E3a-app-compile-2 :app:compileDebugUnitTestKotlin --console=plain",
+    "result": "BUILD SUCCESSFUL (E3a-app-compile-1 without ANDROID_HOME: 'SDK location not found', the tree has no local.properties)"
+   },
+   {
+    "command": "git -C /home/user/Slicy/.work/painttree diff $(cat /tmp/claude-0/s/909065034985/scratchpad/brief/bases/E3a) -- engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt native/src/jni/slicy_jni.cpp > agents/E3a/additive.diff; grep '^-'",
+    "result": "only the two '--- a/' headers; 0 removed or changed lines; diffstat 153 insertions(+), 0 deletions"
+   },
+   {
+    "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/E3a/compare_json.py agents/E3a/base/slicy_cli /home/user/Slicy/native/.work/build/host-paint/slicy_cli /home/user/Slicy/native/.work/resources agents/E3a/cmp /home/user/Slicy/.work/painttree/engine/src/test/resources/models",
+    "result": "exit 0, 'RESULT: the new output only adds keys' (agents/E3a/compare-2.txt): catalog, models, import-info SAME; scene documents ONLY ADDED KEYS (paint, parts[].paint, paint_session); mesh SAME"
+   },
+   {
+    "command": "agents/E3a/qemu/run.sh with the host slicy_cli and with qemu-aarch64-static + android-paint/slicy_cli",
+    "result": "both exit 0, 21 output lines each, diff empty (IDENTICAL OUTPUT)"
+   },
+   {
+    "command": "python3 -I agents/E3a/measure_memory.py host-paint/slicy_cli resources agents/E3a/mem/work sphere8.stl",
+    "result": "session +116 MB resident on 1,310,720 triangles, freed on apply (memory-1.txt)"
+   },
+   {
+    "command": "compile_paint.sh / compile_testing.sh: -fsyntax-only -Wall -Wextra on engine_paint.cpp and engine_testing.cpp",
+    "result": "no warnings from our sources (only upstream headers)"
+   },
+   {
+    "command": "python3 -I agents/E3a/restore_profiles.py /home/user/Slicy/app/src/main/assets/engine-resources.zip /home/user/Slicy/native/.work/resources --write",
+    "result": "archive checksum = .version 9d7d8169d3693ebe; 2862 profile files written; disk checksum 9d7d8169d3693ebe MATCH (rechecked after the final test run: MATCH)"
+   }
+  ],
+  "unverified": [
+   "Nothing ran on a phone. The Android library was only built and checked statically; its static slicy_cli ran under qemu-aarch64-static. Phone timings and memory are unknown; the PC numbers are expected to be several times better.",
+   "How the display data looks when drawn: there is no app paint mode yet, so no picture was checked. Z-fighting between the paint and objectMesh is expected without polygon offset.",
+   "Slicing painted objects (colour segmentation, support enforcers/blockers, seam) was not run in this step; the slice proofs are E3b's. The tests only show that the paint reaches the FacetsAnnotations, survives a Bambu Studio project (store_bbs_3mf + import) and matches objectMesh's colour regions.",
+   "The stroke connection was not compared with Bambu Studio's output. It follows the desktop's method (capsule cursors between samples) in 3D, with interpolated rays instead of screen pixels.",
+   "The memory figure comes from a PC with glibc and a fixed mmap threshold; Android's allocator may differ.",
+   "Within this tree no call can change the mesh of an object, so the path that closes a session when a part's mesh changes was not exercised. The vanished-object path is covered only by code review: removeObject is refused while painting."
+  ],
+  "open_issues": [
+   "Shared printer profiles: my test cleanup deleted /home/user/Slicy/native/.work/resources/profiles at 11:13:08 UTC; I restored it at 11:24:39 UTC and verified the checksum. Engine tests or CLI runs of other agents in that window that used this directory may have failed with 'Printer profiles not found' and need a re-run. The cause is fixed: the test's cleanup no longer recurses or follows links.",
+   "Memory: an open session costs about 89 bytes per triangle (116 MB for 1.31M triangles), mostly the upstream TriangleSelector. It is freed when the session ends.",
+   "After the merge with E2a: plate calls that delete objects or move them away should call p->refuse_while_painting() (engine_impl.hpp). Without it, the session is still closed safely at the next painting call, which then throws PAINT_SESSION.",
+   "objectPaint builds a TriangleSelector per call (about 140-205 ms for 1.3M triangles): call it once after endPainting, not every frame.",
+   "The engine accepts brush radii of 0.05..100 mm; the desktop UI limits them to 0.4..8 (Brush.RADIUS_*). The app should clamp them itself.",
+   "scene().paintSession keeps naming the session until the next painting call notices a changed object; no current API can cause that.",
+   "The tests leave /tmp/slicy-paint-test*/data and cli-data, which contain a link to the shared profiles, as EngineTest and PrinterModelsTest do with theirs. Anything that cleans /tmp must not follow links."
+  ],
+  "notes_for_next": [
+   "For the app paint mode (A5a), a typical sequence:\n1. info = beginPainting(obj, kind), then shown = paintDisplay(0).\n2. On every MotionEvent: hit = paintStroke(copy, rays of all historical samples, Brush(tool, r, state)). If hit.revision > shown.revision, fetch paintDisplay(shown.revision) and apply it per chunk.\n3. Finger up: endStroke(). Cursor: paintHover(copy, ray), which costs microseconds and returns point and normal for a brush ring.\n4. Undo/redo/clear, then fetch the display as in step 2.\n5. endPainting(true or false); after applying, reload objectMesh (colours) and objectPaint(obj) for support and seam overlays.\nColour state k = filament k; state 0 erases.",
+   "In a colour session, objectMesh(obj) returns the plain parts; the colours come only from paintDisplay. Draw the paint triangles after the mesh with the same model matrix, using polygon offset or depth LEQUAL.",
+   "The CLI drives painting from the shell, with rays written as 'ox,oy,oz,dx,dy,dz' in plate coordinates. Example: slicy_cli --resources R --data D printer 'Bambu Lab H2D 0.4 nozzle' add cube.stl paint 0 color stroke 0 circle 2 2 168,160,100,0,0,-1 182,161,100,0,0,-1 paint-display 0 paint-apply object-paint 0. save-project <file.3mf> (test hook, CLI only) writes a Bambu Studio project with store_bbs_3mf.",
+   "Merge points with E2a (MAIN), all additive blocks:\n- slicy_jni.cpp: painting functions before '#define SLICY_STR'; 11 entries after nativeSetNozzleCount at the end of kMethods; the PaintData lookup after the existing class lookups in JNI_OnLoad.\n- NativeEngine.kt: externals after nativeSetNozzleCount.\n- engine_impl.hpp: after PendingImport, and at the end of Engine::Impl.\n- engine_scene.cpp: in scene(), clear_scene(), remove_object() and object_mesh().\n- engine_slice.cpp: Engine::slice.\n- engine_presets.cpp: Engine::set_filaments.\n- CMakeLists.txt: target_sources lines after slicy_core's link line and in the slicy_cli block.\n- slicy_core.hpp: error-code comment, structs before class Engine, the painting block after engine_version(), the friend line.\n- SlicerEngine.kt: the painting block after engineVersion.",
+   "For E3b (fill tools, per-kind rules, slice proofs): PaintSelector in engine_paint.cpp subclasses TriangleSelector. Seed fill and bucket fill can be added as further tools in paint_stroke. Record undo the way Painter::apply does: the facet_bits of every original facet that will change before the call, then compare after it. RevisionMark.touch(chunk_of[facet]) for display updates.",
+   "Scratch tools, kept in /tmp/claude-0/s/909065034985/scratchpad/agents/E3a/:\n- compare_json.py: base vs new JSON (output compare-2.txt).\n- measure_memory.py: memory-1.txt.\n- qemu/run.sh: host and ARM output in host.txt and arm.txt.\n- restore_profiles.py: checks or restores the shared profiles against engine-resources.zip and its .version.\n- additive.diff, android/imports-*.txt.\n- base/: the base binaries libslicy.so and slicy_cli built from 9516bb9."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "Undo and stroke memory is undercounted and not bounded; the engine accepts a 100 mm brush, so one stroke can use hundreds of MB on big meshes",
+   "evidence": "(1) engine_paint.cpp:600-609 step_bytes adds `sizeof(FacetRecord) + (r.before.size() + r.after.size()) / 8`. It counts the 88-byte record plus bits/8. It does not count the heap word that each of the two std::vector<bool> allocates (at least a 32-byte malloc chunk each), nor the push_back capacity slack of `changed` in finish_stroke (636-644). The real cost per changed facet is about 150-240 B, against 89 B counted. So HISTORY_BYTES = 64 MB (line 45) really allows about 110-170 MB. The report's claim 'at most 100 steps and 64 MB' does not hold. (2) Painter::apply (931-946) calls remember() at 938 for every REACHED facet, before select_patch at 940. remember() (919-929) adds a FacetRecord plus an unordered_map node for each one. So an open stroke holds about 200-270 B for every facet the brush passed over, changed or not, until endStroke. stroke_facets.clear() (635) keeps the bucket array for the rest of the session. (3) RADIUS_MAX = 100 mm (line 40, checked at 1170) and session_json publishes radius_max 100 (596). An app that sizes its slider from PaintSessionInfo.radiusMax can send it. One sphere dab at r=100 on the 1,310,720-triangle test sphere (radius 50) reaches every facet: roughly 1.3M x 270 B = about 350 MB during the call. The history step adds about 200 MB more, and it is never trimmed because push_history keeps the newest step (`while (s.undo.size() > 1 && ...)`). All of this is on top of the 116 MB session. (4) The memory proof (agents/E3a/memory-1.txt, '+2 MB') used only four small strokes (r <= 3, 25 rays). theHistoryIsBounded checks only the 100-step limit. Nothing measures a long r=8 stroke or a full history on the 1.3M mesh.",
+   "suggestion": "Call remember() only for facets whose bits changed. Keep the pre-patch bits in the scratch `before` buffer and move them into the record after the comparison. The first-change rule still holds, because an unchanged facet still has its stroke-start bits. Store the bits of a step in one packed buffer (offset and length per record) instead of two vector<bool> per record, and count capacity()*sizeof plus the heap actually used. Free the map buckets at the end of a stroke (swap with an empty map). Lower the engine's radius limit to a safe value (for example 8-20 mm), or publish a safe radius_max. Add to the report a measurement of a long r=8 stroke and of a full history on the 1.3M sphere."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "Display protocol: when part matrices change, full=true comes without a revision bump and depends on hidden per-call state",
+   "evidence": "paint_display (engine_paint.cpp:1300-1323) computes `full = since < s.first_revision || matrices.size() != s.shown.size()` plus a comparison with s.shown. It then sets `out.revision = p->paint_revision;` (1312) and `s.shown = std::move(matrices);` (1321). auto_orient (engine_scene.cpp:1429-1442) changes the volume matrices but not paint_revision. The report's protocol rule 2 ('A PaintHit.revision or PaintSessionInfo.revision above shownRevision means there is new data') therefore never fires after autoOrient: an app that follows it draws the paint in the old part orientation until the next stroke. The test autoOrientationResendsTheTurnedPaint (PaintTest.kt:767-769) calls paintDisplay unconditionally and does not check the revision. The result also does not depend only on `since`: if a first paintDisplay result is discarded, a second paintDisplay(shown) returns full=false, although the data on screen is stale.",
+   "suggestion": "When a painting call finds volume matrices that differ from the recorded ones, bump p->paint_revision once, store it as s.geometry_revision, and record the matrices. Use full = since < max(first_revision, geometry_revision), so the result is a pure function of `since`. Then the revision rule alone is enough; update the protocol text for A5a. At least, document that paintDisplay must be called after any call that can turn parts (autoOrient)."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "Undo and modified flags are true during a stroke that changes nothing; paintState hides a stale session; setFilaments(\"[]\") reports the wrong error",
+   "evidence": "session_json 589/593: `out[\"can_undo\"] = !s.undo.empty() || (s.stroking && !s.stroke.facets.empty());` and `modified` is computed the same way. stroke.facets holds a record for every reached facet (936-938). So brushing over facets that already have the state reports can_undo=true and modified=true. After endStroke, finish_stroke (637-643) drops the empty step and both turn false again, so undo buttons flicker. paint_state_json (1285-1298) catches the Error from live_session and returns \"null\" after closing the session. The report says instead that the next painting call 'closes the session and throws PAINT_SESSION'. engine_presets.cpp:1147-1148 refuses before validating the list, so setFilaments(\"[]\") during a colour session raises paint_session instead of 'At least one filament is required' (1155).",
+   "suggestion": "Keep a stroke_changed flag, set when RevisionMark touches a chunk during the open stroke, and base can_undo and modified on it. Document that paintState returns null and ends a session whose object changed, or make it throw like the other calls. Validate the filament list before refuse_fewer_filaments."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "No explicit stroke start: a missed endStroke joins the next gesture to the previous one",
+   "evidence": "paint_stroke (engine_paint.cpp:1182-1188) resets has_last only when no stroke is open or when the copy, tool, radius or state changes. Suppose the app misses endStroke (MotionEvent.ACTION_CANCEL, an exception between samples, pause in mid-gesture). Then the first sample of the next finger-down is joined to the last point of the old gesture: path = [s.last, fill_between..., cur] in paint_to (780-808), and connect/capsule (841-857) paints a line across the model. That line is also merged into the same undo step.",
+   "suggestion": "Add a 'first sample' flag to paintStroke (or a beginStroke call) that closes an open stroke and clears has_last, or treat a new DOWN as an implicit endStroke. Document for A5a that endStroke must be called on ACTION_UP and on ACTION_CANCEL."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "Risky transform paths are not tested: brush radius on a scaled copy, non-uniform scale, mirrored part matrix, the 64 MB bound",
+   "evidence": "raysFollowScaledRotatedAndMirroredCopies (PaintTest.kt:345-379) only calls paintHover on the 1.5x copy. Its only stroke is on the mirrored copy and checks `area(stored, BLOCKER) > 10.0`. No test paints through a scaled copy and checks the report's claim 'The brush radius is in plate mm ... upstream converts it for scaled copies'. No test uses a non-uniformly scaled copy, although setInstanceTransform accepts one. In that case upstream's Cursor switches to world-space tests and split_triangle measures edges in world space, which is a separate code path. No test covers a part whose volume matrix mirrors (the DisplayWriter winding flip), and none checks the 64 MB history bound. paintSurvivesPrinterChangesCopiesAndTransformations (923) uses a uniform scale of 2 for hover only.",
+   "suggestion": "Add tests: (a) a circle stroke with r=2 through the 1.5x copy, with the object-space area within 0.85..1.0 of pi*(2/1.5)^2; (b) a copy scaled (2,1,1): hit point, normal, and a painted extent within r plate mm along both axes; (c) a part with a mirrored volume matrix whose display triangles are counter-clockwise from outside; (d) the byte bound of the history, together with the fix in E3a-R1."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "Colour states above the filament count: display data passes them through, objectMesh clamps them",
+   "evidence": "object_mesh (engine_scene.cpp:1309-1313) maps state t to `std::clamp(int(t), 1, n)`. The DisplayWriter keeps every state up to STATE_LIMIT = 96 (engine_paint.cpp:989), and object_paint does the same. setFilaments outside a session lowers the count without remapping painted states (engine_presets.cpp never touches mmu_segmentation_facets), and project files can carry such states. So paintDisplay and objectPaint can return states above PaintSessionInfo.maxState, and for those regions they disagree with objectMesh's colour. Spec item 4 asks that object_mesh's colour regions stay consistent with the display data.",
+   "suggestion": "Either clamp the same way in DisplayWriter and object_paint, or document for A5a that a state above maxState is drawn as filament maxState, as objectMesh does. Proper remapping when filaments are removed belongs to E3b's per-kind rules; record it there."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "Merge hazards with E2a: remove_plate deletes objects, and the session helpers compare raw pointers",
+   "evidence": "MAIN's Engine::remove_plate (native/src/core/engine_plates.cpp:267-285) deletes copies and whole objects, and MAIN's set_instance_count deletes copies. In E3a, paint_session_json and paint_hides_colors (engine_paint.cpp:1052-1068) recognise the session object by pointer only (object_index_of, `session->object == object`) and ignore the stored object_id. Suppose an object is deleted and a new one is allocated at the same address. Until the next painting call, scene().paint_session then names the wrong object and objectMesh hides that object's colours. live_session (543) checks the id; these helpers do not. (MAIN's slice_fingerprint already hashes the facet annotation timestamps, so apply and plate caching fit together.)",
+   "suggestion": "In the merge, call p->refuse_while_painting() in remove_plate and in any other E2a call that deletes objects. In both helpers, also compare session->object_id with object->id()."
+  },
+  {
+   "id": "R8",
+   "severity": "minor",
+   "title": "Profile deletion incident: the restore is verified, but it broke another agent's run and links into the shared profiles remain in /tmp",
+   "evidence": "I compared /home/user/Slicy/app/src/main/assets/engine-resources.zip with /home/user/Slicy/native/.work/resources: 2874 entries, 0 missing, 0 different, 0 extra; .version is 9d7d8169d3693ebe. The restore is exact. Collateral damage: /tmp/claude-0/s/909065034985/scratchpad/work/E2a-review-engine-test.log (11:15:15) shows 'EngineTest > classMethod FAILED ... Printer profiles not found in /home/user/Slicy/native/.work/resources' and '3 tests completed, 3 failed'. The E2a reviewer then switched to a private copy (agents/E2a-review/resources), and E2a-review-engine-test2.log passed. No other log in the scratchpad from that time has the error. The new cleanup (PaintTest.kt:73) no longer follows links, but two leftover directories still hold /tmp/slicy-paint-test*/data/system and cli-data/system -> /home/user/Slicy/native/.work/resources/profiles.",
+   "suggestion": "Orchestrator: do not count E2a-review-engine-test.log against E2a. Tests: in @AfterClass, delete the data/system and cli-data/system links themselves (Files.deleteIfExists on the link), or run the test engine on a private copy of the resources, so that no links into the shared tree stay in /tmp."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "Picking misses axis-aligned rays that lie exactly on the max plane of a BVH box (edges and corners on the +x/+y/+z side)",
+   "evidence": "Root cause in native/src/core/engine_paint.cpp, FacetTree::intersect. Line 348: `inv[k] = 1. / (std::abs(dir[k]) > 1e-300 ? dir[k] : (dir[k] < 0. ? -1e-300 : 1e-300));`. Lines 352-359: `b = (node.hi[k] - origin[k]) * inv[k]` ... `t1 = std::min(t1, b); if (t0 > t1) return false;`. When dir[k] == 0 and origin[k] == hi[k], b = 0, so t1 is clamped to 0. The next axis then has a positive entry parameter and rejects the box. When origin[k] == lo[k], a = 0, which does no harm. So the misses happen only on max planes. CLI reproduction (host-paint slicy_cli): `--quiet printer 'Bambu Lab H2D 0.4 nozzle' add cube20.stl paint 0 color hover 0 <ray>...` (the cube spans x 165..185, y 150..170, z 0..20). These rays HIT: 165,160,100,0,0,-1 -> (165,160,20) n=(0,0,1); 175,150,100,0,0,-1 -> (175,150,20); 184.999999,160,100,0,0,-1 -> (185,160,20); 300,160,0,-1,0,0 -> (185,160,0) n=(1,0,0); 175,0,0,0,1,0 -> (175,150,0). These rays MISS (hit:false, part -1): 185,160,100,0,0,-1; 175,170,100,0,0,-1; 185,170,100,0,0,-1 (corner); 300,160,20,-1,0,0 (top edge of the x=185 face); 175,0,20,0,1,0 (top edge of the front face); 185,300,10,0,-1,0. `stroke 0 circle 2 1 185,160,100,0,0,-1` then gives paint-state modified:false: a 2 mm brush centred on the edge paints nothing, where it should paint a half disc on the top face. The same misses showed in a Kotlin probe (paintHover/paintStroke with Ray(Vec3(185.0,160.0,100.0),Vec3(0.0,0.0,-1.0)) and so on). PaintTest has no edge or corner rays (raysHitTheFacesOfTheCube uses face centres only). Impact: a wrong result in the core picking function. It needs an exactly zero direction component, so it shows up with axis-aligned views and axis-aligned test rays. Tests by E3b and A5a that use down() rays at model edges will hit it.",
+   "suggestion": "In `enter`, treat a zero direction component explicitly: `if (dir[k] == 0.) { if (origin[k] < lo[k] || origin[k] > hi[k]) return false; continue; }`. Only compute the slab for non-zero components, and drop the 1e-300 substitution. Add PaintTest cases: axis-aligned rays from above and from the sides onto all 12 cube edges and the 8 corners, on both the min and the max side. Expect hit=true with the face normal of the face hit from the front. Also add a stroke at Ray((185,160,100),(0,0,-1)) and expect changed=true."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "Revision does not grow when the part matrices change (autoOrient), which contradicts display protocol rule 2",
+   "evidence": "engine_paint.cpp:1300-1322 (paint_display): `full` comes from comparing the current volume matrices with s.shown, but `out.revision = p->paint_revision` and nothing increments the revision. auto_orient does not touch paint_revision either. CLI probe with a 30x20x6 box tilted 35 degrees (/tmp/claude-0/s/909065034985/scratchpad/agents/E3a-review/orient/box.stl): `paint 0 color stroke 0 circle 3 2 175,160,100,0,0,-1 paint-display 0 paint-state orient 0 paint-state paint-display 2 paint-display 2` gives revision 2 before orient, paint-state revision still 2 after orient, the first paint-display 2 -> full:true with the rotated data, the second -> full:false. The report's rule 2 says 'A PaintHit.revision or PaintSessionInfo.revision above shownRevision means there is new data'. An app that polls by revision never refetches after autoOrient and draws the paint in the old part orientation over the re-oriented objectMesh. PaintTest.autoOrientationResendsTheTurnedPaint calls paintDisplay unconditionally, so it does not catch this.",
+   "suggestion": "When the volume matrices of the session's parts change, increment p->paint_revision and mark all chunks: either from a hook called by auto_orient and any future call that changes volume matrices (E2a plate operations), or lazily in live_session by comparing the matrices. Then PaintSessionInfo.revision and the next PaintHit.revision exceed shownRevision. Extend the autoOrient test: assert paintState()!!.revision > first.revision before calling paintDisplay. Alternatively, document plainly that paintDisplay must be called after every transform call whatever the revision says."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "Stroke cost at the desktop's maximum radius is not reported and is high; the engine accepts radii up to 100 mm (seconds per call)",
+   "evidence": "The report gives stroke timings only for r=2 (1.66 ms per sample). My probe on the same 1,310,720-triangle sphere, app-like (4 rays per paintStroke call plus an incremental paintDisplay per call; log /tmp/claude-0/s/909065034985/scratchpad/agents/E3a-review/logs/probe-2.log): CIRCLE r=8: median 21.8 ms, p90 44.5 ms, max 58.6 ms per call, endStroke 28 ms. SPHERE r=8: median 19.6 ms, p90 25.4, max 33.7. CIRCLE r=0.4: 0.36 ms. SPHERE r=100 (accepted, RADIUS_MAX = 100. at engine_paint.cpp:40, check at :1170): one dab 1749 ms, endStroke 728 ms, erase 1524 ms, full display after undo 321 ms for 1.31M triangles. At the report's 'phone several times slower', r=8 means about 60-250 ms per touch event. The spec asks that the call 'returns quickly (it runs for every touch sample)'. Painter::apply (about lines 930-945) runs the cursor BFS twice (reached_facets, then select_patch) and computes facet_bits twice for every reached facet.",
+   "suggestion": "Add r=8 (Brush.RADIUS_MAX) timings to the report and the timing test so that A5a can plan coalescing: one call per frame with all historical samples, the latest sample wins, off the UI thread. Limit the engine's RADIUS_MAX to something near the UI range (for example 8 to 20 mm) or document the cost of large radii. Profile Painter::apply and avoid the second BFS if it is a large share, for example by collecting the reached facets inside a single select_patch pass in the PaintSelector subclass."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "The undo memory budget ('64 MB') counts only about 60% of the real heap, and one large stroke drops the whole history",
+   "evidence": "engine_paint.cpp:600-609 step_bytes counts `sizeof(FacetRecord) + (before.size()+after.size())/8` per record. Each FacetRecord (lines 461-466) has two std::vector<bool>, each with its own heap block, which are not counted. Measurement (/tmp/claude-0/s/909065034985/scratchpad/agents/E3a-review/sz/sz.cpp, glibc): 1,000,000 records with 6-bit vectors use 145.0 MB of heap, but step_bytes counts 84.9 MB (sizeof(FacetRecord)=88, malloc_usable_size(8)=24 plus an 8-byte header). With NDK libc++, sizeof(FacetRecord)=56 and the same two blocks per record are uncounted. The stroke_facets unordered_map is not counted at all, and clear() keeps its bucket array. push_history line 619: `while (s.undo.size() > 1 && (... || s.history_bytes > HISTORY_BYTES))` always keeps the newest step whatever its size. In the probe, one SPHERE r=100 dab on the 1.31M mesh left 'undo steps 1': every earlier stroke became un-undoable, and that step alone is above the budget.",
+   "suggestion": "Count real allocation: round each bit vector up to 64-bit words and add a per-allocation overhead of about 16-32 B. Better, store each step's bits in one flat std::vector<uint64_t> with offsets, which also roughly halves the memory. Document that one oversized step clears the older history, or cap stroke size, for example by refusing radii far beyond the UI range (see F3)."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "The spec-required persistence proof (store_bbs_3mf + import) can be skipped silently with a green build",
+   "evidence": "PaintTest.kt:838-840: `fun paintSurvivesAProjectFile() { ... assumeTrue(\"slicy_cli next to the library\", cli.canExecute())`. The test needs slicy_cli in the -PslicyHostLib directory, because EngineTesting::save_project is built into slicy_cli only. With -PslicyHostLib pointing at a directory that holds only libslicy.so (a library snapshot, CI that copies the .so, or MAIN's merge flow), the test counts as 'skipped' and :engine:test still reports BUILD SUCCESSFUL. In my run and in the implementer's final run it did execute (0 skipped), so today it passes.",
+   "suggestion": "When slicy.hostLib is set, fail instead of skip if slicy_cli is missing (assertTrue with a clear message), or add an explicit -PslicyCli property that the test requires. Also have the step report list the number of skipped tests as a done criterion."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Undo memory is now counted and bounded correctly. remember() is gone: before select_patch the engine keeps the bits of the reachable facets that can still change in a scratch buffer, and it records a facet only at its first actual change. Each step keeps one packed bit buffer plus 16-byte records, with no vector<bool> per facet. Step memory is counted from the vector capacities plus 32 B per heap block. The per-stroke map is replaced by one flag bit per facet, and the stroke buffers are freed when the stroke ends. RADIUS_MAX is lowered from 100 to 8 mm, the desktop maximum; radius_max now reads 8.0 and 8.5 is rejected. Measured on the 1,310,720-triangle sphere with measure_memory2.py: a long circle r=8 stroke of 161 samples adds 1 MB resident and 1.3 MB of history (the first long stroke briefly raises the peak by 44 MB while upstream's triangle array grows). 120 r=8 strokes stop the history at 43 steps and 63.7 MB counted, against 58 MB of real resident growth. Apply frees 177 MB. New tests: theHistoryKeepsToItsMemoryLimit, and historyBytes checks in theHistoryIsBounded."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "FacetTree::intersect now handles a zero direction component explicitly: the slab test runs only on non-zero components, and for a parallel axis the origin must lie inside the box. Boxes are also tested 1e-6*(1+extent) larger, so a ray running along a box side enters it. All rays from the review now hit with the right face normal, and a stroke at (185,160,100) going down now changes paint (5.88 of 6.28 mm2). New test raysAlongEdgesAndOntoCornersHitTheCube: 48 axis-aligned rays onto the edge midpoints and corners of all 6 faces, from both the min and the max side, plus a circle r=2 on an edge that must paint 0.85-1.0 of the half disc on the top face."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Every painting call now compares the parts' matrices (and, in a colour session, the shown filament count) with the recorded ones. If they changed, the session takes a new revision as base_revision. paint_display uses full = since < base_revision || since > revision, so the result depends only on `since`. autoOrientationResendsTheTurnedPaint now asserts that paintState().revision is above the shown revision, that asking twice with the same `since` gives the same full answer, and that the new revision gives an empty answer. The protocol text is updated in slicy_core.hpp and in EngineSession.paintDisplay."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Same fix and test as R2. The CLI probe from the review now gives: paint-state revision 2 -> 3 after orient, paint-display 2 full twice, paint-display 3 empty."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "(a) The open stroke now records only facets that actually changed, so can_undo, modified and can_redo stay false/unchanged until a sample changes something. New test undoAndModifiedFollowWhatTheOpenStrokeChanged. (b) paint_state_json no longer hides a stale session: it closes the session and throws paint_session like the other painting calls, and the next call returns null. This is documented, and tested in aSessionWhoseObjectIsGoneEndsAtTheNextPaintingCall through a new CLI hook. (c) The refusal now runs inside Impl::set_filaments after the list is validated, so setFilaments([]) during a colour session reports 'At least one filament is required' with code error. An assertion for this was added to aSessionRefusesWhatWouldTakeItsObjectAway."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "paint_stroke now takes `start`: Kotlin paintStroke(..., start = false), JNI nativePaintStroke(I[DIDIZ)[D (an added entry, not in the base). start=true closes a stroke that is still open and makes it its own undo step, then begins a new one, so a lost endStroke can no longer join two gestures. The docs say: start=true on ACTION_DOWN, endStroke on ACTION_UP and ACTION_CANCEL. The CLI stroke command and the test helper set start on the first ray. New test aNewGestureIsNotJoinedToAStrokeLeftOpen: no paint between the two gestures, and two undo steps."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "Three new tests. (a, b) theBrushRadiusIsInPlateMillimetresOnScaledCopies: a 1.5x copy turned 30 degrees and a (2,1,1) copy. Plate area 0.85-1.0 of pi r^2, reach <= r, extent > 0.8 r on both axes, object area of the 1.5x copy 0.85-1.0 of pi (r/1.5)^2, and half that for the stretched copy. normalsOfStretchedCopiesPointOutOfTheirFaces: a wedge on a (2,1,1) copy turned 90 degrees; normal (0,1,2)/sqrt5, the back-face normal, and an ellipse area of pi r^2/cos within 0.85-1.0. (c) aPartWithAMirroredMatrixIsPaintedFromOutside: CLI hooks mirror-part, save-project and part-matrix show the part's matrix still has det -1 after a project round trip. The hit normals point outward, and the display data, the stored paint and the objectMesh triangles are all counter-clockwise seen from outside. (d) The history byte bound is covered by theHistoryKeepsToItsMemoryLimit."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "DisplayWriter, object_paint and PaintHit.state now show a colour state above the filament count as the last filament, as objectMesh, scene and filaments_used already did. Support and seam states other than 1 and 2 are not shown. When the filament count changes, a colour session sends everything again under a new revision. New test coloursAboveTheFilamentCountShowAsTheLastFilament. Remapping the paint itself when filaments are removed is left to E3b (see open issues)."
+     },
+     {
+      "id": "R7",
+      "status": "fixed",
+      "note": "session_matches now checks that the object is still in the model and has the stored id before reading it; paint_session_json, paint_hides_colors and the refuse_* helpers all use it. A session whose object is gone is closed at the next painting call. Tested in aSessionWhoseObjectIsGoneEndsAtTheNextPaintingCall: drop the object, add a painted one, then scene shows no paint_session and objectMesh shows the new object's colours. MAIN's remove_plate is not in this tree, so adding refuse_while_painting() there is a merge step, listed in open issues."
+     },
+     {
+      "id": "R8",
+      "status": "fixed",
+      "note": "PaintTest @AfterClass now deletes the data/system and cli-data/system links as links, then removes the work directory with a walk that never follows links. After three suite runs no slicy-paint-test* directory remains, and the shared profiles matched checksum 9d7d8169d3693ebe after every run. The two old leftover directories and the profile links in my scratch were removed as links. The note to the orchestrator about E2a-review-engine-test.log is in open issues."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "The engine radius limit is now 8 mm, so the 1.7 s r=100 dab is no longer possible. The timing test now includes app-like r=8 calls (4 samples per call plus the incremental display); final run on the 1.31M sphere: circle median 20.4 ms, p90 22.8, max 24.4; sphere median 17.8, p90 18.9, max 19.5; endStroke 2.0-2.4 ms. A callgrind profile (327,680 triangles, r=8 strokes) shows that upstream select_patch takes 92.8% of the time. 74.7% of the total is one line of upstream code that inverts the normal matrix again for every facet it visits (TriangleSelector.cpp:365). Our second walk and bit comparisons are at most 7.3%, so removing the second walk is not worth it. The upstream fix needs a patch, which is outside this step's files (see open issues)."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Each step now stores its bits in one packed buffer with 16-byte records, and its size is counted from the real capacities plus heap block overhead. Measured: 63.7 MB counted against 58 MB of resident growth for 43 steps, so the count is now on the safe side. The rule 'the newest step is always kept, and one step over the limit replaces the older ones' is documented in slicy_core.hpp, EngineSession.paintUndo and PaintSessionInfo.historyBytes. With r <= 8 a long stroke is about 1.3 MB; even a step that changed all 1.31M facets would be about 22-25 MB. Tested by theHistoryKeepsToItsMemoryLimit (an oversized step is kept alone, and the dropped steps stay applied)."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "The tests now find slicy_cli through a cli() helper: from -PslicyCli (passed as slicy.cli by engine/build.gradle.kts) or next to libslicy.so. If it is missing, the test fails with assertTrue instead of being skipped. paintSurvivesAProjectFile and the new CLI-based tests use it. The final run reports 72 tests, 0 skipped."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/.work/painttree/native/src/core/engine_paint.cpp",
+     "/home/user/Slicy/.work/painttree/native/src/core/engine_impl.hpp",
+     "/home/user/Slicy/.work/painttree/native/src/core/engine_scene.cpp",
+     "/home/user/Slicy/.work/painttree/native/src/core/engine_presets.cpp",
+     "/home/user/Slicy/.work/painttree/native/src/core/slicy_core.hpp",
+     "/home/user/Slicy/.work/painttree/native/src/jni/slicy_jni.cpp",
+     "/home/user/Slicy/.work/painttree/native/src/cli/main.cpp",
+     "/home/user/Slicy/.work/painttree/native/src/cli/engine_testing.hpp",
+     "/home/user/Slicy/.work/painttree/native/src/cli/engine_testing.cpp",
+     "/home/user/Slicy/.work/painttree/engine/build.gradle.kts",
+     "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt",
+     "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt",
+     "/home/user/Slicy/.work/painttree/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Painting.kt",
+     "/home/user/Slicy/.work/painttree/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PaintTest.kt",
+     "/home/user/Slicy/.work/painttree/app/src/main/jniLibs/arm64-v8a/libslicy.so (build product, skip-worktree: 16,091,640 bytes, 12:40:30 UTC, sha256 c347945adfde60782ed79728759fb34d25859771dfb91dad0e17393b57eff007)"
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy/.work/painttree && SLICY_WORK_DIR=/home/user/Slicy/native/.work SLICY_BUILD_DIR=/home/user/Slicy/native/.work/build/host-paint JOBS=2 bash native/scripts/build-host.sh (logs /tmp/claude-0/s/909065034985/scratchpad/agents/E3a/logs/fix-host-build-1..3.log)",
+      "result": "All three exit 0. Final build fix-host-build-3 at 12:40 UTC: libslicy.so 28,782,848 bytes, sha256 df718adf4b2bf90a0217356e7753fe343f56b290b8563953cc36b60c4c227163; slicy_cli 29,085,024 bytes, sha256 5f306a272d8f3e7c0fba9d932ab6d3e97c2119adf05ee65648797fc547fb190c. No native source is newer than these files."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/painttree && SLICY_WORK_DIR=/home/user/Slicy/native/.work SLICY_BUILD_DIR=/home/user/Slicy/native/.work/build/android-paint JOBS=2 bash native/scripts/build-android.sh (logs agents/E3a/logs/fix-android-build-1..3.log)",
+      "result": "All three exit 0. Final install 12:40:30 UTC: jniLibs/arm64-v8a/libslicy.so 16,091,640 bytes, sha256 c347945adfde60782ed79728759fb34d25859771dfb91dad0e17393b57eff007, skip-worktree (git ls-files -v shows S). The only warnings come from upstream Preset.hpp."
+     },
+     {
+      "command": "llvm-nm -D --undefined-only (diff against agents/E3a/android/imports-v1.txt), llvm-nm -D --defined-only, nm -C | grep EngineTesting, strings",
+      "result": "287 imports, identical to version 1, 0 socket or network functions. JNI_OnLoad is exported. 0 EngineTesting symbols in the Android library (stripped and unstripped) and in the host library; the hooks exist only in the slicy_cli builds. The table contains the signature '(I[DIDIZ)[D'."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/painttree E3a-fix-engine-test-N :engine:test -PslicyHostLib=/home/user/Slicy/native/.work/build/host-paint -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models --console=plain (N = 1..4)",
+      "result": "Run 1: 72 run, 2 new tests failed because of my own test design. The history-limit test assumed small steps on the cube, whose step size grows because it has only 2 top facets; it now uses a 20,480-triangle sphere with limit 2000. The mirrored-part project had only 1 filament; the CLI now gets 2. Run 2 (PaintTest only): 29/29 passed. Run 3: 72 passed. Run 4, the final run after the last source change and builds (12:42 UTC, log /tmp/claude-0/s/909065034985/scratchpad/work/E3a-fix-engine-test-4.log): 72 tests, 0 failures, 0 errors, 0 skipped. EngineTest 13, PaintTest 29 (20 old + 9 new), PrinterModelsTest 30."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/painttree E3a-fix-app-compile-1/-2 :app:compileDebugUnitTestKotlin --console=plain",
+      "result": "Both BUILD SUCCESSFUL. In run 1, compileDebugKotlin and compileDebugUnitTestKotlin ran against the changed engine API. Run 2 was up to date, because after run 1 only documentation changed."
+     },
+     {
+      "command": "git -C /home/user/Slicy/.work/painttree diff 9516bb9 -- engine/.../NativeEngine.kt native/src/jni/slicy_jni.cpp > agents/E3a/fix/additive.diff; grep -c '^-[^-]'",
+      "result": "0 removed or changed lines; 2 files, 154 insertions(+). HEAD is still 9516bb9, nothing committed. No changes in native/patches or native/scripts."
+     },
+     {
+      "command": "python3 -I agents/E3a/compare_json.py base/slicy_cli host-paint/slicy_cli resources fix/cmp models (outputs fix/compare-3.txt and fix/compare-4.txt)",
+      "result": "Exit 0, 'RESULT: the new output only adds keys'. Identical to the implementer's compare-2 apart from byte counts."
+     },
+     {
+      "command": "agents/E3a/fix/qemu/run2.sh with the host slicy_cli and with qemu-aarch64-static plus android-paint/slicy_cli (the earlier painting script, plus edge rays, r=8.5, auto orientation, history limit, drop-object and an empty filament list)",
+      "result": "Both exit 0, 46 output lines each, IDENTICAL OUTPUT (final binaries)."
+     },
+     {
+      "command": "python3 -I agents/E3a/fix/measure_memory2.py host-paint/slicy_cli resources fix/mem/work fix/mem/sphere8.stl (output agents/E3a/fix/memory-2.txt)",
+      "result": "Session +116 MB. Long circle r=8 stroke: +1 MB resident (peak +44 MB during the stroke), 1.3 MB history. Sphere r=8 stroke: +1 MB. 120 r=8 strokes: 43 steps, 63.7 MB counted, +58 MB resident. Full display +5 MB. Undo of everything +0. Apply -177 MB."
+     },
+     {
+      "command": "valgrind --tool=callgrind --toggle-collect='slicy::painting::Painter::apply*' slicy_cli ... sphere7.stl (327,680 triangles) stroke circle 8 / sphere 8, 41 samples (agents/E3a/fix/prof)",
+      "result": "Painter::apply = 100%. Upstream select_patch = 92.8%, of which Eigen compute_inverse (the per-facet normal matrix) = 74.7% of the total. Our own work outside select_patch is at most 7.3%."
+     },
+     {
+      "command": "slicy_cli probes (agents/E3a/fix/probe/run_cli.sh): the review's edge and corner rays, orientation revision, drop-object stale session, empty filament list, mirrored part through a project",
+      "result": "All edge and corner rays hit with face normals, and the stroke on the edge changed paint. Revision 2 -> 3 after orient, full twice, then empty. Stale session: scene paint_session null, then paint_session error, then null. filaments '[]': code error. Part matrix det -1 after a project round trip."
+     },
+     {
+      "command": "python3 -I agents/E3a/restore_profiles.py /home/user/Slicy/app/src/main/assets/engine-resources.zip /home/user/Slicy/native/.work/resources (check mode, after every test run)",
+      "result": "MATCH every time: 2874 files, checksum 9d7d8169d3693ebe. Zero /tmp/slicy-paint-test* directories left and zero links left under agents/E3a."
+     }
+    ],
+    "open_issues": [
+     "Merge with E2a: MAIN's Engine::remove_plate (and any other plate call that deletes objects) should call p->refuse_while_painting(). Without it, the session is closed safely at the next painting call, which then throws paint_session. set_instance_count deleting copies is harmless, because the copy index is checked on every call. The JNI block now registers nativePaintStroke as (I[DIDIZ)[D; it is still part of the single appended block.",
+     "Large-brush speed: 74.7% of an r=8 stroke is spent in upstream TriangleSelector::select_patch, which inverts the loop-invariant normal matrix again for every facet it visits (TriangleSelector.cpp:365). Moving that out of the loop needs a patch under native/patches, which is outside this step's files; it would save roughly 3/4 of the time for large brushes. On the PC an r=8 call with 4 samples takes 17-25 ms (median); on a phone it will be several times slower, so the app should send all samples of a frame in one call, off the UI thread.",
+     "For E3b: colour paint with a state above the filament count is now shown as the last filament (display data, objectPaint, hits and objectMesh agree), but the slicer prints such paint with the part's own filament. I checked: a cube painted with state 3 and sliced with 2 filaments used only filament 1. E3b should remap the paint when filaments are removed, as the desktop's update_extruder_count_when_delete_filament does.",
+     "Orchestrator: E2a-review-engine-test.log (11:15 UTC, 'Printer profiles not found') failed because the first E3a run had deleted the shared profiles (restored at 11:24). It should not count against E2a. The profiles matched 9d7d8169d3693ebe after every run in this round.",
+     "EngineTest and PrinterModelsTest (not this step's files) still leave /tmp/slicy-engine-test* directories with a data/system link to the shared profiles. Anything that cleans /tmp must not follow links, or those classes could get the same cleanup as PaintTest.",
+     "For A5a: the revision bump after autoOrient (or a change of filament count) happens at the next painting call. After such a call, the app learns about the new data through paintState(), paintHover(), paintStroke() or paintDisplay(shown).",
+     "New test-only CLI hooks in slicy_cli (not in libslicy.so): paint-history-limit, mirror-part, drop-object and part-matrix. The CLI stroke command sets start on its first ray.",
+     "The first long r=8 stroke on 1.31M triangles briefly raised the peak by 44 MB, because upstream's selector triangle array grows by doubling. Resident memory after the stroke rose only 1 MB.",
+     "Nothing ran on a phone. The ARM build was only checked statically and through qemu-aarch64-static, where it gives byte-identical output to the PC build for 46 lines."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "Code (engine_paint.cpp): remember() and the per-stroke unordered_map are gone. Painter::apply (1085-1105) saves the bits of the reached facets that can_change() before select_patch, then records a facet (Painter::changed, 1072-1081) only when its bits differ afterwards and only at its first change (part.recorded bit vector). I checked this against upstream TriangleSelector.cpp: for circle and sphere cursors select_patch starts from the one facet (the multi-start branch is only for HeightRange). select_triangle returns false only when the cursor misses the facet, and the 'unsplit leaf already of this state' branch changes nothing, so reached_facets/can_change match exactly what select_patch can change. Steps store one packed BitStore plus 16-byte FacetRecords. step_bytes (717-725) counts capacities plus 32 B per heap block. finish_stroke swaps the stroke buffers away. RADIUS_MAX = 8 (line 39): the CLI shows radius_max 8.0, and r=8.5 and r=0.01 are rejected in my probe. Independent measurement on the 1,310,720-triangle sphere, one process per scenario (verify/measure_memory4.py -> verify/memory-4.txt): an erase stroke that changes nothing gives history 0 B, modified false. One sphere r=8 sweep over the whole upper half (1313 samples, about 655k facets changed) gives 10.86 MB counted, +15 MB resident (about 5 MB of that also appears with the no-change stroke). Two such steps give 21.72 MB counted, +27 MB. 120 circle r=8 strokes stop at 43 steps, 63.69 MB counted, +65 MB resident against the open session. That reproduces the engineer's 43 steps / 63.7 MB; the count is now about equal to real use instead of about 60% of it. The transient peak during the large sweep was +45 MB (memory-3.txt, first steps)."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "FacetTree::intersect (engine_paint.cpp 413-445) handles parallel axes explicitly (origin must lie inside the box) and tests boxes 1e-6*(1+size) larger. With host-paint slicy_cli, all 11 rays from the review now hit with the correct face normal, for example 185,160,100,0,0,-1 -> (185,160,20) n=(0,0,1); 300,160,20,-1,0,0 -> n=(1,0,0); 175,0,20,0,1,0 -> n=(0,-1,0); 185,300,10,0,-1,0 -> n=(0,1,0). Five more corner rays from the min and max side also hit. 'stroke 0 circle 2 1 185,160,100,0,0,-1' now changed paint: 5.8838 of 6.283 mm2 (half disc 0.94). Beyond the claim I checked a copy turned by 90 degrees (mesh-space directions then have components of about 6e-17): every edge and corner ray hits with correct normals and the edge stroke again paints 5.8838 mm2. raysAlongEdgesAndOntoCornersHitTheCube (48 rays plus the edge stroke) passes. The ARM build under qemu gives the same output."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "live_paint (engine_paint.cpp 1243-1268) compares the part matrices, and in colour sessions the shown filament count, with the recorded ones. On a change it sets base_revision = ++paint_revision. paint_display uses full = since < base_revision || since > paint_revision (1477), so the answer depends only on `since` and the model state. CLI probe with the review's tilted box: paint-state revision 2 before orient and 3 after. paint-display 2 is full twice (same data), paint-display 3 is empty, paint-display 4 (not yet given out) is full. autoOrientationResendsTheTurnedPaint asserts the revision increase, the repeatable full answer and the empty answer, and passes. Documented in slicy_core.hpp and EngineSession.paintDisplay. The bump is lazy (at the next painting call), which the review allowed; the open issues tell A5a."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "Same fix and evidence as R2: revision 2 -> 3 after 'orient 0', full for since=2 twice, empty for since=3. A filament-count change in a colour session also bumps: my probe shows revision 5 -> 6 and a full resend after going from 2 back to 3 filaments."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "(a) session_json (700-706) bases can_undo, can_redo and modified on s.stroke, which now holds only changed facets. undoAndModifiedFollowWhatTheOpenStrokeChanged passes, and the memory run shows modified false and undo 0 after a no-change erase stroke. (b) paint_state_json (1463-1470) calls live_paint, so a stale session throws paint_session once and then reports null. In my CLI probe after drop-object: {\"error\":\"paint_session\"}, then null, and scene paint_session null. Documented in slicy_core.hpp and EngineSession.paintState. (c) refuse_fewer_filaments(n) now runs inside Impl::set_filaments after the list is validated (engine_presets.cpp 1180). filaments '[]' during a session gives code 'error' ('At least one filament is required'), also asserted in aSessionRefusesWhatWouldTakeItsObjectAway. The import path that also calls Impl::set_filaments only does so when the scene was empty, which cannot happen during a live session; a stale session is dropped first. Every other path that changes the filament count (initialize, ensure_filament_count) never lowers it during a session."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "Engine::paint_stroke has a `start` parameter. It is validated first, then finish_stroke runs and has_last is cleared (1374-1379). JNI nativePaintStroke '(I[DIDIZ)[D' is in the appended block, and the string is present in all three built libraries. The Kotlin paintStroke(..., start = false) docs say: start=true on ACTION_DOWN, endStroke on ACTION_UP and ACTION_CANCEL. The CLI stroke command sets start on its first ray. aNewGestureIsNotJoinedToAStrokeLeftOpen passes (no paint at x=172..178, two undo steps)."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "New tests exist and passed in my run: theBrushRadiusIsInPlateMillimetresOnScaledCopies (1.5x turned copy and a (2,1,1) copy: plate area 0.85-1.0 of pi r^2, reach <= r, extents > 0.8r, object areas), normalsOfStretchedCopiesPointOutOfTheirFaces (normal (0,1,2)/sqrt5, back face, ellipse area), aPartWithAMirroredMatrixIsPaintedFromOutside (det < -0.99 after a project round trip; display, stored paint and objectMesh counter-clockwise from outside), and theHistoryKeepsToItsMemoryLimit (byte bound). My own probe with a mirrored wedge part: part-matrix det -1, hover normal (-0.7071,0,0.7071) on the slanted face, sphere stroke paints 48.65 mm2."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "shown_state/top_state (engine_paint.cpp 658-672) are used by DisplayWriter, object_paint and describe_hit (PaintHit.state). Probe: paint states 2 and 3 with 3 filaments (8.72 and 32.93 mm2), apply, then 2 filaments outside a session. object-paint shows a single state 2 of 41.65 mm2, the mesh shows filament 2, and a new session reports max_state 2, hover state 2 and display data with state 2 only. Adding the 3rd filament again bumps the revision and resends state 3. coloursAboveTheFilamentCountShowAsTheLastFilament passes. Remapping the paint itself on filament removal is left to E3b and listed in the open issues, as the review suggested."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "session_matches (621-646) dereferences the object only after object_index_of finds it, then compares its id and each part's pointer, id and mesh. paint_session_json, paint_hides_colors, refuse_while_painting, refuse_fewer_filaments, live_paint and paint_begin all use it. aSessionWhoseObjectIsGoneEndsAtTheNextPaintingCall (drop-object, then add a painted project) passes. My probe after drop-object shows scene paint_session null with 0 objects, then paint_session error, then null. Adding refuse_while_painting() to MAIN's remove_plate is deferred to the merge; that holds, because remove_plate does not exist in this tree, and it is listed in the open issues."
+     },
+     {
+      "id": "R8",
+      "resolved": true,
+      "evidence": "PaintTest @AfterClass (lines 75-103) deletes data/system and cli-data/system as links and walks without following links. After my full suite runs (plus two PaintTest-only runs) there are 0 /tmp/slicy-paint-test* directories, and the shared profiles matched 9d7d8169d3693ebe (2874 files) before, during and after (restore_profiles.py check mode). No links remain under agents/E3a except the ones I made, which I deleted as links. Leftover not covered by the finding and older than this step: EngineTest (since v1) still leaves /tmp/slicy-engine-test*/data/system and PrinterModelsTest (E1) /tmp/slicy-models-test*/data/system, both linking to the shared profiles (40 and 38 directories now; each :engine:test run adds one of each). The engineer's open issue names only the slicy-engine-test* directories."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "RADIUS_MAX is 8 mm. The timing test now runs app-like r=8 calls; my executed run (E3a-verify-engine-test-1) gave circle median 20.5, p90 22.6, max 24.1 ms; sphere 16.9 / 17.3 / 17.4 ms; endStroke 2.2 ms; hover 0.004 ms. That matches the claim (20.4 / 17.8). callgrind_annotate on the engineer's profile (fix/prof/callgrind.out) shows select_patch at 92.75% inclusive and Eigen compute_inverse on a dynamic 4x4 block at 74.72%, which matches upstream TriangleSelector.cpp line 366 (inverse inside the BFS loop). Upstream's select_triangle, remove_useless_children and the related helpers are private, so a subclass cannot avoid this; deferring it to a native/patches change holds. The guidance on coalescing samples is in EngineSession.paintStroke."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "Packed BitStore per step, 16-byte FacetRecord, and step_bytes counts real capacities plus heap block overhead. My separate-process measurements: 10.86 MB counted for about +10-15 MB resident; 63.69 MB counted for +65 MB resident, which includes about 5 MB of first-touch pages also seen with a stroke that changes nothing. The 'newest step always kept, one oversized step replaces the older ones' rule is documented in slicy_core.hpp, EngineSession.paintUndo and PaintSessionInfo.historyBytes. It is tested by theHistoryKeepsToItsMemoryLimit and by my probe (limit 3000: 2 of 4 steps kept, modified stays true after undoing both)."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "PaintTest.cli() takes slicy.cli or slicy_cli next to libslicy.so and asserts that it can be executed. Run with -PslicyHostLib pointing at a directory that holds only libslicy.so: 29 tests, 4 failed with 'slicy_cli is needed next to libslicy.so, or given with -PslicyCli', 0 skipped, BUILD FAILED. Same directory plus -PslicyCli=host-paint/slicy_cli: 29 passed, 0 skipped. The full suite reports 72 tests, 0 skipped."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "V1",
+      "severity": "minor",
+      "title": "A slicy_cli given with -PslicyCli is not a file input of :engine:test, so a rebuilt tool does not rerun the CLI-based tests (the build cache is on)",
+      "evidence": "engine/build.gradle.kts adds only inputs.property(\"slicyCli\", cli ?: \"\"), a path string. Only the -PslicyHostLib directory is declared with inputs.dir(hostLib). gradle.properties has org.gradle.caching=true, and my second identical run of :engine:test came FROM-CACHE (log /tmp/claude-0/s/909065034985/scratchpad/work/E3a-verify-engine-test-2.log). If slicy_cli lives outside the host library directory and is rebuilt at the same path, the task is up to date or restored from the cache. The four CLI-based tests (paintSurvivesAProjectFile, theHistoryKeepsToItsMemoryLimit, aSessionWhoseObjectIsGoneEndsAtTheNextPaintingCall, aPartWithAMirroredMatrixIsPaintedFromOutside) then do not run against the new tool. The default setup (slicy_cli next to libslicy.so) is not affected.",
+      "suggestion": "In engine/build.gradle.kts, declare the tool as a file input: `if (cli != null) inputs.file(cli)`, next to the existing inputs.dir(hostLib)."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy/.work/painttree && SLICY_WORK_DIR=/home/user/Slicy/native/.work SLICY_BUILD_DIR=/home/user/Slicy/native/.work/build/host-paint JOBS=2 bash native/scripts/build-host.sh (log agents/E3a/verify/logs/host-build-1.log)",
+      "result": "exit 0 (only BuildInfo recompiled and relinked). libslicy.so sha256 df718adf4b2bf90a0217356e7753fe343f56b290b8563953cc36b60c4c227163 and slicy_cli 5f306a272d8f3e7c0fba9d932ab6d3e97c2119adf05ee65648797fc547fb190c, identical to the claimed hashes. No native source is newer than the products."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/painttree && SLICY_WORK_DIR=/home/user/Slicy/native/.work SLICY_BUILD_DIR=/home/user/Slicy/native/.work/build/android-paint JOBS=2 bash native/scripts/build-android.sh (log agents/E3a/verify/logs/android-build-1.log)",
+      "result": "exit 0, only CMake policy notices. jniLibs/arm64-v8a/libslicy.so is rewritten byte-identically: 16,091,640 bytes, sha256 c347945adfde60782ed79728759fb34d25859771dfb91dad0e17393b57eff007, still skip-worktree (S); only its mtime changed (12:49:58 UTC)."
+     },
+     {
+      "command": "bash tools/gw2.sh /home/user/Slicy/.work/painttree E3a-verify-engine-test-1 :engine:cleanTest :engine:test -PslicyHostLib=.../build/host-paint -PslicyResources=.../resources -PslicyModels=.../scratchpad/models --console=plain",
+      "result": "GRADLE OK; the test task executed (not from cache). 72 tests, 0 failures, 0 errors, 0 skipped: EngineTest 13, PaintTest 29, PrinterModelsTest 30. Timings: r=8 circle median 20.5, p90 22.6, max 24.1 ms; sphere 16.9 / 17.3 / 17.4 ms; end 2.2 ms; hover 0.004 ms; full display 13.3 ms."
+     },
+     {
+      "command": "bash tools/gw2.sh ... E3a-verify-engine-test-2 :engine:cleanTest :engine:test (same arguments, after all probes)",
+      "result": "GRADLE OK, 72/72 passed, but :engine:test came FROM-CACHE (org.gradle.caching=true), so it restored run 1. Run 1 is the executed one."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk bash tools/gw2.sh ... E3a-verify-app-compile-1 :app:compileDebugUnitTestKotlin, then E3a-verify-app-compile-2 :app:compileDebugKotlin --rerun :app:compileDebugUnitTestKotlin --rerun",
+      "result": "Both BUILD SUCCESSFUL. The second run recompiled both tasks against the current :engine (34 s)."
+     },
+     {
+      "command": "bash tools/gw2.sh ... E3a-verify-engine-test-libonly :engine:test --tests '*PaintTest*' -PslicyHostLib=<dir with only libslicy.so>; then E3a-verify-engine-test-clipath with -PslicyCli=host-paint/slicy_cli",
+      "result": "libonly: 29 tests, 4 failed with the clear 'slicy_cli is needed' assertion, 0 skipped. clipath: 29 passed, 0 skipped."
+     },
+     {
+      "command": "git -C painttree diff 9516bb9 -- engine/.../NativeEngine.kt native/src/jni/slicy_jni.cpp | grep -c '^-[^-]'; git diff --stat 9516bb9 -- native/patches native/scripts; git status --short --ignored",
+      "result": "0 removed or changed lines (2 files, 154 insertions); no changes in native/patches or native/scripts. Only the step's files are modified or untracked; ignored entries are only build directories."
+     },
+     {
+      "command": "python3 -I agents/E3a/compare_json.py agents/E3a/base/slicy_cli host-paint/slicy_cli resources verify/cmp verify/cmpmodels (output agents/E3a/verify/compare-v.txt)",
+      "result": "exit 0, 'RESULT: the new output only adds keys'. Catalog, models, import-info and mesh are SAME; scene and import-scene have only added keys."
+     },
+     {
+      "command": "llvm-nm -C / -D --undefined-only on the three libraries and slicy_cli; strings",
+      "result": "0 EngineTesting symbols in jniLibs, android-paint and host-paint libslicy.so (9 in host slicy_cli). '(I[DIDIZ)[D' is present. The 287 imports are identical to version 1, with 0 socket or network functions."
+     },
+     {
+      "command": "host-paint slicy_cli probes (agents/E3a/verify/t1, t1b, t2): the review's 11 edge and corner rays plus 5 more; the same on a copy turned 90 degrees; edge stroke; the review's orient probe with 2 filaments",
+      "result": "All rays hit with the correct normals, also on the turned copy. The edge stroke paints 5.8838 mm2. Revision 2 -> 3 after orient; display since=2 is full twice, since=3 is empty, since=4 is full."
+     },
+     {
+      "command": "python3 -I agents/E3a/verify/measure_memory4.py host-paint/slicy_cli resources verify/mem4 fix/mem/sphere8.stl (one process per scenario; output verify/memory-4.txt)",
+      "result": "Session open 303 MB. No-change erase stroke: history 0, +5 MB (first-touch pages). One sphere r=8 sweep over the upper half: 10.86 MB counted, +15 MB. Two sweeps: 21.72 MB, +27 MB. 120 circle r=8 strokes: 43 steps, 63.69 MB counted, +65 MB. My first script (memory-3.txt) drifted after step 5 because draining the filler output lets the process run ahead, so only its first steps are used (transient peak +45 MB during the large sweep)."
+     },
+     {
+      "command": "bash agents/E3a/verify/arm_probe.sh with host-paint slicy_cli, and with qemu-aarch64-static plus android-paint/slicy_cli (turned-copy edges, states above the filament count, radius limits, filament change in a session, mirrored part, history limit 3000, refused remove, drop-object, empty filament list)",
+      "result": "Both exit 0, 45 lines, IDENTICAL OUTPUT. The content matches expectations: errors for r=8.5, r=0.01 and state 4; state 3 shown as 2 with 2 filaments; revision bump on the filament change; det -1; 2 of 4 steps kept; paint_session error then null; empty filament list gives code 'error'."
+     },
+     {
+      "command": "callgrind_annotate --inclusive=yes agents/E3a/fix/prof/callgrind.out; grep of the upstream TriangleSelector.hpp/.cpp",
+      "result": "select_patch 92.75%, compute_inverse (dynamic 4x4 block, PartialPivLU) 74.72%, inside the BFS loop at TriangleSelector.cpp line 366. select_triangle and the related helpers are private, so the fix needs an upstream patch."
+     },
+     {
+      "command": "python3 -I agents/E3a/restore_profiles.py engine-resources.zip native/.work/resources (check mode, before and after every run); ls /tmp/slicy-*; find agents/E3a/verify -type l -delete",
+      "result": "MATCH 9d7d8169d3693ebe (2874 files) every time. 0 /tmp/slicy-paint-test* directories. /tmp/slicy-engine-test* (40) and /tmp/slicy-models-test* (38), from EngineTest and PrinterModelsTest, still hold data/system links to the shared profiles. All links in my scratch directory were deleted as links and the probe data directories removed."
+     }
+    ],
+    "verdict": "All 15 findings are resolved: R1 (major), T1 (major), R2, R3, R4, R5, R6, R7, R8, T2, T3, T4, T5. The two partial deferrals hold. R7's merge step (refuse_while_painting in MAIN's remove_plate) cannot be done here because remove_plate is not in this tree; it is in the open issues. T3's hotspot is in private upstream code and needs a native/patches change.\n\nBuilds: host and Android builds with the spec's commands succeed and give byte-identical products (host libslicy.so df718adf…, jniLibs libslicy.so c347945a…). The jniLibs file was rewritten with identical content; only its mtime changed.\n\nTests and checks:\n- `:engine:test` really executed: 72 passed, 0 skipped.\n- `:app:compileDebugKotlin` and `:app:compileDebugUnitTestKotlin`, forced to rerun, succeed.\n- The JNI and NativeEngine diff is purely additive, and the JSON comparison against the base binary shows only added keys.\n- No test hooks or network imports are in the shipped library.\n- The ARM build under qemu matches the PC build on a new 45-line probe.\n\nMy measurements reproduce the timing and memory claims:\n- r=8 calls: median 20.5 ms (circle) and 16.9 ms (sphere).\n- 120 r=8 strokes stop at 43 steps / 63.69 MB counted against +65 MB resident (about 5 MB of that is first-touch pages, also seen with a stroke that changes nothing).\n- A stroke that changes nothing costs no history.\n\nThe fixes introduced one new defect, V1 (minor): `-PslicyCli` is only a string input of the test task while the build cache is on, so a rebuilt tool outside the host library directory would not rerun the CLI-based tests.\n\nLeftover from before this step, outside R8's scope: EngineTest and PrinterModelsTest still leave /tmp/slicy-engine-test* and /tmp/slicy-models-test* directories that link to the shared profiles.\n\nNothing in the tree was changed by this verification. Scratch files and logs are in /tmp/claude-0/s/909065034985/scratchpad/agents/E3a/verify/; Gradle logs are /tmp/claude-0/s/909065034985/scratchpad/work/E3a-verify-*.log."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "A slicy_cli given with -PslicyCli is not a file input of :engine:test, so a rebuilt tool does not rerun the CLI-based tests (the build cache is on)",
+     "evidence": "engine/build.gradle.kts adds only inputs.property(\"slicyCli\", cli ?: \"\"), a path string. Only the -PslicyHostLib directory is declared with inputs.dir(hostLib). gradle.properties has org.gradle.caching=true, and my second identical run of :engine:test came FROM-CACHE (log /tmp/claude-0/s/909065034985/scratchpad/work/E3a-verify-engine-test-2.log). If slicy_cli lives outside the host library directory and is rebuilt at the same path, the task is up to date or restored from the cache. The four CLI-based tests (paintSurvivesAProjectFile, theHistoryKeepsToItsMemoryLimit, aSessionWhoseObjectIsGoneEndsAtTheNextPaintingCall, aPartWithAMirroredMatrixIsPaintedFromOutside) then do not run against the new tool. The default setup (slicy_cli next to libslicy.so) is not affected.",
+     "suggestion": "In engine/build.gradle.kts, declare the tool as a file input: `if (cli != null) inputs.file(cli)`, next to the existing inputs.dir(hostLib)."
+    }
+   ]
+  }
+ ]
+}

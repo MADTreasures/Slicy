@@ -1,0 +1,612 @@
+{
+ "step": "E2b",
+ "impl": {
+  "summary": "E2b is complete in /home/user/Slicy. Every item of \"Done means\" holds. Diffs are against e4130ce. Nothing was committed, and no shared data was deleted.\n\nFINAL BINARIES AND TESTS\n- Host library native/.work/build/host/libslicy.so: sha256 c443e9e442a02aba977d6a21add4922b92c3d4b5a1c298f6d7dd4ead171eadb2 (built 15:13:30 UTC). Host slicy_cli: 1defdae77cee964a058fdace2ba587dbbfcf25eccf213e2eb2079d07e5c27283.\n- Phone library app/src/main/jniLibs/arm64-v8a/libslicy.so: sha256 c68966913cedc0d685f92bb604dadc1b7cb66d7de4f1e6476863b1e36ddab10a, 16,228,408 bytes, still skip-worktree (\"S\"). It has 287 undefined symbols and 0 socket-related imports.\n- :engine:test with that host library (log E2b-engine-full-3, started 15:14:37): BUILD SUCCESSFUL, 89 tests, 0 failures, 0 errors, 0 skipped. The step started with 64.\n  - Per class: CopiesAndPrimeTowerTest 3, EngineTest 13, GcodeLoadingTest 7, NozzleGroupingTest 6, PlateSlicingTest 9, PlatesTest 13, PrinterModelsTest 38.\n- :app:compileDebugUnitTestKotlin: BUILD SUCCESSFUL.\n- Additive API proof against $(cat bases/E2b) = e4130ce:\n  - NativeEngine.kt: 11 lines added, 0 removed.\n  - slicy_jni.cpp: 70 lines added, 0 removed. The new functions are one block at the end of kMethods, after nativePlateThumbnail.\n  - JSON of the base CLI (969710345c09…, built from e4130ce; its libslicy.so equals E2a's 396f289f…) and the final CLI, same commands: removed none, changed none. Added keys: plates[].slice_error, toolpaths_plate, nozzle_grouping.\n  - Value changes, not key changes: plates[].summary was always null and is now filled; \"sliced\" now holds per plate; the scene \"size\" follows the current plate (item 1 below).\n\nTHE TWO ITEMS FIXED FIRST\n1. V1-1 (object size)\n   - Engine::Impl::scene() (engine_scene.cpp) now gives an object's \"size\" from its first copy on the current plate. If the object has no copy there, it uses copy 0, so a project with one plate behaves as in 1.0.0.\n   - Updated docs: the KDoc of SceneObject.size (Models.kt) and the scene() doc (slicy_core.hpp).\n   - Test CopiesAndPrimeTowerTest.theSizeOfAnObjectIsThatOfItsFirstCopyOnTheCurrentPlate runs the finding's probe: A1 mini, tshape, 2 copies, copy 1 moved to a new plate and turned there. It also checks plate 0, an empty plate, and two copies on plate 1.\n2. Clumping detection (enable_wrapping_detection)\n   - What upstream does:\n     - Print::has_wipe_tower() (Print.cpp:3647-3661) returns true with enable_prime_tower and the check on when wrapping_exclude_area has more than 2 points. This holds for any filament count and in spiral mode.\n     - PartPlate::estimate_wipe_tower_size(…, enable_wrapping_detection) (PartPlate.cpp:2377, need_wipe_tower at 2410) gives the tower its size.\n     - PartPlateList::set_default_wipe_tower_pos_for_plate (PartPlate.cpp:5190/5244) → wipe_tower_pullback_then_avoid (WipeTowerPlacement.cpp:403) → avoid_wipe_tower_with_brim_footprint (385) → avoid_forbidden_regions_for_wipe_tower (333) push the default tower off the forbidden areas, including the clumping area.\n     - ArrangeJob.cpp:291-295 excludes the area for objects, 318-321 sizes the tower, 347-358 pulls the tower back and pushes it off the area.\n   - What I changed in tower_for (engine_scene.cpp):\n     - With the check on (and an area of more than 2 points), a tower is reserved for one filament and in spiral mode.\n     - The default position and a position set in the project are pushed off the printer's exclude areas and the clumping area. avoid_tower_obstacles() is a port of avoid_wipe_tower_with_brim_footprint: footprint of 2× brim, gap 1 mm, overlap epsilon 1e-3.\n   - The arrangement already kept objects off the clumping area and off the reserved tower.\n   - enable_wrapping_detection is now in PROJECT_SETTING_KEYS, so a project file brings it. apply_project_settings skips it on printers without a clumping area, as Bambu Studio switches it off there.\n   - Tests:\n     - CopiesAndPrimeTowerTest.aProjectWithTheClumpingCheckSlicesWithAPrimeTowerOutsideItsArea uses project files with the option on: H2D and P2S with 1 and 2 filaments, H2S with 1. It checks that the tower exists, that objects and tower keep clear of the area, that the slice is printable with a tower, that tower points lie in the tower box, and that none lie in the area.\n     - withoutTheClumpingCheckOneFilamentNeedsNoPrimeTower: with the check off, one filament has no tower; the X1C does not take the option over from a project.\n   - CLI (clump5.sh) with `set process enable_wrapping_detection 1` on H2D, H2D Pro, H2S, H2C and P2S with 1 and 2 filaments: all 20 combinations are printable. With the check on there is a tower; with the check off and 1 filament there is none.\n   - With the base binary, all five models refuse 1 filament (\"Prime Tower is too close to clumping detection area\"), and so do the H2S and P2S with 2 filaments.\n\nPART 1 – SLICING AND EXPORTING ALL PLATES\n1. slice_all()\n   - It slices, in order, every plate with copies whose result is not valid.\n   - A valid stored result is reused and not sliced again, also a failed one, as in Studio.\n   - A failing plate does not stop the others. The result lists printable plates.\n   - Progress covers all plates: plate k of n maps p to (k*100+p)/n. The text is \"Slicing Plate <p+1> (<k>/<n>)[: <stage>]\".\n   - cancel() stops it. Plates done so far keep their results.\n   - Late change in this session: an error that slice_plate throws without storing it is now also reported in the plate's \"error\". There is no test for this path, because no reachable input makes slice_plate fail before it stores the reason.\n2. Where results live\n   - Every plate keeps its result: a PlateSlice with summary, record, first-layer boxes and the G-code file tmp_dir/slice_<serial>.gcode, deleted with the result.\n   - plates_json() fills \"summary\" (the slice() summary without output/size) and \"slice_error\" ({code, message} of a failed slice, except canceled and memory).\n3. Invalidation rule (per plate, chosen instead of \"all\")\n   - A result is valid while the plate's FNV-1a fingerprint is unchanged. The fingerprint covers:\n     a. the whole print configuration except wipe_tower_x/y: printer, process, filaments, overrides, filament map, settings;\n     b. the plate's own tower x/y;\n     c. for every object with a copy on the plate: id, printable, config timestamp, layer_height_profile timestamp, layer_config_ranges (bounds and timestamps);\n     d. for each of its volumes: id, type, matrix, config timestamp, timestamps of support/seam/colour/fuzzy-skin painting, mesh pointer;\n     e. for every copy on the plate: id, matrix, printable, print_volume_state.\n   - Moving, adding or removing a copy, or moving the tower, invalidates that plate only. An object's own settings or painting invalidate every plate with a copy of it. Any configuration change invalidates all plates. A printer change drops every result (invalidate_slice).\n   - Removing a plate takes its result and tool paths with it. Later plates keep theirs, because their G-code does not depend on the plate number.\n   - slice() always slices the current plate again, as in 1.0.0.\n4. Tool paths in memory (part 1, item 2)\n   - Exactly one plate's tool paths are held. plates_json \"toolpaths_plate\" (Kotlin PlateList.toolpathsPlate) names that plate, -1 if none:\n     - after slice(): the current plate;\n     - after slice_all(): the current plate if it was sliced in that call; otherwise unchanged, except that the tool paths of a plate sliced again in that call are dropped;\n     - after load_plate_toolpaths(p): plate p. Its G-code file is read again with the part-2 loader; the previous set is freed first. On failure or cancel, nothing is held.\n   - The value becomes -1 after release_toolpaths(), after removing that plate, after a printer change, after clear_scene, and after an import into an empty scene.\n   - The tool paths can belong to a result that is no longer valid.\n5. Export (export_plates) – one .gcode.3mf the way Bambu Studio writes it (store_bbs_3mf with PlateData per plate)\n   - Every plate of the project appears in model_settings.config: name, locked=false, objects/instances, filament_maps, and gcode_file/thumbnails for written plates.\n   - Per written plate N = p+1: Metadata/plate_N.gcode, .md5 (upper-case hex), plate_N.json, plate_N.png, plate_N_small.png, plate_no_light_N.png, top_N.png, pick_N.png, and a <plate> in slice_info.config. That <plate> holds printer_model_id, nozzle_diameters, prediction, weight, objects, filaments with group_id, <nozzle> elements, filament_maps and enable_filament_dynamic_map.\n   - Also written: project_settings.config with all towers, filament_sequence.json, and the 3D/3dmodel.model without objects.\n   - Flags: Silence|SkipModel|WithGcode|SkipAuxiliary|Zip64. These are Studio's print-job flags (Plater.cpp:29570) plus Zip64, the same as 1.0.0 and slice(). Studio's \"Export sliced file\" menu (Plater.cpp:28013) adds SplitModel, which without objects only declares a namespace in 3dmodel.model; I left it out so that a one-plate export equals slice()'s file.\n   - with_model: Silence|SplitModel|ShareMesh|WithGcode|SkipAuxiliary|Zip64. Objects are written at Studio's plate-grid coordinates, so the file opens again with plates and placements (import_pending keep_plates).\n   - Equivalence with 1.0.0 (cmp3mf.py against agents/E1's slicy_cli-before output, final binary): entries, order and compression methods are equal. slice(): every compared entry is identical (PNG and G-code skipped). export-plates of the only plate: identical except plate_1.gcode.md5 (one of the two G-code variants libslicy writes) and prediction 3228 vs 3229.\n   - Printing plate N needs param Metadata/plate_N.gcode. That entry, its .md5, slice_info and model_settings plate entries are present for each written plate.\n6. Upstream reader check (part 1, item 5)\n   - read_print_file() runs load_gcode_3mf_from_stream (bbs_3mf.cpp:10159) on our files and reports every plate with its G-code entry, whether the entry exists, and whether the MD5 matches.\n   - Tests: PlateSlicingTest (3 plates → [1,2] with G-code and matching md5, plate 3 without) and NozzleGroupingTest. CLI read-3mf gives the same on host and ARM.\n\nNOZZLE GROUPING (part 1, item 4)\n- The summary of slice()/slice_all() has \"nozzle_grouping\"; Kotlin SliceResult.nozzleGrouping: NozzleGrouping. It is null where libslic3r makes no group result; upstream makes one for every printer (X1C: one nozzle).\n- It is built exactly as DevSliceContext::CreateFromNormal does (DevSliceContext.cpp:155-167):\n  - used_logic_nozzles = nozzle_group_result->get_used_nozzles_in_extruder() → usedLogicNozzles. Each nozzle is {diameter string \"0.4\", volume_type (NozzleVolumeType code: 0 Standard, 1 High Flow, 2 Hybrid, 3 TPU High Flow, …), extruder_id (0 left/only, 1 right), group_id}.\n  - nozzles_by_filament = {fid: get_nozzles_for_filament(fid) for fid in get_used_filaments()}. Keys are 0-based filament indices, strings in JSON and Int in Kotlin → nozzlesByFilament.\n  - filament_change_sequence = gcode_result.filament_change_sequence (0-based) → filamentChangeSequence.\n  - support_dynamic_nozzle_map = is_support_dynamic_nozzle_map() → supportDynamicNozzleMap.\n- The mapping to N3's NozzleSliceContext is a plain copy: LogicNozzle(diameter, NozzleVolumeType.ofCode(volumeType), extruderId, groupId).\n- Not exposed: used_filaments (it equals the keys of nozzles_by_filament), nozzle_change_sequence (upstream uses it only for a load-time estimate, SelectMachine.cpp:8723), multi_nozzle_diameter_mode, flush_matrix.\n- The archive carries the grouping as upstream writes it: per plate <nozzle> elements, filament group_id, enable_filament_dynamic_map, and filament_sequence.json. The upstream reader gets the same values back (tested).\n- Tests (two filaments each), as extruder_id of each filament's nozzle:\n  - H2C both on the right extruder: [1,1], each its own hotend;\n  - H2C one per extruder: [0,1];\n  - H3C: [0,0];\n  - P3C: [0,0];\n  - H2D: [0,1];\n  - X1C: [(\"0.4\",0,0,0)], dynamic false.\n\nPART 2 – LOADING A G-CODE FILE\n- load_gcode() follows Studio's Plater::load_gcode (Plater.cpp:26315): GCodeProcessor + init_filament_maps_when_import_only_gcode + process_file, without producers.\n- build_toolpaths() gives the same ToolpathData as a slice. For a plate's own G-code, the arrays are identical to the slice's (tested). It uses print_z layers and falls back to the extrusion height for G-code of other programs.\n- The moves and lines_ends are freed with swap after conversion.\n- It uses no scene state, only the path, the cancel flag and progress, so it cannot end or refuse a paint session. It does not change the project, plates, results, pending import or toolpaths() (tested).\n- Threading: it runs on the engine thread like every call. Other calls wait until it ends (about 7-8 s for 107 MB on this PC), and SlicerEngine.cancel() stops it. It must not run at the same time as other calls, because the cancel flag is shared.\n- Memory, final binary, 107,360,720-byte G-code (3,840,367 lines, 2,648 layers; H2D, 212 mm cube, 0.08 mm layers, 100 % zig-zag):\n  - slicy_cli load-gcode: 7.71 s and 6.64 s (process 8.36 / 7.18 s), peak RSS 1686.4 / 1685.9 MiB;\n  - process baseline (init + plates): 121.4 MiB;\n  - slicing the same print: 23.09 s, peak RSS 3188.6 MiB;\n  - tool paths: 3,655,713 vertices, 3,664,396 indices, 8,683 strips, 65,837,566 bytes;\n  - JVM test: 8.5 s, RSS 1512 MiB → peak 2052 MiB (+540) → 1564 MiB; in-process slicing 19.7 s, peak 3271 MiB (+3025).\n- Budget: the peak of a load must stay below the peak of slicing the same print, and below 2 GiB over the baseline for ~100 MB of G-code (measured about 14.6 MiB per MB). It is met, so there is no streaming reader.\n- Cancel, final binary:\n  - CLI cancel-in 1000/3000/5000/6000/6500 ms: stopped 0.067/0.177/0.551/0.340/0.406 s after cancel();\n  - JVM: 163 ms at 30 %, 394 ms at 84 %, 427 ms at 85 %;\n  - slice-all: 9 ms.\n  The parts that cannot be stopped are GCodeProcessor::finalize (~0.24 s, measured earlier) and the processor's 10,000-line check interval.\n\nAPI (plates count from 0; a file's plates count from 1)\n- C++ Engine:\n  - slice_all(progress) → {\"plates\":[{\"plate\",\"summary\"|null,\"error\":{\"code\",\"message\"}|null}],\"printable\":[…]}. Errors: empty_plate, canceled, memory.\n  - export_plates(path, options {\"plates\":[…]?, \"with_model\":bool?}, progress) → {\"output\",\"size\" bytes,\"plates\":[sorted, unique],\"with_model\"}. Default: all plates with a valid printable slice. Errors:\n    - not_sliced;\n    - the stored code of a failed slice;\n    - validation (the result must not be printed; message = first error);\n    - error (bad options or plate index);\n    - export;\n    - canceled.\n  - load_plate_toolpaths(plate, progress). Errors: not_sliced, error.\n  - load_gcode(path, ToolpathData&, progress). Progress 0..85 while reading (by bytes), then up to 100, text \"Loading G-code\".\n    - Returns {\"layers\",\"height\" mm,\"time_s\",\"prepare_time_s\",\"filaments\":[{\"index\",\"used_m\",\"used_g\",\"type\",\"color\"}],\"length_m\",\"weight_g\",\"producer\",\"printer_model\",\"printer\",\"nozzle_diameter\":[mm],\"complete\":bool|null,\"bbox\":{\"min\",\"max\"} mm,\"roles\":[{\"id\",\"name\",\"time_s\"}]}.\n    - Errors: file, canceled, memory.\n  - read_print_file(path) → {\"printer_model\",\"printer_settings\",\"plates\":[{\"plate\",\"gcode\",\"has_gcode\",\"md5_matches\"|null,\"prediction_s\"|null,\"weight_g\"|null,\"printer_model_id\",\"filaments\":[{\"index\",\"type\",\"color\",\"used_g\",\"used_m\",\"group_id\":[…],\"nozzle_diameter\"}],\"nozzles\":[…],\"filament_change_sequence\",\"thumbnail\"}]}. Error: file.\n  - plates_json adds \"toolpaths_plate\" and \"slice_error\" and fills \"summary\"; slice adds \"nozzle_grouping\"; cancel() also stops the four new long calls.\n  - Units: seconds as integers (lround; the file's prediction is Studio's truncation, so the two can differ by 1), g, m, mm, bytes.\n- JNI: nativeSliceAll, nativeExportPlates, nativeLoadPlateToolpaths, nativeLoadGcode (returns Object[]{String, ToolpathData}), nativeReadPrintFile.\n- Kotlin EngineSession:\n  - sliceAll(): SliceAllResult (plates: PlateSliceOutcome(plate, summary?, error?), printable);\n  - exportPlates(output, plates: List<Int>? = null, withModel = false): PlateExport(output, size, plates, withModel), with gcodeEntry(p) = \"Metadata/plate_{p+1}.gcode\";\n  - loadPlateToolpaths(plate);\n  - loadGcode(file): LoadedGcode(GcodeSummary, ToolpathData);\n  - readPrintFile(file): PrintFileInfo/PrintFilePlate/PrintFileFilament;\n  - EngineException.NOT_SLICED; ScenePlate.sliceError; PlateList.toolpathsPlate (default -1); SliceNozzle; NozzleGrouping.\n\nBAMBU STUDIO PLATE FEATURES LEFT OUT ON PURPOSE\n- per-plate bed type;\n- per-plate print sequence and the other per-plate settings;\n- per-plate filament-to-nozzle maps (every plate uses the project's map);\n- locked plates (written as locked=false);\n- \"print all plates\" as one job: the LAN start command addresses one plate (Metadata/plate_N.gcode);\n- Studio's optional \"optimal\" tower position next to the objects (wipe_tower_optimal_pos_enabled).\n\nARM CHECK\nThe final ARM slicy_cli ran under qemu-aarch64-static on the three-plate scene (slice-all, export-plates, read-3mf, plate-toolpaths, load-gcode). It gave the same layers, times, weights, validation error, nozzle grouping, read-back and tool-path counts as the host. This only shows the build works; it is not a phone measurement.",
+  "files_changed": [
+   "/home/user/Slicy/native/CMakeLists.txt (adds engine_export.cpp, engine_gcode.cpp)",
+   "/home/user/Slicy/native/src/cli/main.cpp (CLI commands slice-all, export-plates, plate-toolpaths, load-gcode, read-3mf, cancel-in, toolpaths_plate output)",
+   "/home/user/Slicy/native/src/core/engine_export.cpp (new: write_print_file, export_plates, read_print_file)",
+   "/home/user/Slicy/native/src/core/engine_gcode.cpp (new: build_toolpaths moved here with cancel checks and foreign-G-code layer fallback, read_gcode_file, load_gcode, load_plate_toolpaths)",
+   "/home/user/Slicy/native/src/core/engine_impl.hpp (PlateSlice per plate, toolpaths_of, PrintFileLayout, CancelableCall, parse_number, declarations)",
+   "/home/user/Slicy/native/src/core/engine_plates.cpp (per-plate results in plates_list, fingerprints, toolpaths_plate, erase_plate drops the plate's tool paths)",
+   "/home/user/Slicy/native/src/core/engine_presets.cpp (check_filament_nozzles per plate)",
+   "/home/user/Slicy/native/src/core/engine_scene.cpp (V1-1 size; clumping-detection tower and avoid_tower_obstacles; enable_wrapping_detection project key; studio_plate_origin; import/clear reset toolpaths_of)",
+   "/home/user/Slicy/native/src/core/engine_slice.cpp (slice_plate with per-plate results and fingerprints, slice_all, nozzle_grouping_json, cancel/toolpaths changes)",
+   "/home/user/Slicy/native/src/core/slicy_core.hpp (public API and its documentation)",
+   "/home/user/Slicy/native/src/jni/slicy_jni.cpp (additive block of 5 JNI functions at the end of kMethods)",
+   "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt (5 externals + EngineException.NOT_SLICED, additive)",
+   "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt (sliceAll, exportPlates, loadPlateToolpaths, loadGcode, readPrintFile; KDoc)",
+   "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt (new result classes; ScenePlate.sliceError; PlateList.toolpathsPlate; SliceResult.nozzleGrouping; size KDoc)",
+   "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/CopiesAndPrimeTowerTest.kt (new, 3 tests)",
+   "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PlateSlicingTest.kt (new, 9 tests)",
+   "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt (new, untracked, 7 tests)",
+   "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/NozzleGroupingTest.kt (new, untracked, 6 tests)",
+   "/home/user/Slicy/engine/src/test/resources/reference/plate1-1.0.0.gcode.3mf (new, 18212 bytes: 1.0.0 one-plate file with G-code and pictures emptied)",
+   "/home/user/Slicy/app/src/main/jniLibs/arm64-v8a/libslicy.so (rebuilt; skip-worktree; sha256 c68966913cedc0d685f92bb604dadc1b7cb66d7de4f1e6476863b1e36ddab10a)"
+  ],
+  "commands_run": [
+   {
+    "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh > /tmp/claude-0/s/909065034985/scratchpad/agents/E2b/logs/build-host-12.log 2>&1 (final; earlier builds -1..-11 all EXIT 0)",
+    "result": "EXIT 0. libslicy.so sha256 c443e9e442a02aba977d6a21add4922b92c3d4b5a1c298f6d7dd4ead171eadb2, slicy_cli 1defdae77cee964a058fdace2ba587dbbfcf25eccf213e2eb2079d07e5c27283"
+   },
+   {
+    "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh > …/E2b/logs/build-android-3.log 2>&1 (final; -1 and -2 also EXIT 0)",
+    "result": "EXIT 0. 'Installed …/app/src/main/jniLibs/arm64-v8a/libslicy.so (16228408 bytes)', sha256 c68966913cedc0d685f92bb604dadc1b7cb66d7de4f1e6476863b1e36ddab10a. git ls-files -v shows 'S' (skip-worktree)"
+   },
+   {
+    "command": "/opt/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm -D --undefined-only app/src/main/jniLibs/arm64-v8a/libslicy.so | grep -cwE 'socket|connect|bind|listen|accept|accept4|sendto|recvfrom|send|recv|getaddrinfo|gethostbyname|socketpair|sendmsg|recvmsg|getsockopt|setsockopt|shutdown|inet_pton|inet_ntop|freeaddrinfo'",
+    "result": "287 undefined symbols, 0 socket-related imports"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2b-engine-full-3 :engine:test -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+    "result": "BUILD SUCCESSFUL in 2m 36s. JUnit XML: 89 tests, 0 failures, 0 errors, 0 skipped (CopiesAndPrimeTowerTest 3, EngineTest 13, GcodeLoadingTest 7, NozzleGroupingTest 6, PlateSlicingTest 9, PlatesTest 13, PrinterModelsTest 38). Printed: CANCEL 163/394/427 ms at 30/84/85 %; slice-all cancel 9 ms; MEMORY load 8.5 s, RSS 1512→peak 2052 (+540)→1564 MiB, slicing 19.7 s peak 3271 MiB (+3025)"
+   },
+   {
+    "command": "earlier runs of the same task: E2b-engine-full-1 and E2b-engine-full-2",
+    "result": "full-1: 88 tests with 3 PrinterModelsTest failures ('Plate 1: not sliced.' while fitted height ranges were in place). Fixed by passing the checked slices to write_print_file; regression test added. full-2: 89/0/0 with the previous library 7164e6d9…, superseded by full-3"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2b-app-compile-2 :app:compileDebugUnitTestKotlin --console=plain",
+    "result": "BUILD SUCCESSFUL. Tasks up to date since E2b-app-compile-1 (15:02), which compiled :app:compileDebugKotlin and :app:compileDebugUnitTestKotlin after the last Kotlin edit (14:48)"
+   },
+   {
+    "command": "git -C /home/user/Slicy diff --numstat $(cat …/brief/bases/E2b) -- engine/…/NativeEngine.kt native/src/jni/slicy_jni.cpp; git diff … | grep '^-' | grep -v '^---' | wc -l",
+    "result": "NativeEngine.kt 11 added / 0 removed; slicy_jni.cpp 70 added / 0 removed. Removed lines in SlicerEngine.kt/Models.kt are only KDoc lines plus the PlateList declaration and parse line, now with the defaulted toolpathsPlate"
+   },
+   {
+    "command": "bash …/E2b/keys.sh …/E2b/base/slicy_cli out/keys-base-final.json …; bash keys.sh /home/user/Slicy/native/.work/build/host/slicy_cli out/keys-new-final.json …; python3 -I tools/keydiff.py out/keys-base-final.json out/keys-new-final.json",
+    "result": "removed: none; changed: none; added: plates[].slice_error, toolpaths_plate, nozzle_grouping (14 JSON outputs each)"
+   },
+   {
+    "command": "bash …/E2b/one-plate.sh <final slicy_cli> cmp/final3-1.gcode.3mf; slicy_cli … slice-all export-plates cmp/final3-export-1.gcode.3mf; python3 -I cmp3mf.py cmp/before-1.gcode.3mf <each>",
+    "result": "slice(): entries, order and methods equal; every compared entry identical. export-plates: same, except plate_1.gcode.md5 (other G-code variant 13EC1F… vs D4E844…) and slice_info prediction 3229 vs 3228"
+   },
+   {
+    "command": "SCALE=10.6 LH=0.08 NAME=final4 EXTRA=\"set process sparse_infill_pattern zig-zag set process sparse_infill_density 100%\" bash …/E2b/big.sh (measure.py around slicy_cli)",
+    "result": "slicing 23.09 s, peak RSS 3188.6 MiB; G-code 107,360,720 bytes, 3,840,367 lines, byte-identical to the earlier big/final.gcode (a first try with SCALE=10 gave a 95.8 MB file and was discarded)"
+   },
+   {
+    "command": "python3 -I tools/measure.py <final slicy_cli> --resources … --data <new dir> load-gcode big/final4.gcode (twice); … plates (baseline)",
+    "result": "[load-gcode 7.71s] total 8.36 s peak 1686.4 MiB; [load-gcode 6.64s] total 7.18 s peak 1685.9 MiB; output identical to the earlier run; baseline 0.51 s, 121.4 MiB"
+   },
+   {
+    "command": "slicy_cli … cancel-in {1000,3000,5000,6000,6500} load-gcode big/final4.gcode",
+    "result": "stopped 0.067 / 0.177 / 0.551 / 0.340 / 0.406 s after cancel() (at 12/31/67/73/64 %), error code canceled"
+   },
+   {
+    "command": "bash …/E2b/arm-smoke-final.sh (three-plate H2D scene with host slicy_cli and with qemu-aarch64-static native/.work/build/android-arm64-v8a/slicy_cli: slice-all, export-plates, read-3mf, plate-toolpaths 1, toolpaths; then load-gcode of the extracted plate_2.gcode)",
+    "result": "all exit 0. Host and ARM equal: plates 0/1 printable with 100/175 layers, 867/1185 s, 3.656/3.026 g; plate 2 validation 'The Standard nozzle can not print Bambu TPU 85A.'; nozzle grouping equal; read-3mf plates 1,2 with G-code and md5 matching, plate 3 none; plate-toolpaths 5789 vertices / 175 layers; load-gcode 175 layers, complete true. qemu times: init ~75 s, slice-all 33 s, load-gcode 5 s"
+   },
+   {
+    "command": "bash …/E2b/clump5.sh (final CLI) and CLI=…/E2b/base/slicy_cli bash clump5.sh: set process enable_wrapping_detection 0|1 on H2D, H2D Pro, H2S, H2C, P2S with 1 and 2 filaments, slice",
+    "result": "final: all 20 printable; with the check a tower exists for 1 filament too (e.g. H2D [225.4,283.1] 20.3 mm); without the check 1 filament has none. base: 1 filament refused on all five, and 2 filaments on H2S and P2S: 'Prime Tower is too close to clumping detection area, and collisions will be caused.'"
+   },
+   {
+    "command": "git -C /home/user/Slicy diff $(cat bases/E2b) --check -- native engine; grep the diff for debug output",
+    "result": "no whitespace errors, no stray debug output"
+   },
+   {
+    "command": "earlier session: CLI three.sh/with-model/cancel/truncation/foreign-G-code/nozzles.sh checks, massif of the 6.8 MB load, towers.sh over 16 models",
+    "result": "Done with earlier binaries; the same behaviour is now covered by the final tests above. Massif: 48.8 MB of 160 MB on the 6.8 MB file is the copied interpolation points (see open issues)"
+   }
+  ],
+  "unverified": [
+   "G-code written by Bambu Studio on a PC: there is no sample on this machine. The loader was tested with our own slices (same libslic3r writer) and two small synthetic files of 'other programs' (plain and Cura-like).",
+   "Printing plate N of a multi-plate .gcode.3mf on a real printer (param Metadata/plate_N.gcode): there is no printer. The file follows store_bbs_3mf with Studio's print-job flags and was read back only with upstream's reader inside our engine.",
+   "That Bambu Studio on a PC opens our multi-plate and with_model files: only its reader code (load_gcode_3mf_from_stream) and our own re-import were run.",
+   "Anything on a phone: memory, time and cancel latency on Android (bionic allocator), and the JNI paths on ARM. The Android library was only built; the ARM slicy_cli ran under qemu-aarch64-static on a small three-plate scene only (functional; no large file, no memory figures).",
+   "Nozzle grouping is checked only against libslic3r's own computation and the upstream reader. No rack printer (H2C/H3C/P3C) answered a mapping request built from it.",
+   "The 1.0.0 equivalence was compared on one scene (H2D, two filaments, cube + T shape). The two possible G-code variants make md5 and prediction differ between runs."
+  ],
+  "open_issues": [
+   "Upstream memory overhead, not patched because the upstream tree is shared. GCodeProcessor::store_move_vertex (GCodeProcessor.cpp ~6285-6313) copies m_interpolation_points into every move. That member is set in arc_interpolation (~5016-5036) and never cleared, so every move after the first arc carries the last arc's points: about 220 B extra per move (massif: 48.8 MB of 160 MB on a 6.8 MB file). It costs memory both when slicing and when loading. Possible fix: copy the points only for arc moves.",
+   "On the host, glibc keeps freed memory resident after a large slice or load: in the JVM test RSS was 1.5-2.0 GiB before the load. Not measured on Android. A malloc_trim / mallopt(M_PURGE) after big calls could be a follow-up.",
+   "libslic3r's G-code is not deterministic from run to run (pre-existing). Two variants appear, and predictions differ by about 1 s, so byte comparisons with 1.0.0 differ in plate_1.gcode.md5 and prediction.",
+   "Foreign G-code: Studio's import does not enable producers, so its lines have role 'Undefined' (id 0). A vase-mode file of another program (continuous Z) gives one layer per Z step.",
+   "Deviation: the arrangement reserves the tower with 1x brim around it, while Studio's nest uses 2x brim plus side gap. The tower placement itself uses the 2x brim footprint.",
+   "Deviation: a smooth-timelapse tower in spiral mode is not reserved. Studio's has_wipe_tower gives one; the clumping case in spiral mode is handled.",
+   "Deviation: pictures (plate_N.png and the others) are written only for plates with G-code; plates without G-code are listed without a picture.",
+   "readPrintFile does not return plate names, because load_gcode_3mf_from_stream does not read them.",
+   "The final change, an error entry in slice_all for an error that slice_plate does not store, has no test: no reachable input makes slice_plate fail before it stores the reason.",
+   "Kotlin slice(File) always writes a file (File(\"\") resolves to the working directory). Use sliceAll() to slice without a file."
+  ],
+  "notes_for_next": [
+   "New Kotlin API (EngineSession):\n- sliceAll(progress): slices every non-empty plate whose result is not valid; per-plate outcome plus printable list.\n- exportPlates(output, plates?, withModel, progress): one .gcode.3mf with plates p written as Metadata/plate_{p+1}.gcode (PlateExport.gcodeEntry(p)).\n- loadPlateToolpaths(plate, progress): makes toolpaths() return that plate's tool paths.\n- loadGcode(file, progress): ToolpathData plus GcodeSummary of a plain .gcode.\n- readPrintFile(file): what upstream's reader sees in a .gcode.3mf.",
+   "Plate numbering: the engine counts plates from 0. A file from exportPlates names plate p as file plate p+1. A file from slice() always holds the current plate as plate 1 (Metadata/plate_1.gcode), as in 1.0.0. For the LAN start command use the file's plate number and its entry.",
+   "Preview of a plate that is not current: call loadPlateToolpaths(p), then toolpaths(). PlateList.toolpathsPlate tells which plate's tool paths are held. Only one set is kept, and the previous one is freed first.",
+   "Plate list: ScenePlate.sliced / summary / sliceError come from the per-plate fingerprint (see summary). A printer change drops all results. Failed results stay until the plate changes, and sliceAll reuses them without slicing again.",
+   "Nozzle mapping (N3): copy SliceResult.nozzleGrouping (also in plates().plates[i].summary):\n- usedLogicNozzles → LogicNozzle(diameter, NozzleVolumeType.ofCode(volumeType), extruderId, groupId);\n- nozzlesByFilament (0-based keys);\n- filamentChangeSequence;\n- supportDynamicNozzleMap.\nNozzleGrouping.isValid mirrors DevSliceContext::Valid().",
+   "Reprinting a file from the printer on a rack printer (upstream DevSliceContext::CreateFromSDCard) would need enable_filament_dynamic_map and nozzle_change_sequence from the file. readPrintFile does not return them yet; they would be an additive addition to read_print_file.",
+   "loadGcode runs on the single engine thread. A 100 MB file blocks other calls for about 7-8 s on a PC (longer on a phone) and needs about 15 MiB of RAM per MB of G-code on the host. Show progress, offer SlicerEngine.cancel(), and consider a size limit or warning for low-memory phones.",
+   "Merge with E3a (PAINT tree): my JNI functions are one block at the end of kMethods (after nativePlateThumbnail) and in NativeEngine.kt after nativePlateThumbnail. Keep both blocks. The loader uses no scene or paint state.",
+   "Decisions:\n- per-plate invalidation by fingerprint;\n- slice() always slices the current plate again, while sliceAll reuses valid results as Studio does;\n- write_print_file takes the already checked slices, because slice() writes while fitted height ranges are in place;\n- the export of several plates uses Studio's print-job flags without SplitModel, so a one-plate export equals slice()'s file and 1.0.0;\n- number parsing is locale-independent (parse_number);\n- enable_wrapping_detection is now taken over from project files, only on printers with a clumping area;\n- no streaming G-code reader, because the budget is met.",
+   "PlateList got a fourth constructor parameter, toolpathsPlate = -1. This is source-compatible; app code compiles.",
+   "Scratch for re-checks: /tmp/claude-0/s/909065034985/scratchpad/agents/E2b/\n- scripts: three.sh, one-plate.sh, big.sh, clump5.sh, arm-smoke-final.sh, keys.sh, cmp3mf.py, tools/measure.py, tools/keydiff.py;\n- base/slicy_cli is the e4130ce CLI;\n- big/final4.gcode is the 107 MB test file.\nThe run/d-XXXX data directories contain links into shared profiles: never delete them recursively."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "The clumping check that a project brings stays on after a change to a printer without clumping detection, which Bambu Studio switches off",
+   "evidence": "This step adds \"enable_wrapping_detection\" to PROJECT_SETTING_KEYS (native/src/core/engine_scene.cpp:98). The only gate is at import (engine_scene.cpp:1153-1157: `if (key == \"enable_wrapping_detection\" && (clumping_area == nullptr || clumping_area->values.size() < 3)) continue;`). Engine::Impl::change_printer collects every process key that differs from the preset (engine_presets.cpp:951-958, `edited.diff(bundle.prints.get_selected_preset().config)`). It then re-applies them on the new printer with set_setting (engine_presets.cpp:968-982), which has no gate for this key. Flow: import an H2D project with the check on, then selectPrinter(X1C / P1S / A1 ...); the option stays 1. Bambu Studio switches it off whenever the printer does not support it (ConfigManipulation.cpp:401-407: `if (!DevPrinterConfigUtil::support_wrapping_detection(printer_type)) { ... set_key_value(\"enable_wrapping_detection\", new ConfigOptionBool(false))`). libslic3r acts on the flag even without an area:\n- Print::validate refuses every by-object print with more than one object: 'Clumping detection is not supported when \"by object\" sequence is enabled.' (Print.cpp:1433-1437).\n- WipeTower sets m_enable_wrapping_detection(config.enable_wrapping_detection) (WipeTower.cpp:1899), and wipe_tower_sparse_layers_skipped() is false while the flag is set (WipeTower.cpp:41-45).\n- GCode.cpp:1525 primes the tower differently on the first print.\n- tower_for() enlarges the reserved tower when `wrapping` is set (engine_scene.cpp:542-584).\nThe app has no switch for the option, so only resetSettings(PROCESS) clears it. This breaks the invariant the report states ('only on printers with a clumping area'). No test changes the printer: CopiesAndPrimeTowerTest only checks that an import on the X1C does not take the option.",
+   "suggestion": "After change_printer re-applies process_changes, set enable_wrapping_detection to false when the new printer has no wrapping_exclude_area with at least 3 points, as ConfigManipulation.cpp:401-407 does. Do the same in set_setting for this key. Add a test: import the H2D clumping project, select the X1C, assert that the setting is 0, and check that a by-object plate with two objects slices."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "Prime towers the project's author placed are now moved on every printer with exclusion areas; Studio and 1.0.0 keep them",
+   "evidence": "tower_for() now calls avoid_tower_obstacles() on the author-set position too (engine_scene.cpp:617-628), not only on the default position. The obstacles are the printer's bed_exclude_area (X1C/P1S: 0x0-18x28; fdm_bbl_3dp_001_common: 0x0-28x28 and 0x28-8x256) and, with the check on, the clumping area. The push uses the brim footprint (2 x brim, 6 mm at the default 3 mm) plus a 1 mm gap. So a tower is moved even where Studio accepts it: Studio refuses only when the bare tower outline (plus side-scrape margin) intersects an area (Print.cpp:1233-1241). Studio also never moves a tower the user placed: PartPlate.cpp:2545-2546, 'CALLER CONTRACT: only persist wt_pos back to config when the input position was a default, never a user-placed tower (would relocate it)'; it pushes only the default position (set_default_wipe_tower_pos_for_plate) and positions it arranges itself (ArrangeJob.cpp:347-358). The base e4130ce returned the clamped author position unchanged. Example: in an X1C project whose tower sits 3 mm from the exclusion area, the tower moves by several mm, and the G-code differs from Studio's and 1.0.0's. For tower positions that Studio would refuse, the push is a deliberate improvement.",
+   "suggestion": "For author positions, push only when the bare tower (plus the prime_tower_side_scrape margin, if that is on) actually intersects an exclusion or clumping area, i.e. only when Print::validate would refuse it; otherwise keep the position. Add a test: an X1C project with the tower near (not on) the exclusion area keeps its position; a tower on the clumping area is pushed."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "Failed slices are cached, including transient errors of kind 'slicing'; the claim that this is 'as in Bambu Studio' is wrong",
+   "evidence": "failed() stores every error except canceled and memory (engine_slice.cpp:496-504). That includes code 'slicing', which wraps any std::exception from print.process() or print.export_gcode() (engine_slice.cpp:642-654), for example a failed write of tmp_dir/slice_N.gcode. slice_all reuses a stored failure while the fingerprint matches (engine_slice.cpp:811-822), and export_plates rethrows it (engine_export.cpp:325-328). The doc in slicy_core.hpp:307-308 ('plates whose result is still valid, also a failed one, are not sliced again, as in Bambu Studio') and the report say this is what Studio does. Studio never marks a failed plate valid: in slice-all an invalid plate is skipped and stays invalid (Plater.cpp:29122-29135), and a failed run calls update_slice_result_valid_state(evt.success()) (Plater.cpp:17769), so the next slice-all tries again. PlateSlicingTest.kt:197-201 asserts the reuse. For validation errors the result is the same, because they are deterministic. A transient I/O error, however, stays until the plate is changed or slice() is called.",
+   "suggestion": "Cache only deterministic refusals (validation, outside_plate, empty_plate), and do not store 'slicing' or 'export' codes, or retry them in slice_all. Correct the slicy_core.hpp comment, the KDoc and the report wording."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "slice() can now report 'canceled' or 'export' after the plate's result is already stored as valid; 1.0.0 had no cancel point there",
+   "evidence": "slice_plate stores the result and the tool paths before it writes the file (engine_slice.cpp:741-746, comment 'The slice belongs to the plate from now on, also if its print file cannot be written.'). After that, write_print_file can throw 'canceled' (check_canceled at engine_export.cpp:175 and 236, the proFn cancel at 254) or 'export'. In e4130ce (as in 1.0.0) the export had no cancel point, and the plate was marked sliced only after the file had been written (base engine_slice.cpp:727-735, then 799-800). Now a cancel during 'Exporting 3mf file' makes slice() throw CANCELED while plates() shows the plate as sliced with a summary and toolpathsPlate set. The doc of slice() (slicy_core.hpp:303-305) and its KDoc do not say this.",
+   "suggestion": "Either ignore cancel during the one-plate write, so slice() keeps the 1.0.0 semantics, or document on slice() that a failed or canceled write leaves a valid slice (exportPlates can write it). Add a test for whichever is chosen."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "Stored error messages keep the plate number of the time of slicing, and export_plates adds a second 'Plate N:' prefix",
+   "evidence": "Print::validate puts the plate index set by print.set_plate_index(plate) (engine_slice.cpp:~618) into some messages, e.g. 'Plate %d: %s does not support filament %s' (Print.cpp:1809). After an earlier plate is removed, the fingerprint still matches (by design; see aChangeOfAPlateInvalidatesThatPlateOnly), so ScenePlate.sliceError and the sliceAll error keep the old number. export_plates adds the current number in front: `plate_text(translate(\"Plate %d\"), plate + 1) + \": \" + slice->error_message` (engine_export.cpp:327-328). The result is 'Plate 2: Plate 3: ...', and 'Plate 1: Plate 1: ...' even without a removal.",
+   "suggestion": "Drop the stored failures of later plates in erase_plate (they are cheap to compute again), or remove a leading plate label from stored messages and add the current one. Do not add a prefix when the message already has one."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "Every scene() and plates_json() call now builds and serializes the whole print configuration, even when no plate has been sliced",
+   "evidence": "plates_list() calls config_fingerprint() unconditionally (engine_plates.cpp:158). config_fingerprint() runs build_print_config() and opt_serialize() on every key (engine_plates.cpp:220-231). scene() calls plates_list() (engine_scene.cpp:1273), and the app refreshes the scene after every edit. The base computed the fingerprint with the configuration only for the one sliced plate: `i == sliced_plate && slice_fingerprint(i) == sliced_fingerprint` (e4130ce engine_plates.cpp:180, short-circuit). Not measured; the cost of scene() on a phone before and after this change would have to be checked.",
+   "suggestion": "Compute config_part lazily, only if some plates[i].slice exists (std::any_of), or cache it with a counter that config changes increase."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "use_tower_of_plate_at() calls vector::assign(n, t) with t referring into the same vector",
+   "evidence": "engine_slice.cpp:161: `opt->values.assign(count, opt->values[std::min(count - 1, opt->values.size() - 1)]);`. The standard requires for a.assign(n, t) that t is not a reference into a ([sequence.reqmts]). libc++ (Android), when n > capacity, frees the storage before it copies t. Today the code is safe only because place_wipe_tower() fills one value per plate, so count <= size.",
+   "suggestion": "Copy the value into a local first: `const double v = opt->values[...]; opt->values.assign(count, v);`."
+  },
+  {
+   "id": "R8",
+   "severity": "minor",
+   "title": "Loading G-code of other programs: the first pass over the file cannot be canceled and reports no progress; the 1 s cancel time was measured only on Bambu G-code",
+   "evidence": "GCodeProcessor::process_file first runs parse_file_raw over the file to find the producer (GCodeProcessor.cpp:2716-2741). That pass has no cancel callback and stops only when a producer is detected, so for an unknown producer it reads the whole file. The cancel callback exists only in the second pass, every 10,000 lines (GCodeProcessor.cpp:2773-2781). The engine's progress is based on that second pass. GcodeLoadingTest.loadingCanBeCanceled and the CLI cancel-in figures use only our own Bambu G-code, which is detected at once. The report names finalize and the 10,000-line interval as the parts that cannot be stopped, but not this pass.",
+   "suggestion": "Measure cancel latency and the time without progress on a large G-code file of another program (about 100 MB). If it is over 1 s, document it in the loadGcode KDoc and the report, or report indeterminate progress (-1) for that phase. At least add it to the report's unverified items."
+  },
+  {
+   "id": "R9",
+   "severity": "minor",
+   "title": "The test against 1.0.0 replaces every number in slice_info.config and plate_1.json, so it cannot catch wrong indices or ids",
+   "evidence": "PlateSlicingTest.kt:600-606: for slice_info.config and plate_1.json, `text.replace(Regex(\"-?\\\\d+(\\\\.\\\\d+)?(e-?\\\\d+)?\"), \"#\")`. This also hides `<metadata key=\"index\" value=\"1\"/>`, filament ids, extruder and nozzle volume types, printer_model_id ('O1D' becomes 'O#D') and nozzle_diameters. No other test checks slice_info's plate index for a one-plate file of a non-first plate: theFirstSliceOfAPlateOnItsOwnIsPlate1OfItsFile checks only entry names and the G-code header. The code is right today (engine_export.cpp: data->plate_index = k, entries = 1), but a regression would pass.",
+   "suggestion": "Normalize only the values that change from run to run (prediction, weight, used_g/used_m, first_layer_time, and anything tied to md5 or the date). Assert index=\"1\" in slice_info for the file slice() writes for plate 1 of a three-plate project."
+  },
+  {
+   "id": "R10",
+   "severity": "minor",
+   "title": "Two of the new test classes are untracked",
+   "evidence": "`git -C /home/user/Slicy status --short` shows `?? engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt` and `?? .../NozzleGroupingTest.kt` (13 of the 89 tests, among them the large-file memory test and the H2C/H3C/P3C grouping tests). A snapshot or final commit that stages only tracked files (`commit -a`) would leave them out.",
+   "suggestion": "Make sure the final commit runs `git add` on both files, and check that the commit contains them."
+  },
+  {
+   "id": "R11",
+   "severity": "minor",
+   "title": "A report claim about model_settings.config does not match the file the code writes",
+   "evidence": "The report says: 'Every plate of the project appears in model_settings.config: name, locked=false, objects/instances, filament_maps ...'. With the default layout (SkipModel), upstream writes <instance> entries only `if (!m_skip_model && instance_size > 0)` (bbs_3mf.cpp:8950). Objects and instances of a plate therefore appear only in slice_info.config <object> elements, and only with with_model in model_settings. Studio's print-job file behaves the same, so the code is fine; the statement in the report (and any app logic built on it) is wrong.",
+   "suggestion": "Correct the report and notes_for_next: objects/instances are in slice_info.config (printed copies) for normal exports, and in model_settings.config only for with_model."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "A failed slice is cached even when the cause was temporary (I/O): sliceAll and exportPlates keep returning the stale error and never slice the plate again",
+   "evidence": "Where the error is cached:\n- /home/user/Slicy/native/src/core/engine_slice.cpp:495-504: the `failed` lambda stores every error code except \"canceled\" and \"memory\" as the plate's result, under the plate's fingerprint.\n- engine_slice.cpp:655: any std::exception from print.process() or export_gcode() becomes code \"slicing\". That includes upstream's I/O errors, e.g. GCode.cpp:2064-2080 \"G-code export to … failed … Cannot open the file for writing\" and \"Is the disk full?\".\n- slice_all (engine_slice.cpp:809-810) reuses `d.slice_of(plate)` without checking whether it holds an error.\n- export_plates (/home/user/Slicy/native/src/core/engine_export.cpp:328) throws the stored error.\n\nProbe (H2D, cube on plate 0, T shape on plate 1, one slicy_cli process, data dir /tmp/claude-0/s/909065034985/scratchpad/agents/E2b-review/run/d-ElSo, output out/transient.out|.err):\n1. A background job creates directories <data>/tmp/slice_1.gcode.tmp and slice_2.gcode.tmp. libslic3r writes to <file>.tmp, so opening them fails.\n2. First slice-all: both plates fail with {\"code\":\"slicing\",\"message\":\"G-code export to slice_1.gcode failed.\\nCannot open the file for writing.\\n\"}.\n3. The directories are removed during a following load-gcode.\n4. Second slice-all: returns at once with the same two errors and slices nothing. `plates` still shows slice_error \"slicing\". export-plates fails with \"No plate has been sliced.\" (not_sliced).\n5. Only `slice` (current plate, always re-sliced) recovers plate 0. A last slice-all still reports plate 1's stale error, printable [0].\n\nOn a phone with nearly full storage, freeing space and tapping \"slice all\" again does nothing until the plate is edited.\n\nThe documentation claims this matches Studio:\n- /home/user/Slicy/native/src/core/slicy_core.hpp:308: \"also a failed one, are not sliced again, as in Bambu Studio\".\n- /home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt:283: says the same.\n\nUpstream does not do this:\n- Plater.cpp:17769 `update_slice_result_valid_state(evt.success())` marks a failed plate invalid.\n- start_next_slice (Plater.cpp:29372ff) runs update_background_process and validation again for every plate during slice-all.\n- The implementer's report repeats the claim (\"also a failed one, as in Studio\").",
+   "suggestion": "Cache only failures that depend on nothing but the fingerprinted inputs: validation, outside_plate, empty_plate and the filament/nozzle check (check_filament_nozzles). Never cache \"slicing\", \"export\" or any I/O error, or let slice_all re-run plates whose stored result is an error (validation is cheap). Correct the two doc comments and the report.\n\nAdd a PlateSlicingTest:\n1. Create directories data/tmp/slice_K.gcode.tmp for K = 1..20.\n2. sliceAll(): expect error code \"slicing\" on the plates.\n3. Delete exactly those directories with Files.delete; no recursion, no following of links.\n4. sliceAll() again: expect printable == all plates and no sliceError."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "A valid result whose G-code file is gone stays valid: sliceAll calls it printable, exportPlates fails every time",
+   "evidence": "Probe /tmp/claude-0/s/909065034985/scratchpad/agents/E2b-review/probes/gone.sh (data dir run/d-4BlM, output out/gone.out|.err): H2D, two plates.\n1. slice-all.\n2. During a following load-gcode of a 107 MB file, a background job deletes <data>/tmp/slice_1.gcode (a regular file the engine wrote in the probe's own data dir).\n3. export-plates: \"error [export]: Plate 1: the G-code of the slice is gone.\"\n4. The next slice-all returns printable [0, 1] with no error. plates shows sliced [true, true].\n5. A second export-plates fails the same way.\n\nThe engine notices the missing file but keeps the result:\n- /home/user/Slicy/native/src/core/engine_export.cpp:104-106 throws \"the G-code of the slice is gone\" (code export) without dropping the plate's result.\n- load_plate_toolpaths (/home/user/Slicy/native/src/core/engine_gcode.cpp:402-415) would fail with code \"file\" in the same way.\n\nRecovery is only possible by editing the plate or calling slice() on it. Unlikely on Android: the data dir is filesDir/engine/data, and tmp is wiped only at init.",
+   "suggestion": "Where the plate's G-code is found missing (export_plates/write_print_file, load_plate_toolpaths, or directly in slice_of): reset plates[p].slice, then report not_sliced, so that sliceAll slices the plate again.\n\nTest: sliceAll, delete the plate's G-code (NOFOLLOW_LINKS, only that regular file), exportPlates fails with NOT_SLICED, sliceAll slices the plate again, exportPlates succeeds."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "Cancelling exportPlates takes over 2 s on a large plate, reports \"Slicing was canceled.\", and progress has no steps within a plate",
+   "evidence": "Print: H2D, cube scaled 10.6, 0.08 mm layers, 100 % zig-zag; plate G-code about 107 MB; slice-all took 12.8 s.\n- slicy_cli `cancel-in 1500 export-plates`: \"[stopped 2.324s after cancel()]\", \"error [canceled]: Slicing was canceled.\" (out/bigexp.err).\n- The export without cancel took 3.83 s and wrote 25.6 MB. Progress lines were only 0 %, 80 % and 100 %.\n\nWhy:\n- proFn (/home/user/Slicy/native/src/core/engine_export.cpp:254) is called by upstream's _add_gcode_file_to_archive (bbs_3mf.cpp ~9410) only once per plate, so a plate's compression cannot be interrupted. On a phone this takes several times longer.\n- The message comes from check_canceled() (/home/user/Slicy/native/src/core/engine_slice.cpp:428-431).\n- export_plates starts its CancelableCall only at engine_export.cpp:352, after option checking and fingerprinting, so a cancel() in that short window is lost.\n\nThe report claims cancel() stops the four new long calls but gives no export measurement.",
+   "suggestion": "Measure the export cancel latency and put it in the report and KDoc. Use an export-specific message (\"Export was canceled.\"). Create the CancelableCall at the start of export_plates.\n\nIf 1 s is wanted for export too: compress each plate's G-code in chunks with a cancel check, or report progress per chunk. Otherwise document the per-plate granularity."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "slice() leaves the plate marked sliced with a summary when writing its print file fails; this differs from E2a and is undocumented and untested",
+   "evidence": "CLI `printer \"Bambu Lab H2D 0.4 nozzle\" add cube20.stl slice out/no-such-dir/x.gcode.3mf plates toolpaths export-plates out/ef-new.gcode.3mf`:\n- New binary: \"error [export]: Writing the print file failed.\" Then plates gives \"sliced\":true with a summary and toolpaths_plate 0, and export-plates succeeds.\n- Base binary (e4130ce, /tmp/claude-0/s/909065034985/scratchpad/agents/E2b/base/slicy_cli): \"sliced\":false, \"summary\":null.\n- Outputs: /tmp/claude-0/s/909065034985/scratchpad/agents/E2b-review/out/ef-new.out and ef-base.out.\n\nThe only record of the intent is a code comment at /home/user/Slicy/native/src/core/engine_slice.cpp:742: \"The slice belongs to the plate from now on, also if its print file cannot be written.\"\n\nThe KDoc of slice() (/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt:262-264) says a failed slice leaves its reason in ScenePlate.sliceError. Here slice() throws EngineException(EXPORT) while sliceError is null and sliced is true. A plate-list UI would show the plate as sliced right after an error, and the output file was never written.",
+   "suggestion": "Either document it, in slicy_core.hpp and in the KDoc of slice() and ScenePlate.sliced (the slice is kept, only the file failed, exportPlates can write it), and add a test (slice to an unwritable path, then expect sliced == true, sliceError == null, and exportPlates succeeding); or record the export failure on the plate."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "The memory budget of loadGcode is not tied to phone memory, and the engine has no guard",
+   "evidence": "Measured on the 107,360,720-byte file: peak RSS 1686.7 MiB in slicy_cli (about 14.6 MiB per MB of G-code); the 60 MB truncated copy used 996.6 MiB.\n\nThe report's budget is \"below the peak of slicing the same print\". That bounds nothing for the main use: files of jobs sliced on a PC and downloaded from the printer.\n\nread_gcode_file (/home/user/Slicy/native/src/core/engine_gcode.cpp:239-265) checks no size. On Android, overcommit means a 300 MB file (about 4.4 GiB) more likely ends in a low-memory kill of the app than in a catchable \"memory\" error. notes_for_next only advises the app to consider a limit.",
+   "suggestion": "State a concrete limit relative to device RAM, or let the engine give an estimate or take a max_bytes argument, so that the app can refuse or warn before loading. The upstream fix named in open_issues (copy interpolation points only for arc moves) would also cut the cost per MB."
+  },
+  {
+   "id": "T6",
+   "severity": "minor",
+   "title": "A failed rename of the print file reports \"Writing the print file failed: Success\" (pre-existing; export_plates now uses the same code)",
+   "evidence": "/home/user/Slicy/native/src/core/engine_export.cpp:286-289:\n`fs::rename(tmp_path, output_path, ec); if (ec) { fs::remove(tmp_path, ec); throw Error(\"Writing the print file failed: \" + ec.message(), \"export\"); }`\n\nfs::remove overwrites ec, so the rename error is lost. CLI `export-plates \"\" '{}'` printed \"error [export]: Writing the print file failed: Success\". The same code is in e4130ce engine_slice.cpp:501-504.",
+   "suggestion": "Keep the rename error in its own error_code before the cleanup, and use that in the message."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Confirmed with the reviewed CLI: after H2D → X1C the option stayed 1, and a by-object plate with two objects was refused ('Clumping detection is not supported when \"by object\" ...'). Fix in engine_presets.cpp: has_clumping_area() (wrapping_exclude_area with more than 2 points) and fit_clumping_check(). fit_clumping_check() runs in after_printer_change() and at the end of set_setting() for enable_wrapping_detection and wrapping_exclude_area. change_printer re-applies process changes through set_setting, so that path is covered too. This is ConfigManipulation.cpp:401-407. The printers in the bundle that have an area (H2D, H2D Pro, H2S, H2C, P2S) are exactly the ones Studio's resources/printers mark support_wrapping_detection=true (N8 is not in the bundle). The import gate in apply_project_settings was removed because set_setting now does this. Docs: slicy_core.hpp set_setting and the KDoc of setSetting. New test CopiesAndPrimeTowerTest.theClumpingCheckGoesOffOnAPrinterWithoutIt: H2D project → X1C turns it off; setting 1 on the X1C stays 0; no tower; by-object with 2 objects, arranged, slices printable; back on the H2D it stays off until the user sets it. I also had to update the existing test PrinterModelsTest.objectsOnThePlaceOfTheClumpingCheckAreMovedWhenTheCheckIsOn, because it assumed the check survives a visit to the A1. It now checks that the check goes off on the A1 and stays off back on the P2S, and that the cube stays where it is. The move off the place with the check on is now tested through P2S 0.4 → P2S 0.6. No assertion was dropped."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Confirmed: with keep_plates the reviewed CLI moved an X1C author tower from (22,5) to (25,5). tower_for() (engine_scene.cpp) now pushes a tower the author placed only when Print::validate would refuse it: the bare tower outline, grown by the side-scrape margin (prime_tower_side_scrape: wall_gap+length), overlaps an exclusion area or the clumping area (Print.cpp:1182-1241). Otherwise the clamped position is kept, as Studio does (PartPlate.cpp:2545). Default positions are still pushed with the brim footprint. New test aPrimeTowerThatTheAuthorPlacedStaysUnlessTheSlicerWouldRefuseIt: X1C (22,5) stays exactly and slices printable with tower points in place and none in the area; (5,5) lies on the area and is pushed to x≥25 with y unchanged, printable; an H2D tower on the clumping area is pushed straight forward (x unchanged), printable, with no tower points in the area. The new CLI keeps (22,5)."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "Same cause as T1. The failed lambda in slice_plate (engine_slice.cpp) now keeps only validation, outside_plate and empty_plate. check_filament_nozzles throws validation, so it is kept too. slicing, export, canceled and memory are no longer stored, so the next slice_all slices the plate again. Corrected the 'also a failed one, as in Bambu Studio' claim in slicy_core.hpp (plates_json, slice_all), engine_impl.hpp, the sliceAll KDoc and the ScenePlate.sliceError KDoc. They now say that a kept reason is reported again without slicing, while Studio checks again with the same result. The reuse that PlateSlicingTest asserts is for a validation error, which stays kept."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "Chose 1.0.0 semantics. slice()'s one-plate write now calls write_print_file(..., cancelable=false), so a cancel during 'Exporting 3mf file' no longer fails a slice that is already stored. Documented in slicy_core.hpp slice() and the KDoc. New test PlateSlicingTest.aSliceIsNotCanceledWhileItWritesItsPrintFile: cancel() at 'Exporting 3mf file' → the result is printable, the file is written with the reported size, the plate is sliced, and the next export is not canceled."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "Confirmed with the reviewed CLI ('Plate 2: Plate 3: ...'). erase_plate (engine_plates.cpp) now drops the kept failure reasons of the plates after the removed one. Their successful slices stay, because the G-code does not depend on the plate number. export_plates uses plate_message(), which adds no second label when the message already names the plate before its first colon (Print.cpp:1809, any language). New CLI: 'Plate 3: Cool Plate does not support filament 2' once; after plate-remove 0 slice_error is null, then slice-all and export say 'Plate 2: ...' once. New test theReasonWhyAPlateCannotBeSlicedNamesItsCurrentNumberOnce. aChangeOfAPlateInvalidatesThatPlateOnly was updated to the new behaviour: the kept reason goes on removal, and the next sliceAll checks that plate again without slicing the valid one and gives the same reason."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "plates_list() now computes the configuration part of the fingerprint lazily, only when a plate holds a result (std::optional). Measured on this PC, 1000 scene() calls, best of 5, ms per call. Unsliced: base ≈0 (-0.09, noise), reviewed 1.07, fixed 0.01. With one plate sliced: base 1.04, reviewed 1.07, fixed 1.20; the base did the same work for its sliced plate. A phone was not measured."
+     },
+     {
+      "id": "R7",
+      "status": "fixed",
+      "note": "use_tower_of_plate_at (engine_slice.cpp) copies the value into a local before values.assign(count, value)."
+     },
+     {
+      "id": "R8",
+      "status": "fixed",
+      "note": "Measured on a 107 MB G-code file with no producer. The first pass (parse_file_raw) takes about 0.09 s on this PC and reports no progress. CLI cancel during that pass (cancel-in 5/30/60 ms) stopped 0.086/0.052/0.023 s after cancel(); later cancels took 0.029-0.163 s. New JVM test GcodeLoadingTest.aLargeGcodeFileOfAnotherProgramCanBeCanceled: cancel() at the first progress stopped after 86 ms; the test requires under 1000 ms and only the 0 % progress, and a full load gives the slice's layers with producer \"\". Documented in slicy_core.hpp load_gcode and the loadGcode KDoc. Not measured on a phone."
+     },
+     {
+      "id": "R9",
+      "status": "fixed",
+      "note": "The 1.0.0 comparison now normalizes only values that change between runs: prediction, weight and first_layer_time metadata; the identify_id, used_m, used_g, total_load_time and total_unload_time attributes; object ids and first_layer_time in plate_1.json (parsed JSON). index, filament ids, extruder and volume types, printer_model_id and nozzle_diameters are compared exactly. A comparison of 7 saved runs showed that only prediction differed. theFirstSliceOfAPlateOnItsOwnIsPlate1OfItsFile now asserts, for slice() of plate 2 of 3: slice_info index \"1\", object tshape.stl, filament id \"2\", model_settings plater_id \"1\" with gcode_file, and the object in plate_1.json."
+     },
+     {
+      "id": "R10",
+      "status": "rejected",
+      "note": "No change needed. Both files have been tracked since the orchestrator's WIP snapshot 05fd011 (16:15). git ls-files lists GcodeLoadingTest.kt and NozzleGroupingTest.kt, and checkpoint.sh stages with 'git add -A', so the files and their current changes go into the commit. They are not ignored (git check-ignore returns 1)."
+     },
+     {
+      "id": "R11",
+      "status": "fixed",
+      "note": "The code was correct; this corrects the report statement. In a normal export (SkipModel), model_settings.config holds per plate only plater_id, plater_name, locked=false, filament_map_mode and filament_maps, plus gcode_file, thumbnail_file, thumbnail_no_light_file, top_file, pick_file and pattern_bbox_file for written plates. The printed objects are the <object> elements (identify_id, name, skipped) in slice_info.config. Objects and instances appear in model_settings.config only with with_model (bbs_3mf.cpp:8950 'if (!m_skip_model && instance_size > 0)'), as in Studio's print-job file. Checked on an exported file."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Same fix as R3: only validation, outside_plate and empty_plate are kept. New test PlateSlicingTest.aSliceThatFailedForAReasonThatMayPassIsMadeAgain follows the reviewer's recipe. It creates empty directories data/tmp/slice_K.gcode.tmp (10 serial numbers), then sliceAll gives SLICING 'Cannot open the file for writing' on both plates. The plates show neither sliced nor sliceError. The directories are removed again with Files.delete after an isDirectory(NOFOLLOW_LINKS) check. The next sliceAll prints [0,1]. Docs corrected as in R3."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "slice_of() (engine_slice.cpp) treats a succeeded slice whose G-code file is no longer a regular file as not valid. plates() then reports sliced false; exportPlates and loadPlateToolpaths give NOT_SLICED ('Plate 1: not sliced.'); sliceAll slices only that plate again. Documented in plates_json and the ScenePlate.sliced KDoc. New test aSliceWhoseGcodeFileHasGoneIsMadeAgain deletes only that regular file, after a NOFOLLOW_LINKS check."
+     },
+     {
+      "id": "T3",
+      "status": "deferred",
+      "note": "Fixed: the message is now 'Export was canceled.'; the CancelableCall moved to the start of export_plates; progress is 0..80 for pictures, 82 for the first writer step, 85 at the start of the G-code compression, 95 after it, then 100; cancel is checked between writer steps. New test anExportCanBeCanceled. Measured with the CLI on a 107 MB plate (25.6 MB file): a full export takes 4.07-4.21 s; cancel at 300 ms (before compression) stopped 0.014 s later; cancel at 1500 and 2500 ms (during compression) stopped 2.771 and 1.929 s later. Documented in slicy_core.hpp and the exportPlates KDoc (about 0.04 s per MB on a PC). Deferred part: cancel and progress inside one plate's compression. Upstream's _add_gcode_file_to_archive (bbs_3mf.cpp ~9410) compresses each plate's G-code in one call with no callback. The shared upstream tree must not be patched, and writing the entries ourselves would have to reproduce Studio's entry order, which the 1.0.0 equivalence relies on."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Documented as intended: the slice stays with the plate, sliced with no sliceError, and exportPlates can write it. See slicy_core.hpp slice(), the KDoc of slice(), and ScenePlate.sliced. New test aSliceStaysWithThePlateWhenItsPrintFileCannotBeWritten: slice() to a non-empty directory gives EXPORT with a real reason; plates show [true,false], no sliceError, 100 layers, toolpathsPlate 0; exportPlates([0]) succeeds; exporting to the same path gives EXPORT and leaves no .part file."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "The app can now check before loading. EngineSession.gcodeLoadMemory(file) = length × GCODE_LOAD_BYTES_PER_BYTE (16; 15.3 measured on a PC: peak 1686 MiB over a 121 MiB baseline for 107 MB). loadGcode(file, maxMemory) throws MEMORY before reading, with no progress, when the estimate is higher; the KDoc suggests ActivityManager availMem minus a reserve. Tests: theMemoryThatLoadingNeedsIsKnownBeforehand (needed-1 is refused, needed loads), and aLargeGcodeFileFitsTheMemoryBudget now also checks that the measured increase stays within the estimate. Unverified on a phone. The upstream interpolation-points overhead stays (shared tree)."
+     },
+     {
+      "id": "T6",
+      "status": "fixed",
+      "note": "write_print_file keeps the rename error in its own error_code before cleaning up. The CLI now says 'Writing the print file failed: Is a directory' instead of '...: Success'. This is asserted for both slice() and exportPlates in aSliceStaysWithThePlateWhenItsPrintFileCannotBeWritten."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/native/src/core/engine_impl.hpp",
+     "/home/user/Slicy/native/src/core/engine_slice.cpp",
+     "/home/user/Slicy/native/src/core/engine_plates.cpp",
+     "/home/user/Slicy/native/src/core/engine_export.cpp",
+     "/home/user/Slicy/native/src/core/engine_presets.cpp",
+     "/home/user/Slicy/native/src/core/engine_scene.cpp",
+     "/home/user/Slicy/native/src/core/slicy_core.hpp",
+     "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt",
+     "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/CopiesAndPrimeTowerTest.kt",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PlateSlicingTest.kt",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/GcodeLoadingTest.kt",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PrinterModelsTest.kt",
+     "/home/user/Slicy/app/src/main/jniLibs/arm64-v8a/libslicy.so (rebuilt, still skip-worktree; sha256 bfce73940215304d363638a7a94ca93868b0d92085587dec669444bb587771ae, 16,231,560 bytes)"
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh > /tmp/claude-0/s/909065034985/scratchpad/agents/E2b/fix/logs/build-host-1.log (after the code fixes) and build-host-2.log (final, after comment-only edits)",
+      "result": "Both EXIT 0. Final libslicy.so sha256 3024bb3c4d12034a9913678c507dba148dd964681ecf72f2f2431abe2cf788c6, slicy_cli 1cfa96ed80f421c42d0e1d2f34e38b3652f5d93d28a6054aa96809e4ae8157c7 (16:52:57). Byte-identical to build-host-1, so every probe below ran with the final binary. No source file is newer than the binaries."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2b-fix-t1 :engine:test --tests CopiesAndPrimeTowerTest --tests PlateSlicingTest -PslicyHostLib=... -PslicyResources=... -PslicyModels=...",
+      "result": "20 tests, 1 failure: my new X1C tower test imported without keepPlates, and project towers are only taken over with keepPlates (E2a behaviour, as in PlatesTest). Test fixed. All 15 PlateSlicingTest tests passed."
+     },
+     {
+      "command": "gw2.sh /home/user/Slicy E2b-fix-t2 :engine:test --tests CopiesAndPrimeTowerTest ...",
+      "result": "BUILD SUCCESSFUL, 5 tests, 0 failures"
+     },
+     {
+      "command": "gw2.sh /home/user/Slicy E2b-fix-engine-full :engine:test (full suite)",
+      "result": "99 tests, 1 failure: PrinterModelsTest.objectsOnThePlaceOfTheClumpingCheckAreMovedWhenTheCheckIsOn assumed the check survives a visit to the A1, which R1 changes. The test was adapted (see R1); the CLI confirmed the new sequence."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2b-fix-engine-full-2 :engine:test -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+      "result": "BUILD SUCCESSFUL in 2m 7s. JUnit XML: 99 tests, 0 failures, 0 errors, 0 skipped (CopiesAndPrimeTowerTest 5, EngineTest 13, GcodeLoadingTest 9, NozzleGroupingTest 6, PlateSlicingTest 15, PlatesTest 13, PrinterModelsTest 38; the round started with 89). Printed: CANCEL load 91/220/201 ms at 30/84/85 %; another program's 107 MB file 86 ms; slice-all 8 ms. MEMORY: load 6.3 s, RSS 1661→peak 2084 (+422) MiB; slicing 17.4 s, peak 3273 MiB."
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh > .../E2b/fix/logs/build-android-1.log",
+      "result": "EXIT 0. Installed app/src/main/jniLibs/arm64-v8a/libslicy.so, 16,231,560 bytes, sha256 bfce73940215304d363638a7a94ca93868b0d92085587dec669444bb587771ae; git ls-files -v shows 'S' (skip-worktree)."
+     },
+     {
+      "command": "llvm-nm -D --undefined-only app/src/main/jniLibs/arm64-v8a/libslicy.so | grep -cwE 'socket|connect|bind|listen|accept|accept4|sendto|recvfrom|send|recv|getaddrinfo|gethostbyname|socketpair|sendmsg|recvmsg|getsockopt|setsockopt|shutdown|inet_pton|inet_ntop|freeaddrinfo'",
+      "result": "287 undefined symbols, 0 socket-related imports"
+     },
+     {
+      "command": "gw2.sh /home/user/Slicy E2b-fix-app-compile :app:compileDebugUnitTestKotlin --console=plain",
+      "result": "BUILD SUCCESSFUL in 15s (compileDebugKotlin and compileDebugUnitTestKotlin ran)"
+     },
+     {
+      "command": "git -C /home/user/Slicy diff --numstat e4130ce -- engine/.../NativeEngine.kt native/src/jni/slicy_jni.cpp; git diff e4130ce --check -- native engine",
+      "result": "NativeEngine.kt 11/0, slicy_jni.cpp 70/0 (this round did not touch them); no whitespace errors"
+     },
+     {
+      "command": "bash .../E2b/keys.sh <final slicy_cli> out/keys-fix-final.json ...; python3 -I tools/keydiff.py out/keys-base-final.json out/keys-fix-final.json",
+      "result": "removed: none; changed: none; added only plates[].slice_error, toolpaths_plate, nozzle_grouping (14 JSON outputs each)"
+     },
+     {
+      "command": "bash .../E2b/clump5.sh (final CLI): enable_wrapping_detection 0|1 on H2D, H2D Pro, H2S, H2C, P2S with 1 and 2 filaments",
+      "result": "All 20 printable. With the check on there is a tower also for 1 filament; with the check off and 1 filament there is none."
+     },
+     {
+      "command": "bash .../E2b/fix/probes.sh <final CLI> new1 (R1, R5, T6/T4) and the same with fix/bin/slicy_cli-review",
+      "result": "R1: X1C gives 0, set 1 stays 0, by-object with two objects printable (reviewed: stayed 1, refused). R5: single 'Plate 3: ...'; after plate-remove 0 slice_error null; then 'Plate 2: ...' once. T6: 'Is a directory' instead of 'Success'. T4: slice kept, export-plates writes it."
+     },
+     {
+      "command": "slicy_cli ... printer X1C reset process open x1c-tower-beside.3mf import '{\"keep_plates\":true}' plates (reviewed vs final CLI)",
+      "result": "reviewed: tower x 25.0 (pushed); final: x 22.0, y 5.0 (kept)"
+     },
+     {
+      "command": "bash .../E2b/fix/scene-time.sh (1000 scene() calls, best of 5) with base, reviewed and final CLI",
+      "result": "unsliced: base ≈0, reviewed 1.07 ms, final 0.01 ms; one plate sliced: base 1.04, reviewed 1.07, final 1.20 ms"
+     },
+     {
+      "command": "slicy_cli cancel-in 5|30|60|300|700|1500 load-gcode big/unknown.gcode (107 MB, no producer)",
+      "result": "first pass ~0.09 s; stopped 0.086/0.052/0.023 s (during the first pass) and 0.029/0.074/0.163 s after cancel()"
+     },
+     {
+      "command": "bash .../E2b/fix/bigexp.sh (107 MB plate: slice-all, export-plates, cancel-in 300/1500/2500 export-plates)",
+      "result": "export 4.21 s / 4.07 s; progress 0→80→82→85→95→100; cancel stopped 0.014 s (before compression) and 2.771 s / 1.929 s (during compression), error canceled 'Export was canceled.'"
+     }
+    ],
+    "open_issues": [
+     "T3 remainder (deferred): cancel and progress inside the compression of one plate's G-code. This takes about 0.04 s per MB on a PC, and 1.9-2.8 s of cancel latency was measured on a 107 MB plate. Fixing it needs a change to upstream bbs_3mf.cpp _add_gcode_file_to_archive, or our own archive writer that reproduces Studio's entry order. The behaviour is documented in slicy_core.hpp and the exportPlates KDoc.",
+     "Phone figures are not measured: GCODE_LOAD_BYTES_PER_BYTE = 16 and the cancel latencies are PC values. The upstream memory overhead in GCodeProcessor::store_move_vertex (interpolation points copied into every move) is still unpatched, because the upstream tree is shared.",
+     "Report correction (R11) for notes_for_next: objects and instances of a normal export are in slice_info.config <object> elements. model_settings.config lists them only with with_model.",
+     "Changed behaviour of an existing test: PrinterModelsTest.objectsOnThePlaceOfTheClumpingCheckAreMovedWhenTheCheckIsOn now expects the A1 to switch the clumping check off, as in Studio (R1). The move off the place with the check on is tested through P2S 0.4 → 0.6.",
+     "A slice whose print file could not be written stays valid by design (T4, documented). An app should offer exportPlates after an EXPORT error from slice().",
+     "Still open from the implementer's report and unchanged here: G-code that differs from run to run (md5 and prediction ±1 s); foreign G-code lines get role 'Undefined'; the arrangement reserves 1x brim around the tower against Studio's 2x brim plus gap; no smooth-timelapse tower in spiral mode; pictures only for written plates; readPrintFile returns no plate names.",
+     "Nothing was committed. GcodeLoadingTest.kt and NozzleGroupingTest.kt are tracked since snapshot 05fd011. No shared data was deleted: test cleanup removes only files and empty directories the tests created, with NOFOLLOW_LINKS checks, and the scratch run directories (with links into the profiles) were left in place."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "Code: engine_presets.cpp has_clumping_area() (wrapping_exclude_area with more than 2 points) and fit_clumping_check(). The fit runs in after_printer_change() (line 780) and in set_setting() for enable_wrapping_detection and wrapping_exclude_area (line 1736). Project import now goes through set_setting (engine_scene.cpp ~1161-1168). select_process only reaches system presets, because the engine saves no user presets, and no bundled process preset turns the check on. Probe verify-r1/probes/p1.sh with the final CLI: H2D with the check on, then X1C gives 0; setting 1 on the X1C stays 0; a by-object plate with cube20 + tshape, arranged, slices printable with no tower; back on the H2D it stays 0; H2D -> P2S keeps 1. An H2D project with the check on (with_model export) gives 0 when imported on the X1C and 1 on the H2D. In upstream resources/printers, support_wrapping_detection is true only for O1D, O1E, O1S, O1C/O1C2, N7 (N8 is not bundled), which are exactly the bundled printers with an area. CopiesAndPrimeTowerTest.theClumpingCheckGoesOffOnAPrinterWithoutIt passes. The adapted PrinterModelsTest keeps all its assertions and tests the move through P2S 0.4 -> 0.6."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "engine_scene.cpp:617-637: an author position is clamped. avoid_tower_obstacles runs only if the bare tower box, grown by the side-scrape margin (wall_gap+length when prime_tower_side_scrape is on), overlaps an exclusion or clumping rectangle (the logic of Print.cpp:1182-1241). Default positions are still pushed with the brim footprint. Probe: verify-r1/tools/settower.py edits the tower in an X1C project, which is then imported with keep_plates and sliced. (22,5) stays (22,5) and is printable. (20,5), (19.2,5) and (18.5,5) are kept and printable; the slicer accepts them, as Studio does. (5,5) lies on the exclusion area and is pushed to (25,5), printable. aPrimeTowerThatTheAuthorPlacedStaysUnlessTheSlicerWouldRefuseIt passes, including the H2D clumping-area push."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "engine_slice.cpp:508: the failed lambda returns unless the code is validation, outside_plate or empty_plate (check_filament_nozzles throws validation). Probe verify-r1/probes/transient2.sh creates directories data/tmp/slice_N.gcode.tmp. The first slice-all gives code 'slicing' on both plates, 'G-code export to slice_N.gcode failed. Cannot open the file for writing.'; plates then shows sliced false and no slice_error. After rmdir, the second slice-all prints [0,1] and export-plates writes both plates. A grep for the old 'also a failed one ... as in Bambu Studio' claim in slicy_core.hpp, engine_impl.hpp and the KDoc finds nothing. A kept validation error is still reused (PlateSlicingTest)."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "slice_plate writes with write_print_file(..., OnePlate, nullptr, false). With cancelable=false the write has no cancel check, and proFn returns cancel=false. Probe: `cancel-after 97 slice` gives printable, writes the file (58,361 bytes), and leaves the plate sliced with toolpaths_plate 0. `cancel-after 50 slice` gives canceled, no file, not sliced, no slice_error. 1.0.0 had no cancel point after 'Exporting 3mf file'. Documented in slicy_core.hpp slice() and its KDoc. PlateSlicingTest.aSliceIsNotCanceledWhileItWritesItsPrintFile passes."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "erase_plate (engine_plates.cpp:146-151) resets kept failure reasons (non-empty error_code) of the plates from the removed index on. Successful slices stay. plate_message/names_plate (engine_export.cpp:50-71) adds no second label when the text before the first colon ends with the plate number. This works for both bundled languages (en 'Plate %d: ...', de 'Druckplatte %d: ...'); Print.cpp:1809 is the only validation message with a colon. Probe: 'Plate 3: Cool Plate does not support filament 2' appears once in slice-all and export-plates. After plate-remove 0, slice_error is null; the next slice-all and export say 'Plate 2: ...' once. theReasonWhyAPlateCannotBeSlicedNamesItsCurrentNumberOnce and the updated aChangeOfAPlateInvalidatesThatPlateOnly pass."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "plates_list() keeps config_part in a std::optional and computes it only when a plate holds a slice. verify-r1/probes/scene-time.sh (1000 scene() calls, best of 5): unsliced -0.02 ms per call, against 0.04 ms for the base, i.e. noise; with one plate sliced 1.16 ms (the base did the same work for its sliced plate)."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "engine_slice.cpp use_tower_of_plate_at copies opt->values[std::min(count-1, size-1)] into a local value before opt->values.assign(count, value). No reference into the vector is passed to assign any more."
+     },
+     {
+      "id": "R8",
+      "resolved": true,
+      "evidence": "slicy_core.hpp load_gcode and the loadGcode KDoc describe the first pass (parse_file_raw, no progress, about 0.09 s per 100 MB on a PC). GcodeLoadingTest.aLargeGcodeFileOfAnotherProgramCanBeCanceled passes; in my run it stopped 114 ms after cancel() on the 107.4 MB file with no producer, within the test's 1000 ms limit. Phone latency is still unmeasured, which the report states."
+     },
+     {
+      "id": "R9",
+      "resolved": true,
+      "evidence": "thePrintFileOfOnePlateHasTheStructureOfVersion100 now normalizes only the prediction, weight and first_layer_time metadata and the identify_id, used_m, used_g, total_load_time and total_unload_time attributes. plate_1.json is parsed, and only object ids and first_layer_time are neutralized. index, filament ids, extruder and volume types, printer_model_id and nozzle_diameters are compared exactly. theFirstSliceOfAPlateOnItsOwnIsPlate1OfItsFile asserts, for slice() of the second plate: slice_info index '1', the object tshape.stl, filament id '2', model_settings plater_id '1' with gcode_file, and the object in plate_1.json. The note says 'plate 2 of 3', but threePlates(tpu = false) builds 2 plates; the check is equivalent. Both tests pass."
+     },
+     {
+      "id": "R10",
+      "resolved": true,
+      "evidence": "The rejection holds. `git ls-files -v` shows H (tracked) for GcodeLoadingTest.kt and NozzleGroupingTest.kt; both are in snapshot 05fd011, and their fix-round changes are in the orchestrator's snapshot 068ba0f. Nothing is untracked: `git status --short` is empty."
+     },
+     {
+      "id": "R11",
+      "resolved": true,
+      "evidence": "Checked a normal export (verify-r1/out/tr2.gcode.3mf). The <plate> entries in model_settings.config hold only plater_id, plater_name, locked=false, filament_map_mode, filament_maps, gcode_file, thumbnail_file, thumbnail_no_light_file, top_file, pick_file and pattern_bbox_file. slice_info.config has <object identify_id name skipped>. A with_model export has <model_instance> entries. This matches the corrected statement in the engineer's open_issues and notes. The report file is outside the tree; the code was already correct."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "Same code change as R3, reproduced with the reviewer's recipe (probe transient2.sh, see R3): after the directories are removed, slice-all slices both plates again and export-plates succeeds. PlateSlicingTest.aSliceThatFailedForAReasonThatMayPassIsMadeAgain passes. Its cleanup deletes only its own empty directories with Files.delete after isDirectory(NOFOLLOW_LINKS) (PlateSlicingTest.kt:685). The docs are corrected."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "slice_of() treats a succeeded slice whose gcode_path is no longer a regular file as not valid. Probe verify-r1/probes/gone2.sh deletes plate 0's slice G-code after slice-all. Then plates shows sliced [false,true]; export-plates (all plates) writes only plate 1; plate-toolpaths 0 gives not_sliced; slice-all slices only plate 0 again; export-plates then writes [0,1]. aSliceWhoseGcodeFileHasGoneIsMadeAgain passes; it deletes only that file after isRegularFile(NOFOLLOW_LINKS). toolpaths_plate may still name the plate, which PlateList.toolpathsPlate's KDoc documents."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "The fixed part is verified. The message is 'Export was canceled.'; Impl::CancelableCall is created at the start of export_plates; writer_step reports 82/85/95. Probe verify-r1/probes/bigexp.sh, 107 MB plate: full export 3.82 s, 25,649,508 bytes, progress 0->80->82->85->95->100. cancel-in 300 (compression already running at about 253 ms) stopped 3.571 s after cancel; cancel-in 1500 stopped after 2.475 s. Both gave error [canceled] 'Export was canceled.' and left no output or .part file. anExportCanBeCanceled passes. The deferral reason holds: bbs_3mf.cpp _add_gcode_file_to_archive (~9410) calls proFn once per plate, then compresses in a tbb::parallel_for with no callback. The upstream tree native/.work/src/BambuStudio is also compiled by the PAINT tree (E3a), so it cannot be patched in this step. The per-plate granularity (~0.04 s/MB on a PC) is documented in slicy_core.hpp and the exportPlates KDoc."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "Probe out/t6: slice to a path that is a non-empty directory gives '[export] Writing the print file failed: Is a directory'. The plate then shows sliced true, 100 layers, toolpaths_plate 0 and no slice_error. export-plates afterwards writes it (58,408 bytes) and leaves no .part file. The behaviour is documented in slicy_core.hpp slice(), the KDoc of slice() and ScenePlate.sliced. aSliceStaysWithThePlateWhenItsPrintFileCannotBeWritten passes."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "EngineSession.gcodeLoadMemory(file) = length x GCODE_LOAD_BYTES_PER_BYTE (16). loadGcode(file, maxMemory) throws MEMORY before reading, with no progress. theMemoryThatLoadingNeedsIsKnownBeforehand passes (needed-1 is refused, needed loads 175 layers). The app can now check before loading, as the finding asked. Limits: the constant was measured on H2D G-code, whose profiles have arc fitting off, and it is exceeded about 2.8 times by arc-heavy G-code (new finding N1). The JVM check 'increase within the estimate' is weak: +428 MiB measured against an estimate of about 1.6 GiB."
+     },
+     {
+      "id": "T6",
+      "resolved": true,
+      "evidence": "write_print_file keeps the rename error in its own rename_ec before fs::remove. Probe out/t6: both slice and export-plates to a directory path report 'Writing the print file failed: Is a directory' instead of 'Success'. The test asserts this for both calls."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "minor",
+      "title": "The loadGcode memory estimate (16 bytes per byte) is exceeded about 2.8 times by G-code with many arcs, so maxMemory can let through a file that needs far more memory",
+      "evidence": "GCodeProcessor interpolates every G2/G3 for drawing with DRAW_ARC_TOLERANCE 0.0125 mm (GCodeProcessor.cpp:34, 5016-5037). That is about 110-150 points of 12 bytes per full circle of 30-60 mm radius, kept per move and turned into tool path vertices. GCODE_LOAD_BYTES_PER_BYTE = 16 (SlicerEngine.kt:411, 'measured on a PC') comes from H2D G-code; the H2D process profiles have enable_arc_fitting off. 116 of the 145 bundled BBL process profiles turn arc fitting on, among them '0.20mm Standard @BBL X1C/P1P/A1/A1M'. Files sliced on a PC for those printers are exactly what loadGcode is for. Measured with the final slicy_cli, peak RSS of a fresh process with printer 'Bambu Lab X1 Carbon 0.4 nozzle':\n- Baseline: 118.5 MiB.\n- load-gcode of an X1C slice of a 120 mm cylinder, 100% concentric infill, 0.12 mm layers (9,198,622 bytes, 113,644 of 310,836 lines are G2/G3): 507.5 MiB. That is +389 MiB, about 44 bytes per byte, while gcodeLoadMemory gives 147 MB (140 MiB). The tool path data alone is 130.7 MB.\n- A default arc-fitted X1C print of the same cylinder (6,164,035 bytes, 65,384 arcs): +54 MiB, about 9 bytes per byte, within the estimate.\nFiles: /tmp/claude-0/s/909065034985/scratchpad/agents/E2b/verify-r1/arc/.",
+      "suggestion": "Make gcodeLoadMemory account for arcs: for example, a quick scan that counts G2/G3 lines (or samples the file) and adds about 1.5 KB per arc, or use a factor near 48 when arcs are present. At least state in the KDoc and the report that arc-fitted G-code can need about 3 times the estimate, and add a test with arc-fitted X1C G-code."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh",
+      "result": "EXIT 0. Hashes unchanged from the claim: libslicy.so sha256 3024bb3c4d12034a9913678c507dba148dd964681ecf72f2f2431abe2cf788c6, slicy_cli 1cfa96ed80f421c42d0e1d2f34e38b3652f5d93d28a6054aa96809e4ae8157c7. No source is newer than the binaries."
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh",
+      "result": "EXIT 0. app/src/main/jniLibs/arm64-v8a/libslicy.so has sha256 bfce73940215304d363638a7a94ca93868b0d92085587dec669444bb587771ae and 16,231,560 bytes, identical to the claim; still skip-worktree (S)."
+     },
+     {
+      "command": "llvm-nm -D --undefined-only app/src/main/jniLibs/arm64-v8a/libslicy.so | grep -cwE 'socket|connect|bind|listen|accept|...'",
+      "result": "287 undefined symbols, 0 socket-related imports; JNI_OnLoad is defined."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2b-verify-r1-engine-full :engine:test --rerun -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models --console=plain",
+      "result": "BUILD SUCCESSFUL in 1m58s. JUnit XML: 99 tests, 0 failures, 0 errors, 0 skipped (CopiesAndPrimeTower 5, EngineTest 13, GcodeLoading 9, NozzleGrouping 6, PlateSlicing 15, Plates 13, PrinterModels 38). Printed: other program's 107 MB file stopped 114 ms after cancel(); load +428 MiB; slicing peak 3260 MiB."
+     },
+     {
+      "command": "bash .../gw2.sh /home/user/Slicy E2b-verify-r1-app-compile2 :app:compileDebugKotlin :app:compileDebugUnitTestKotlin --rerun",
+      "result": "BUILD SUCCESSFUL. compileDebugUnitTestKotlin ran; compileDebugKotlin was up to date against the current engine API."
+     },
+     {
+      "command": "verify-r1/probes/p1.sh (R1: H2D check -> X1C/A1/P2S, set_setting on the X1C, by-object slice, H2D project imported on the X1C and the H2D)",
+      "result": "X1C 0, set 1 stays 0, by-object with two objects printable, back on the H2D 0; P2S keeps 1; project on the X1C 0, on the H2D 1."
+     },
+     {
+      "command": "python3 -I verify-r1/tools/settower.py + slicy_cli X1C 'open <project> import {\"keep_plates\":true} plates slice' for towers (22,5), (20,5), (19.2,5), (18.5,5), (5,5)",
+      "result": "(22,5), (20,5), (19.2,5) and (18.5,5) kept and printable; (5,5) pushed to (25,5), printable."
+     },
+     {
+      "command": "verify-r1/probes/transient2.sh (R3/T1: directories slice_N.gcode.tmp, slice-all, remove them, slice-all, export-plates)",
+      "result": "First slice-all: 'slicing' on both plates, nothing kept. Second slice-all printable [0,1]; export OK."
+     },
+     {
+      "command": "slicy_cli H2D cube: 'cancel-after 97 slice' and 'cancel-after 50 slice', then plates/toolpaths (R4)",
+      "result": "97: printable, file 58,361 bytes, plate sliced, toolpaths_plate 0. 50: canceled, no file, not sliced, no slice_error."
+     },
+     {
+      "command": "slicy_cli R5 probe (Cool Plate + filament 2 on plate 3, slice-all, export-plates, plate-remove 0, slice-all, export-plates)",
+      "result": "'Plate 3: ...' once; after the removal slice_error null; then 'Plate 2: ...' once."
+     },
+     {
+      "command": "verify-r1/probes/scene-time.sh (1000 scene() calls, best of 5)",
+      "result": "Unsliced about 0 ms per call (base 0.04); one plate sliced 1.16 ms."
+     },
+     {
+      "command": "verify-r1/probes/gone2.sh (T2: delete plate 0's slice G-code after slice-all)",
+      "result": "sliced [false,true]; export-plates writes only plate 1; plate-toolpaths 0 not_sliced; slice-all slices only plate 0 again; export [0,1] OK."
+     },
+     {
+      "command": "verify-r1/probes/bigexp.sh (T3: 107 MB plate, export-plates, cancel-in 300/1500 export-plates, export-plates)",
+      "result": "Export 3.82 s, 25,649,508 bytes, progress 0/80/82/85/95/100. Cancel stopped after 3.571 s and 2.475 s with 'Export was canceled.'; no .part file left."
+     },
+     {
+      "command": "slicy_cli H2D: slice and export-plates to a non-empty directory path, then plates/toolpaths/export-plates (T4/T6)",
+      "result": "'Writing the print file failed: Is a directory'; slice kept (sliced, 100 layers, no slice_error); later export 58,408 bytes; no .part file."
+     },
+     {
+      "command": "verify-r1/probes/clump5.sh (H2D, H2D Pro, H2S, H2C, P2S x 1/2 filaments x enable_wrapping_detection 0/1)",
+      "result": "All 20 slices printable. With the check on there is a tower also for 1 filament; with the check off and 1 filament there is none."
+     },
+     {
+      "command": "slicy_cli X1C: cylinder r60 h60 (my own STL), arc fitting on, 100% concentric, 0.12 mm, slice; then python3 -I verify-r1/tools/peakrss.py slicy_cli ... load-gcode for that G-code, for a default arc-fitted print, and for a baseline",
+      "result": "Baseline 118.5 MiB. Concentric 9.2 MB file: 507.5 MiB (+389 MiB, about 44 bytes per byte). Default 6.16 MB file: 172.6 MiB (about 9 bytes per byte). The same slice with arc fitting off was killed by my own session's memory cgroup at 9.3 GB while slicing; only my slicy_cli was affected, and I removed its 311 MB temporary file from my scratch directory."
+     },
+     {
+      "command": "git status --short; git log; git diff 05fd011 068ba0f | cmp - verify-r1/uncommitted.diff; sha256sum of the 68 tracked native/engine/jniLibs files vs verify-r1/sums-initial.txt",
+      "result": "Working tree clean: the orchestrator's WIP snapshot 068ba0f (17:29) committed exactly the diff I verified (byte-identical to the uncommitted diff saved at the start). All 68 hashes are unchanged. I created no files in the repository, and none of my processes are still running."
+     }
+    ],
+    "verdict": "All 17 findings are resolved. R1-R9, R11, T1, T2 and T4-T6 are fixed and confirmed in the code, by tests and by CLI probes. The R10 rejection holds: both files are tracked. The T3 deferral holds: upstream compresses each plate in one call with no callback, and the upstream tree is shared with the PAINT tree; the remainder is measured and documented. Host and Android builds succeed with the claimed hashes, and the Android library imports no socket functions. The full :engine:test run has 99 tests with 0 failures, errors or skips, and the app compiles. The clumping-detection item still slices on all 5 printers with 1 and 2 filaments, and the object-size fix is in place. One new minor finding (N1): the loadGcode memory estimate of 16 bytes per byte is not an upper bound; arc-fitted G-code, the default for X1C/P1/A1 profiles, needed about 44 bytes per byte in the worst case measured. The test cleanups follow the NOFOLLOW_LINKS rule, and I did not modify the tree."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "The loadGcode memory estimate (16 bytes per byte) is exceeded about 2.8 times by G-code with many arcs, so maxMemory can let through a file that needs far more memory",
+     "evidence": "GCodeProcessor interpolates every G2/G3 for drawing with DRAW_ARC_TOLERANCE 0.0125 mm (GCodeProcessor.cpp:34, 5016-5037). That is about 110-150 points of 12 bytes per full circle of 30-60 mm radius, kept per move and turned into tool path vertices. GCODE_LOAD_BYTES_PER_BYTE = 16 (SlicerEngine.kt:411, 'measured on a PC') comes from H2D G-code; the H2D process profiles have enable_arc_fitting off. 116 of the 145 bundled BBL process profiles turn arc fitting on, among them '0.20mm Standard @BBL X1C/P1P/A1/A1M'. Files sliced on a PC for those printers are exactly what loadGcode is for. Measured with the final slicy_cli, peak RSS of a fresh process with printer 'Bambu Lab X1 Carbon 0.4 nozzle':\n- Baseline: 118.5 MiB.\n- load-gcode of an X1C slice of a 120 mm cylinder, 100% concentric infill, 0.12 mm layers (9,198,622 bytes, 113,644 of 310,836 lines are G2/G3): 507.5 MiB. That is +389 MiB, about 44 bytes per byte, while gcodeLoadMemory gives 147 MB (140 MiB). The tool path data alone is 130.7 MB.\n- A default arc-fitted X1C print of the same cylinder (6,164,035 bytes, 65,384 arcs): +54 MiB, about 9 bytes per byte, within the estimate.\nFiles: /tmp/claude-0/s/909065034985/scratchpad/agents/E2b/verify-r1/arc/.",
+     "suggestion": "Make gcodeLoadMemory account for arcs: for example, a quick scan that counts G2/G3 lines (or samples the file) and adds about 1.5 KB per arc, or use a factor near 48 when arcs are present. At least state in the KDoc and the report that arc-fitted G-code can need about 3 times the estimate, and add a test with arc-fitted X1C G-code."
+    }
+   ]
+  }
+ ]
+}

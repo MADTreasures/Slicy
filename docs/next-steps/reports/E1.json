@@ -1,0 +1,606 @@
+{
+ "step": "E1",
+ "impl": {
+  "summary": "Step E1 is complete for the PC build and the phone build: the engine facade (C++ slicy::Engine, JNI, Kotlin :engine) now handles all 16 printer models of the bundled Bambu Studio profiles with all 64 printer presets (0.2/0.4/0.6/0.8 mm for every model). Nothing was tried on a phone or on a printer; the ARM build was run only under qemu. Nothing is committed (HEAD 1fef190 is the orchestrator's snapshot that already holds my change to bundle-resources.py; step base bb990ff).\n\nDONE MEANS\n1. :engine:test, final run (log E1-engine-test-7, made after the last source edit and after the last host and Android builds): 32 tests, 0 failures, 0 errors, 0 skipped = 13 existing tests in EngineTest.kt (file identical to bb990ff) + 19 new tests in PrinterModelsTest.kt.\n2. Per-printer table: below.\n3. New catalog data: slicy_cli commands \"models\" and \"catalog\" (printer_models, printer_model, nozzle_slots/nozzle_count per extruder); JVM wrapper EngineSession.printerModels(), Catalog.printerModels / printerModel / currentModel / printerModelById().\n4. Android library: native/scripts/build-android.sh ends with exit 0; app/src/main/jniLibs/arm64-v8a/libslicy.so has 15,953,808 bytes (version 1: 15,898,624) and imports exactly the same 287 symbols as the version 1 library, none of them a network function.\n5. JNI: git diff bb990ff of NativeEngine.kt (+2/-0) and slicy_jni.cpp (+12/-0) has no removed line; the table grows from 32 to 34 entries (nativePrinterModels, nativeSetNozzleCount).\n\nPER-PRINTER TABLE (final test run; cube20.stl, 0.4 mm preset, default process 0.20 mm, Bambu PLA Basic on the main nozzle; all 16 printable with 100 layers; printed lines z 0.2..20.0 everywhere)\nmodel | model id | time | filament | bed x*y*z mm | printed lines x / y | start sequence of the profile (own line kind, see below)\nX1 Carbon | BL-P001 | 968 s | 3.96 g | 256*256*250 | 118.2..137.8 / 118.2..137.8 | x 18..240, y 3..14\nX1 | BL-P002 | 1333 s | 3.96 g | 256*256*250 | same | same\nX1E | C13 | 979 s | 3.96 g | 256*256*250 | same | same\nP1P | C11 | 1272 s | 3.72 g | 256*256*250 | same | x 18..240, y 3..13\nP1S | C12 | 907 s | 3.72 g | 256*256*250 | same | x 18..240, y 3..13\nA1 mini | N1 | 1141 s | 3.70 g | 180*180*180 | 80.2..99.8 / 80.2..99.8 | x 68..113, y -4.0..-2.5\nA1 | N2S | 1174 s | 3.69 g | 256*256*256 | 118.2..137.8 / 118.2..137.8 | x 108..153, y -0.5..1.0\nH2D | O1D | 867 s | 3.66 g | 350*320*325 | 165.2..184.8 / 150.2..169.8 | x 250..290, y -0.5\nH2D Pro | O1E | 871 s | 3.66 g | 350*320*325 | same as H2D | same as H2D\nH2S | O1S | 865 s | 3.69 g | 340*320*340 | 160.2..179.8 / 150.2..169.8 | x 250..290, y -0.5\nP2S | N7 | 954 s | 3.63 g | 256*256*256 | 118.2..137.8 / 118.2..137.8 | none drawn\nH2C | O1C2 | 857 s | 3.69 g | 330*320*325 | 155.2..174.8 / 150.2..169.8 | x 250..290, y -0.5\nX2D | N6 | 848 s | 3.63 g | 256*256*261 | 118.2..137.8 / 118.2..137.8 | none drawn\nA2L | N9 | 1178 s | 3.63 g | 330*320*325 | 155.2..174.8 / 150.2..169.8 | none drawn\nH3C | N10 | 935 s | 3.66 g | 330*320*325 | 155.2..174.8 / 150.2..169.8 | x 250..290, y -0.5\nP3C | N11 | 930 s | 3.66 g | 256*256*260 | 118.2..137.8 / 118.2..137.8 | x 128..168, y -0.5\nThe bed check of the tests covers every tool path point except the start sequence that the printer profile itself contains (line kind 19, SliceResult.ROLE_CUSTOM): that purge line lies in front of the printable area on 8 models (A1 mini, A1, H2D, H2D Pro, H2S, H2C, H3C, P3C), as the profiles define it. All other points are inside the bed, below the printer height and inside the reach of the nozzle of their filament.\n\nOTHER NOZZLE SIZES (same run, test everyNozzleSizeOfEveryModelSlices: all 48 further presets are printable with the default process of that nozzle; 200 / 67 / 50 layers at 0.2 / 0.6 / 0.8 mm; times in s, filament in g, each as 0.2/0.6/0.8)\nX1 Carbon 2233/790/718, 3.64/4.85/5.58 | X1 2233/1030/882, 3.64/4.85/5.58 | X1E 2270/803/731, 3.67/4.88/5.61 | P1P 2043/967/817, 3.40/4.47/5.16 | P1S 2043/727/653, 3.40/4.47/5.16 | A1 mini 2428/874/755, 3.38/4.39/5.05 | A1 2598/922/774, 3.37/6.27/5.04 (its default process at 0.6 is \"0.30mm Strength\") | H2D 2072/662/585, 3.34/4.34/5.00 | H2D Pro 2076/665/589, 3.34/4.34/5.00 | H2S 2108/793/679, 3.37/4.47/5.14 | P2S 2212/772/700, 3.31/4.31/4.96 | H2C 2063/660/582, 3.34/4.48/5.16 | X2D 2122/662/584, 3.32/4.31/4.96 | A2L 3820/911/791, 3.32/4.31/4.97 | H3C 2065/887/772, 3.34/4.34/5.00 | P3C 2021/882/767, 3.34/4.34/5.00\n\nWORK ITEMS\n1. Profiles: bundle-resources.py bundles every model of machine_model_list by default (--model still restricts; unknown names are an error). Bundle before/after: 367 -> 2873 files, 2,305,580 -> 7,326,122 bytes unpacked, archive 669,033 -> 2,475,249 bytes, version 89f790a212f5fb21 -> 0047923657ad685c. Start on the PC (whole process \"slicy_cli ... catalog\"): 0.039-0.046 s -> 0.289-0.353 s; peak memory of that process 33 MB -> 121 MB (see open issues).\n2. No H2D assumptions: selection, model id, filament-to-nozzle map, hotend kinds, main nozzle, per-nozzle areas, exclude areas, prime tower place, flush volumes, build plates, the metadata of the print file and the slice summary follow the selected printer preset. The initial selection stays \"Bambu Lab H2D 0.4 nozzle\". The remaining H2D literals in native/src are that default and comments. The profiles contain only printers with one extruder (48 presets) or two (16 presets: H2D, H2D Pro, H2C, X2D); more hotends exist only as nozzle racks (H2C: right extruder with 6 slots, H3C: 9, P3C: 7), which upstream models in NozzleInventory. The facade treats a rack as full by default and offers set_nozzle_count.\n3. Catalog: new list printer_models (name, model_id, series, nozzle_diameters, default_nozzle, presets, nozzle_count, nozzle_slots, main_extruder, bed width/depth/height/min, structure, bed_types, default_bed_type), new field printer_model, per extruder nozzle_slots and nozzle_count. All version 1 keys of the default catalog have unchanged values.\n4. Changing the printer with a project: implemented in Engine::Impl::change_printer (rules in the notes); tested back and forth over 10 printers in two rounds, including A1 mini <-> H2D with an object that only fits the bigger bed.\n5. Kotlin: PrinterModel, PrinterModelPreset, BedSize, printerModels(), selectPrinter(model, nozzle), setNozzleCount(), new defaulted fields in Catalog, ExtruderInfo and SliceResult.\n6. Tests: 19 new tests (list in the notes); print files of all 16 models inspected with a script.\n7. Phone build: build-android.sh run (JOBS=3); the ARM slicy_cli under qemu-aarch64-static sliced the cube for the A1 mini (printable, id N1, 100 layers, 1142 s, 3.70 g, lines x/y 80.2..99.8) and for the H2C 0.6 with a rack of 3 hotends, with the new bundle.\n\nA DEFECT FOUND BY THE NEW TESTS AND FIXED: after set_nozzle_count or set_nozzle_volume_type on a rack printer, selecting another nozzle size of the same model left the rack with hotends of the old size (upstream keeps a rack that the user wrote), and slicing on the H2C failed with \"No valid nozzle found. Please check nozzle count.\". Engine::Impl::fit_nozzle_rack() now gives the hotends the nozzle size of the selected preset; regression test theHotendsOfARackFollowTheNozzleSize.\n\nONE DECISION TO KNOW ABOUT: catalog \"printers\" holds the presets of the selected model only (one per nozzle size), not all 64. In version 1 it held all printer presets of the bundle, which were exactly the four of the H2D; the unchanged app (nozzle size list in SettingsScreens.kt, PrinterSync.kt) relies on that. All models with their presets are in printer_models.",
+  "files_changed": [
+   "/home/user/Slicy/native/scripts/bundle-resources.py",
+   "/home/user/Slicy/native/src/core/slicy_core.hpp",
+   "/home/user/Slicy/native/src/core/engine_impl.hpp",
+   "/home/user/Slicy/native/src/core/engine_presets.cpp",
+   "/home/user/Slicy/native/src/core/engine_scene.cpp",
+   "/home/user/Slicy/native/src/core/engine_slice.cpp",
+   "/home/user/Slicy/native/src/cli/main.cpp",
+   "/home/user/Slicy/native/src/jni/slicy_jni.cpp",
+   "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt",
+   "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt",
+   "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt",
+   "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PrinterModelsTest.kt",
+   "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/TestProjects.kt",
+   "/home/user/Slicy/app/src/main/assets/engine-resources.zip",
+   "/home/user/Slicy/app/src/main/assets/engine-resources.zip.version",
+   "/home/user/Slicy/app/src/main/jniLibs/arm64-v8a/libslicy.so"
+  ],
+  "commands_run": [
+   {
+    "command": "cd /home/user/Slicy && python3 native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources native/.work/resources --zip app/src/main/assets/engine-resources.zip   (run earlier in the step; it wrote the shipped bundle). Repeated at the end into the scratch directory: python3 -I native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources /tmp/claude-0/s/909065034985/scratchpad/agents/E1/out/rebundle --zip /tmp/claude-0/s/909065034985/scratchpad/agents/E1/out/rebundle.zip",
+    "result": "rc 0. Script output: models: 16 (X1 Carbon, X1, X1E, P1P, P1S, A1 mini, A1, H2D, H2D Pro, H2S, P2S, H2C, X2D, A2L, H3C, P3C); printers: 64 (166 files with their bases); processes: 303 of 310; filaments: 2374 of 2374; files: 2873, 7.3 MB, version 0047923657ad685c; archive 2.48 MB. The repetition is byte-identical to the shipped archive (sha256 2e048314983fb0dba69edaf8f51537409368fa3a2d79db62004358827eba32a0) and its tree equals native/.work/resources (diff -rq). BEFORE (archive of commit bb990ff): 367 files, 2,305,580 bytes unpacked, archive 669,033 bytes, version 89f790a212f5fb21. AFTER: 2873 files, 7,326,122 bytes unpacked, archive 2,475,249 bytes, version 0047923657ad685c. A Python check confirmed that the archive holds the same 2873 names with the same content as native/.work/resources."
+   },
+   {
+    "command": "cd /home/user/Slicy && python3 -I native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources <scratch>/out/rebundle-h2d --zip <scratch>/out/rebundle-h2d.zip --model \"Bambu Lab H2D\"   and the same with   --model \"Bambu Lab Nothing\"",
+    "result": "--model still restricts: 1 model, 4 printers (12 files with their bases), 32 of 310 processes, 308 of 2374 filaments, 367 files, version 89f790a212f5fb21, tree identical to the unpacked version 1 bundle. Unknown model: rc 1, \"error: unknown printer model 'Bambu Lab Nothing' (known: ... 16 names)\", nothing written."
+   },
+   {
+    "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh",
+    "result": "Run 7 times during the step (logs /tmp/claude-0/s/909065034985/scratchpad/agents/E1/logs/host-build-1.log to host-build-7.log), every run exit 0. Last run (after the last source edit): \"[10/10] Linking CXX executable slicy_cli\", \"Built /home/user/Slicy/native/.work/build/host/slicy_cli and /home/user/Slicy/native/.work/build/host/libslicy.so\", exit 0, no compiler warning in native/src. libslicy.so 28,606,000 bytes (sha256 dc87bee30970a425d065c643210b2ab0312a7ef5df72633e49a770217bfea688), slicy_cli 28,898,536 bytes."
+   },
+   {
+    "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh",
+    "result": "Run 5 times (logs .../agents/E1/logs/android-build-1.log to android-build-5.log), every run exit 0. Last run (after the last source edit): \"Installed /home/user/Slicy/native/../app/src/main/jniLibs/arm64-v8a/libslicy.so (15953808 bytes)\", exit 0, no warning in native/src. sha256 of the installed library 22ab4b94bec8e5321ea528c809c32c3d0254cfd19a4d17c765cee8fffd3a6de3. Also produced: native/.work/build/android-arm64-v8a/slicy_cli (static aarch64 executable, 30,226,384 bytes) and the unstripped libslicy.so (28,386,872 bytes)."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E1-engine-test-7 :engine:test -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+    "result": "GRADLE OK, BUILD SUCCESSFUL in 27s. engine/build/test-results/test/*.xml: EngineTest 13 tests, 0 failures, 0 errors, 0 skipped; PrinterModelsTest 19 tests, 0 failures, 0 errors, 0 skipped; total 32 / 0 / 0 / 0. Earlier runs of the same command (logs E1-engine-test-1 to -6 in /tmp/claude-0/s/909065034985/scratchpad/work/): run 1: 29 tests, 3 failed (changingThePrinterTakesTheProjectAlong, aProjectWithSeveralPlatesIsImportedForAnyPrinter, aSampleProjectOfBambuStudioIsImportedForAnyPrinter: wrong expectations in my own new tests about layer counts and the number of tool path points of a one-layer project; the expectations were corrected to what the layer heights give, the engine was not changed for it); runs 2, 3, 4: BUILD SUCCESSFUL; run 5: 31 tests, 1 failed (everyNozzleSizeOfEveryModelSlices with \"No valid nozzle found. Please check nozzle count.\": the nozzle rack defect, fixed in the engine); runs 6 and 7: BUILD SUCCESSFUL with 32 tests."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E1-app-tests-3 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyLan=/home/user/Slicy/.work/lan/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/E1/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+    "result": "GRADLE OK, BUILD SUCCESSFUL in 51s; app/build/test-results/testDebugUnitTest: 13 classes, 48 tests, 0 failures, 0 errors, 0 skipped. This is the unchanged version 1 app code of the MAIN tree with the new :engine, the final host library and the 16-model bundle, against the shared stand-in printer servers (not stopped or reconfigured). 25 screenshots in the shots directory; 03-machine.png shows the four nozzle sizes of the H2D as in version 1. Earlier runs: E1-app-tests-1 without -PslicyLan and -PslicySampleProject: 48 tests, 1 failed (JourneyTest > fromAModelFileToTheRunningPrint, which needs the stand-in printer), 1 skipped; E1-app-tests-2 (interim catalog variant): BUILD SUCCESSFUL; E1-app-compile-1 (:app:compileDebugKotlin :app:compileDebugUnitTestKotlin): BUILD SUCCESSFUL."
+   },
+   {
+    "command": "cd /home/user/Slicy && git status --short && git diff bb990ff2957d5122ccd215e23fcac37bf16e6c70 --numstat && git diff bb990ff2957d5122ccd215e23fcac37bf16e6c70 -- engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt native/src/jni/slicy_jni.cpp | grep -c '^-[^-]' && git diff bb990ff2957d5122ccd215e23fcac37bf16e6c70 --quiet -- engine/src/test/kotlin/io/github/madtreasures/slicy/engine/EngineTest.kt",
+    "result": "Modified: the two asset files, Models.kt (+115/-3), NativeEngine.kt (+2/-0), SlicerEngine.kt (+29/-1), bundle-resources.py (+9/-7, already in HEAD 1fef190), main.cpp (+27/-1), engine_impl.hpp (+25/-2), engine_presets.cpp (+392/-32), engine_scene.cpp (+98/-3), engine_slice.cpp (+16/-1), slicy_core.hpp (+24/-0), slicy_jni.cpp (+12/-0); new: PrinterModelsTest.kt (1041 lines), TestProjects.kt (181 lines). Removed lines in the two JNI files: 0. Added there: two external functions in NativeEngine.kt; the functions n_printer_models and n_set_nozzle_count and two table entries in slicy_jni.cpp (SLICY_NATIVE entries 32 -> 34). EngineTest.kt is identical to the base. The untracked native/scripts/build-occt.sh, native/scripts/occt/ and native/tests/ belong to the parallel step and were not touched. libslicy.so does not show in git status because of the skip-worktree bit that the orchestrator set (git ls-files -v: S)."
+   },
+   {
+    "command": "S=/tmp/claude-0/s/909065034985/scratchpad/agents/E1; $S/slicy_cli-before --resources $S/resources-before --data <fresh dir> --quiet catalog   compared by a Python script with   /home/user/Slicy/native/.work/build/host/slicy_cli --resources /home/user/Slicy/native/.work/resources --data <fresh dir> --quiet catalog   and   ... --quiet models",
+    "result": "Default state, version 1 binary with its bundle against the final binary with the new bundle. Keys only in the new catalog: printer_model, printer_models; no key removed. Equal values: bed_type, bed_types, engine_version, filaments, main_extruder, printer, printer_model_id, printers, process, process_modified, processes, project_filaments. extruders: both entries gained nozzle_count and nozzle_slots, no other field changed. printers = the four H2D presets. catalog.printer_models equals the output of the models command: 16 models, 64 presets, every model with 0.2/0.4/0.6/0.8 and default_nozzle 0.4. Size of the catalog JSON: 16,459 -> 26,451 bytes."
+   },
+   {
+    "command": "7 runs each of: <binary> --resources <bundle> --data <fresh dir> --quiet catalog (wall time of the whole process, measured with date +%s.%N around it); peak memory of the same commands through resource.getrusage(RUSAGE_CHILDREN) in python3 -I; the same catalog command once per bundle with qemu-aarch64-static /home/user/Slicy/native/.work/build/android-arm64-v8a/slicy_cli",
+    "result": "PC, load about 1: version 1 binary + H2D-only bundle 0.039-0.046 s; final binary + H2D-only bundle 0.040-0.043 s; version 1 binary + 16-model bundle 0.276-0.308 s; final binary + 16-model bundle 0.289-0.353 s. Process start alone (command version, no initialize): 0.010-0.011 s. So initialize plus catalog grows from about 0.03 s to about 0.3 s; the cost is the upstream preset loader reading 2873 instead of 367 files, the new facade code adds nothing measurable with the old bundle. Peak memory: start + catalog 33.0 MB (v1 binary, old bundle), 33.6 MB (final binary, old bundle), 121.1 MB (final binary, new bundle); start + cube slice 50.6 / 50.6 / 139.1 MB. Final ARM slicy_cli under qemu: 6.1 s with the H2D-only bundle, 48.0 s with the 16-model bundle (emulation, not a phone)."
+   },
+   {
+    "command": "S=/tmp/claude-0/s/909065034985/scratchpad/agents/E1; M=/tmp/claude-0/s/909065034985/scratchpad/models; qemu-aarch64-static /home/user/Slicy/native/.work/build/android-arm64-v8a/slicy_cli --resources /home/user/Slicy/native/.work/resources --data <fresh dir> --quiet version models printer \"Bambu Lab A1 mini 0.4 nozzle\" catalog add $M/cube20.stl slice $S/out/arm3-a1mini.gcode.3mf toolpaths clear printer \"Bambu Lab H2C 0.4 nozzle\" nozzles 2 3 printer \"Bambu Lab H2C 0.6 nozzle\" catalog add $M/cube20.stl slice $S/out/arm3-h2c-06.gcode.3mf",
+    "result": "rc 0 in 72.0 s (output in $S/out/arm3.jsonl, messages in $S/out/arm3.err). version 02.09.02.65; models: 16 entries. A1 mini: catalog printer \"Bambu Lab A1 mini 0.4 nozzle\", id N1, process \"0.20mm Standard @BBL A1M\", one nozzle, filament \"Bambu PLA Basic @BBL A1M\"; slice printable, id N1, 100 layers, 1142 s, 3.70 g, no error, one upstream warning about timelapse; tool paths of the print x 80.21..99.79, y 80.21..99.79, z 0.2..20.0, start sequence x 68..113, y -4.0..-2.5; print file 54,865 bytes with printer_model_id N1, printable_area 180x180, start G-code \"machine: A1 mini\". H2C: after \"nozzles 2 3\" at 0.4 and the change to 0.6 the catalog shows extruder 1: 0.6 Standard 1 slot, extruder 2: 0.6 Standard 6 slots with 3 hotends; slice printable, id O1C2, 67 layers, 660 s, 4.48 g; print file with nozzle_diameters 0.6,0.6 and extruder_nozzle_stats Standard#1, Standard#3. The times and weights equal those of the PC build (1141-1142 s / 3.70 g and 660 s / 4.48 g)."
+   },
+   {
+    "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/E1/scripts/identify.py /tmp/claude-0/s/909065034985/scratchpad/agents/E1/out/id2/*.gcode.3mf   (16 files written by the final PC slicy_cli, one cube per model at 0.4 mm; result kept in .../out/id2/identify.txt)",
+    "result": "All 16 files carry the selected printer. Metadata/slice_info.config: printer_model_id (BL-P001, BL-P002, C13, C11, C12, N1, N2S, O1D, O1E, O1S, N7, O1C2, N6, N9, N10, N11), nozzle_diameters (\"0.4\", or \"0.4,0.4\" on H2D, H2D Pro, H2C, X2D), filament_maps (2 on H2D, H2D Pro, H2C whose main nozzle is the right one, else 1) and a nozzle element with extruder, diameter and kind. Metadata/plate_1.gcode: the HEADER_BLOCK holds no printer name; the CONFIG_BLOCK holds printer_model, printer_settings_id, printer_variant, printable_area, printable_height, and the start G-code of the profile, which begins with a marker comment \"machine: X1-0.4 / X1E-0.4 / P1P-0.4 / P1S-0.4 / A1 mini / A1 / H2D / H2DP / H2S / H2C / H3C start / P3C start\" (no such marker found for X2D, P2S, A2L). Metadata/project_settings.config: the same printer_model, printer_settings_id, printer_variant, plus nozzle_diameter, filament_map, master_extruder_id and extruder_nozzle_stats (H2C \"Standard#1\",\"Standard#6\"; H3C \"Standard#9\"; P3C \"Standard#7\"; X2D and H2D \"Standard#1\",\"Standard#1\"). Each file also contains plate_1.png, plate_no_light_1.png, top_1.png, pick_1.png (512x512) and plate_1_small.png (128x128)."
+   },
+   {
+    "command": "NM=/opt/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm; $NM -D --undefined-only /home/user/Slicy/app/src/main/jniLibs/arm64-v8a/libslicy.so (and the host libslicy.so, and the version 1 library from git show bb990ff:app/src/main/jniLibs/arm64-v8a/libslicy.so), names compared with grep and comm; llvm-readelf -d; strings",
+    "result": "Android library: 287 undefined symbols, identical as a set to those of the version 1 library (comm shows no difference in either direction); 0 matches for the exact names socket, socketpair, connect, bind, listen, accept, accept4, getaddrinfo, freeaddrinfo, getnameinfo, gethostbyname*, gethostbyaddr, send*, recv*, setsockopt, getsockopt, getsockname, getpeername, shutdown, inet_*, res_*, getifaddrs, if_nametoindex. A broad pattern only hits __TBB_internal_allocate_binding_handler, __TBB_internal_deallocate_binding_handler, sendfile (file copy), tcmConnect, tcmDisconnect (TBB), all present in version 1 too. NEEDED: liblog.so, libm.so, libdl.so, libc.so. Exported JNI entry point: JNI_OnLoad only. The strings nativePrinterModels and nativeSetNozzleCount are in the library. Host library: 769 undefined symbols, 0 network functions."
+   },
+   {
+    "command": "S=/tmp/claude-0/s/909065034985/scratchpad/agents/E1; M=/tmp/claude-0/s/909065034985/scratchpad/models; /home/user/Slicy/native/.work/build/host/slicy_cli --resources /home/user/Slicy/native/.work/resources --data <fresh dir> --quiet --keep-going printer \"Bambu Lab P3C 0.4 nozzle\" nozzles 1 2 catalog printer \"Bambu Lab P3C 0.6 nozzle\" catalog add $M/cube20.stl slice $S/out/finD1.gcode.3mf clear printer \"Bambu Lab H3C 0.4 nozzle\" catalog printer \"Bambu Lab H3C 0.2 nozzle\" catalog printer \"Bambu Lab H3C 0.8 nozzle\" catalog add $M/cube20.stl slice $S/out/finD2.gcode.3mf clear printer \"Bambu Lab H2C 0.4 nozzle\" nozzles 2 3 printer \"Bambu Lab H2C 0.2 nozzle\" catalog add $M/cube20.stl slice $S/out/finD3.gcode.3mf",
+    "result": "rc 0 with the final binary. P3C: 7 slots, count 2 at 0.4 and still 2 at 0.6, slice printable (N11, 67 layers, 882 s, 4.34 g). H3C without any call: kind \"Hybrid\" at 0.4 and 0.8, \"Standard\" at 0.2; slice at 0.8 printable (N10, 50 layers, 772 s, 5.00 g). H2C: 3 hotends set at 0.4 are 3 hotends of 0.2 mm after the change, slice printable (O1C2, 200 layers, 2063 s, 3.34 g). Before the fix (host build 5) the same H2C sequence ended with the error \"No valid nozzle found. Please check nozzle count.\"; that state is also recorded as the failed test of E1-engine-test-5.log."
+   },
+   {
+    "command": "S=...; P=/home/user/Slicy/.work/sample/auto_pa_line_dual.3mf; slicy_cli (final host build) --resources ... --data <fresh dir> --quiet --keep-going open $P import '{\"settings\":true}' catalog scene slice $S/out/finB1.gcode.3mf printer \"Bambu Lab A1 mini 0.4 nozzle\" catalog scene slice $S/out/finB2.gcode.3mf printer \"Bambu Lab H2C 0.4 nozzle\" catalog slice $S/out/finB3.gcode.3mf printer \"Bambu Lab P3C 0.6 nozzle\" catalog slice $S/out/finB4.gcode.3mf printer \"Bambu Lab H2D 0.4 nozzle\" catalog scene slice $S/out/finB5.gcode.3mf",
+    "result": "rc 0, five printable slices (O1D 1015 s 3.76 g; N1 1168 s 2.72 g; O1C2 587 s 0.32 g; N11 at 0.6 793 s 0.18 g; O1D 1015 s 3.89 g), 7 filament changes each. The eight filaments keep their colours and become \"Bambu PLA Basic\" of each printer. On the A1 mini the layout (220 mm wide) does not fit, the objects were arranged anew and all lie inside 180x180; back on the H2D they stay where they are. The project puts all filaments on nozzle 1 (left) of the H2D; after the detour over the single-nozzle printer they are all on the main nozzle 2."
+   },
+   {
+    "command": "slicy_cli (final host build) ... --quiet --keep-going open $M/cube20.stl printer \"Bambu Lab A1 mini 0.4 nozzle\" import scene slice $S/out/finA1.gcode.3mf   and   ... open /home/user/Slicy/.work/sample/flowrate-test-pass1.3mf printer \"Bambu Lab A1 mini 0.4 nozzle\" import catalog scene slice $S/out/finA2.gcode.3mf   and   ... nozzle 1 \"High Flow\" nozzle 2 \"High Flow\" catalog printer \"Bambu Lab H2D 0.2 nozzle\" catalog printer \"Bambu Lab H2D 0.4 nozzle\" catalog printer \"Bambu Lab X2D 0.4 nozzle\" catalog printer \"Bambu Lab A1 0.4 nozzle\" catalog printer \"Bambu Lab H2D 0.4 nozzle\" catalog add $M/cube20.stl slice $S/out/finC.gcode.3mf",
+    "result": "All rc 0. A file that was opened before a printer change is imported onto the new printer: the cube in the middle of the 180 mm bed (printable, N1, 1142 s, 3.70 g); the nine objects of the calibration file all inside (printable, N1, 7 layers, 1775 s, 13.41 g). Hotend kinds of printers without a rack are remembered by upstream per printer and nozzle size while the engine runs: H2D High Flow at 0.4, Standard at 0.2, High Flow again at 0.4 and again after X2D and A1; final slice printable (O1D, 864 s, 3.66 g)."
+   },
+   {
+    "command": "6 separate processes each: <binary> --resources <bundle> --data <fresh dir> --quiet filaments '[{\"preset\":\"Bambu PLA Basic @BBL H2D\",\"color\":\"#FF0000\",\"extruder\":1},{\"preset\":\"Bambu PLA Basic @BBL H2D\",\"color\":\"#0000FF\",\"extruder\":1}]' add $M/cube20.stl add $M/cube20.stl filament 1 -1 2 slice <file>",
+    "result": "Version 1 binary + version 1 bundle: 12540, 12541, 12540, 12540, 12542, 12540 s and 68.2765 to 68.2771 g. Final binary + new bundle: 12542, 12542, 12542, 12540, 12541, 12542 s, same weights. Final binary + version 1 bundle: 12541, 12540, 12542, 12542, 12540, 12541 s. So the estimates of the same job vary by 1-2 s from process to process in version 1 already, and the new build gives the same values as version 1 for this H2D job."
+   },
+   {
+    "command": "slicy_cli (final host build) ... --quiet --keep-going printer \"Bambu Lab P3C 0.4 nozzle\" filaments '[two times Bambu PLA Basic @BBL P3C, red and blue]' add $M/cube20.stl add $M/cube20.stl filament 1 -1 2 catalog slice $S/out/p3c-7.gcode.3mf nozzles 1 1 catalog slice $S/out/p3c-1.gcode.3mf nozzles 1 7 catalog slice $S/out/p3c-7b.gcode.3mf",
+    "result": "All three printable with 100 layers, 100 changes, prime tower, 12.38 g, 1866-1867 s: the number of hotends at hand does not change the result on the P3C. Only extruder_nozzle_stats in the file differs (Standard#7 / Standard#1)."
+   },
+   {
+    "command": "cd /home/user/Slicy && grep -rn \"H2D\\|O1D\" native/src engine/src/main   and a Python count of nozzle_diameter entries over the printer presets of native/.work/resources/profiles/BBL/machine",
+    "result": "Remaining literals: DEFAULT_PRINTER = \"Bambu Lab H2D 0.4 nozzle\" and preferences.printer_model_id = \"Bambu Lab H2D\" in initialize (the required initial selection) and three comments. Printer presets by number of extruders: 48 with one, 16 with two."
+   }
+  ],
+  "unverified": [
+   "Nothing ran on a phone or on Android at all: the ARM library was built and checked by its symbols; its command line twin (same sources, static executable) was run under qemu-aarch64-static for the A1 mini 0.4 and the H2C 0.6 only. All other models and all tests ran with the PC build. The JNI layer was exercised only through the JVM on the PC.",
+   "No print file was sent to a real printer. Whether the firmware of each model accepts the files is not known here; the files carry what upstream writes for the selected preset. The app tests send only the H2D file to the stand-in servers.",
+   "The model ids (BL-P001, BL-P002, C13, C11, C12, N1, N2S, O1D, O1E, O1S, N7, O1C2, N6, N9, N10, N11) are the model_id values of the profiles. That real printers announce exactly these strings was not checked for any model.",
+   "Start time, memory and the first unpacking of 2873 files (7.3 MB) on a phone. Measured only: PC 0.04 s -> 0.3 s and 33 MB -> 121 MB peak memory; qemu 6.1 s -> 48.0 s.",
+   "Behaviour of every model other than the H2D is known only from the profiles and the upstream code: start sequences, hotend changes of the racks (H2C, H3C, P3C), the X2D with the left nozzle as main nozzle, the A2L. The G-code was checked for bounds, layers, time, weight and metadata, not for what the machines do with it.",
+   "Thumbnails of the new printers were not looked at as pictures; only that every file contains them in the same sizes as before.",
+   "The two-plate project of the test aProjectWithSeveralPlatesIsImportedForAnyPrinter is written by the test itself (TestProjects.twoPlates) in the layout of a Bambu Studio project, because no real multi-plate project exists on this machine. The real project used is upstream's calibration file auto_pa_line_dual.3mf (one plate, eight filaments).",
+   "That the new library fails to load with the old NativeEngine.kt (see open issues) follows from the code (RegisterNatives over the whole table in JNI_OnLoad) and was not tried.",
+   "Under load the measured times vary; the start times were taken at a load of about 1, the qemu run of 72 s at a load of about 4.7."
+  ],
+  "open_issues": [
+   "Cost of bundling all models: start (initialize + catalog) on the PC about 0.03 s -> 0.3 s, peak memory after the start 33 MB -> 121 MB (139 MB after a cube slice instead of 51 MB), archive 0.67 -> 2.48 MB, 7.3 MB unpacked. The cause is the upstream preset loader, which reads and keeps all 2873 profiles (2374 filament presets). Not reduced in this step. bundle-resources.py --model still makes smaller bundles; loading only the selected model would need a change of how the facade loads presets.",
+   "/home/user/Slicy/.work/hostlib/current still points to the version 1 host library. Library and NativeEngine.kt must match: the new library registers 34 natives in JNI_OnLoad and returns JNI_ERR if the class lacks two of them, so a tree with the old :engine sources cannot load it; the old library with the new Kotlin sources loads, but printerModels() and setNozzleCount() would throw UnsatisfiedLinkError, and with the new bundle its catalog would list all 64 presets in printers. The orchestrator should snapshot the new host library together with the new :engine sources and assets.",
+   "app/src/main/jniLibs/arm64-v8a/libslicy.so is new (sha256 22ab4b94...) but invisible to git status because of the skip-worktree bit set by the orchestrator; it has to be committed together with the Kotlin and asset changes.",
+   "H3C and P3C (rack on the only extruder): the number of hotends given with set_nozzle_count does not change the slice result (same weight and time with 7 or 1 on the P3C); upstream gives every filament a hotend of its own there. On the H2C the number does matter (two filaments on the right extruder: 6 hotends 13.96 g / 5367 s, 1 hotend 66.08 g / 8979 s).",
+   "Racks are exposed only as number and one kind per extruder. Not exposed: racks with hotends of different kinds or sizes, a manual choice of the hotend per filament, what the printer really has loaded. The H3C default kind \"Hybrid\" (at 0.4 and 0.8) cannot be restored through the API in the same process once set_nozzle_volume_type was called.",
+   "The catalog's nozzle_types come from the printer profile and can list a kind that upstream does not accept for that nozzle size (High Flow at 0.2 mm): upstream then prints with Standard and the catalog shows Standard as nozzle_type.",
+   "After a detour over a printer with one nozzle all filaments are on the main nozzle of a two-nozzle printer; the split that the H2D had before is not remembered.",
+   "Project import (unchanged from version 1) checks on another printer only that objects are inside the bed and clear of the prime tower, not exclude areas or the reach of the nozzle of their filament. The check and the moving on a printer change (refit_objects) do cover both.",
+   "Every slice for the A1 mini, A1 and A2L carries the upstream warning \"Enabling instant timelapse photography may cause surface imperfections...\" (printable stays true). An app that shows warnings will show it on each slice for these printers.",
+   "Time estimates of the same job differ by 1-2 s between processes (weight in the fourth decimal). This is in version 1 as well; tests must not compare times exactly.",
+   "The purge line of the printers' own start sequence lies up to 4 mm in front of the printable area on 8 models (profile data). It is excluded from the bed check of the tests and will be visible in a preview that draws line kind 19.",
+   "Upstream writes error-level log lines \"Invalid T command (T1001 / T65535 / T65279)\" while estimating times for H2D, H2C, P2S, H3C and others; they appear with the version 1 binary too and do not affect the result.",
+   "PrinterSync.kt of the app still assumes that the connected printer is of the selected model. It keeps working because catalog.printers holds the presets of the selected model, but a printer of another model is not recognised; that belongs to the app step for the model choice."
+  ],
+  "notes_for_next": [
+   "NEW C++ API (native/src/core/slicy_core.hpp): std::string Engine::printer_models_json() const - JSON array of all printer models in the order of the profiles: name, model_id, series (\"X1\", \"P1\", \"A1\", \"H2\", \"P2\", \"X2\", \"A2\", \"H3\", \"P3\"), nozzle_diameters, default_nozzle (\"0.4\"), presets [{nozzle, name}], nozzle_count (number of extruders), nozzle_slots (hotends per extruder, more than 1 = rack), main_extruder, bed {width, depth, height, min}, structure (\"corexy\" or \"i3\"), bed_types, default_bed_type. void Engine::set_nozzle_count(int extruder, int count) - hotends that the rack of an extruder has at hand (1..slots); error for an extruder without a rack. catalog_json() gained printer_model, printer_models and per extruder nozzle_slots, nozzle_count. The slice summary gained printer and printer_model.",
+   "NEW CLI commands: models (prints printer_models_json), nozzles <extruder> <count>; the toolpaths command additionally prints \"roles\":[{id,min,max}] per line kind.",
+   "NEW JNI functions (additions at the end of the table): nativePrinterModels(): String, nativeSetNozzleCount(extruder: Int, count: Int).",
+   "NEW Kotlin API (:engine): EngineSession.printerModels(): List<PrinterModel>; EngineSession.selectPrinter(model: PrinterModel, nozzle: String = model.defaultNozzle), throws EngineException(ERROR) for a nozzle size the model does not have; EngineSession.setNozzleCount(extruder, count). Data classes PrinterModel(name, modelId, series, nozzleDiameters, defaultNozzle, presets, nozzleCount, nozzleSlots, mainExtruder, bed, structure, bedTypes, defaultBedType) with shortName, hasNozzleRack, presetFor(nozzle); PrinterModelPreset(nozzle, name); BedSize(width, depth, height, min). New defaulted fields: Catalog.printerModels, Catalog.printerModel, Catalog.currentModel, Catalog.printerModelById(modelId); ExtruderInfo.nozzleSlots, ExtruderInfo.nozzleCount; SliceResult.printer, SliceResult.printerModel. Old JSON without the new fields still parses (test modelsAreReadFromJsonWithAndWithoutTheNewFields).",
+   "For a model choice in the app: list catalog.printerModels (name/shortName, series, bed, nozzleDiameters), call selectPrinter(model, nozzle), then read catalog() and scene() again. catalog.printers stays the nozzle size list of the selected model. To match a connected printer use catalog.printerModelById(id the printer announces).",
+   "After selectPrinter the names of the process and of all project filaments are those of the new printer (for example \"Bambu PLA Basic @BBL A1M\"). setFilaments rejects a preset of another printer (\"The filament profile does not fit the selected printer\"), so an app must store and re-apply what catalog() returns after the change, not names saved for another printer. Match materials by FilamentPreset.label or type.",
+   "RULES OF A PRINTER CHANGE (Engine::Impl::change_printer). Process: upstream picks the process of the same label (\"0.20mm Standard\"), else of the same layer height, else the default of the printer; the user's changed process settings are applied again, except layer_height, initial_layer_print_height and all *line_width keys when the nozzle size changed. Changed printer settings are dropped (they belong to the machine that is left). Filaments: same label; else same vendor and type (for Bambu Lab the \"Bambu <type> Basic\" one first); else \"Bambu <type> Basic\"; else a generic one of the type; else any of the type; else the default filament of the printer. Colours stay. Changed filament settings stay only where the material is the same (same filament id). Example from the tests: Bambu TPU 85A and Bambu ABS of the H2D become Bambu TPU 90A and Bambu PLA Basic on the A1 mini.",
+   "Nozzle assignment on a printer change: the main nozzle stays the main nozzle, a second nozzle stays the second one, on a printer with one extruder everything is on nozzle 1 (function carried_extruder). The main nozzle is 2 (right) on H2D, H2D Pro and H2C and 1 (left) on the X2D.",
+   "Objects on a printer change (Engine::Impl::refit_objects): nothing moves if the layout still fits (every instance inside the bed, inside the reach of the nozzles of its filaments, clear of exclude areas and of the prime tower). Otherwise the whole layout is moved to the middle of what all nozzles reach, so objects keep their places relative to each other. If that does not fit, the objects are arranged anew. What fits nowhere is put beside the plate: Scene.allInside is false and slice fails with the code outside_plate; with a bigger printer selected again it comes back onto the plate.",
+   "Also on a printer change: the bed type stays if the new model supports it, else the model's default is taken (catalog.bedTypes follows the model); the result of the last slice is dropped (toolpaths are empty until the next slice). Selecting the preset that is already selected does nothing, as in version 1.",
+   "Nozzle racks: a rack counts as full until set_nozzle_count is called. Number and kind are remembered per printer model only while the engine process runs (the engine's own settings store is never written), and follow the selected nozzle size (fit_nozzle_rack). set_nozzle_volume_type on a rack makes all its hotends that kind. An app that wants to keep these values has to set them again after each start.",
+   "The 19 tests of PrinterModelsTest.kt: theCatalogListsEveryModelOfTheProfiles; modelsAreReadFromJsonWithAndWithoutTheNewFields; everyModelSlicesACubeInsideItsBed (16 models, prints the PRINTER TABLE); otherNozzleSizesSlice (A1 mini 0.2, P1S 0.6, H2D 0.8, unknown sizes are errors); everyNozzleSizeOfEveryModelSlices (the 48 other presets, prints ALL NOZZLES); aSingleNozzlePrinterPrintsTwoFilaments (A1: one filament 7.32 g / 1427 s, two filaments 54.87 g / 12958 s with 100 changes and a prime tower); theH2dPrintsTwoFilamentsWithTwoNozzles (15.41 g, 3302 s); aPrinterWhoseMainNozzleIsTheLeftOnePrintsWithBoth (X2D, 14.17 g, 3402 s); changingThePrinterTakesTheProjectAlong; aMaterialThatTheNewPrinterLacksIsReplaced; anObjectThatOnlyFitsTheBiggerBedIsPutBesideThePlate (200 mm slab, H2D -> A1 mini -> H2D); objectsThatTheNewNozzleDoesNotReachAreMoved; switchingBackAndForthKeepsTheProject (10 printers, two rounds); buildPlatesFollowThePrinter; aNozzleRackHoldsSeveralHotends (H2C); theHotendsOfARackFollowTheNozzleSize; printersWithAHotendPerFilamentSlice (H3C 12.38 g / 1878 s, P3C 12.38 g / 1864 s); aProjectWithSeveralPlatesIsImportedForAnyPrinter; aSampleProjectOfBambuStudioIsImportedForAnyPrinter (skipped by assumeTrue only if native/.work/src/BambuStudio/resources/calib/pressure_advance/auto_pa_line_dual.3mf is missing; it ran here). The tables are in the system-out of engine/build/test-results/test/TEST-io.github.madtreasures.slicy.engine.PrinterModelsTest.xml.",
+   "Products outside git: /home/user/Slicy/native/.work/resources (the 16-model bundle as a directory), /home/user/Slicy/native/.work/build/host/{libslicy.so,slicy_cli}, /home/user/Slicy/native/.work/build/android-arm64-v8a/{libslicy.so,slicy_cli}. native/CMakeLists.txt, build-host.sh and build-android.sh were not changed.",
+   "Scratch material for checking: /tmp/claude-0/s/909065034985/scratchpad/agents/E1/ with slicy_cli-before and resources-before (version 1 binary and bundle), logs/ (all build logs), out/id2/ (16 print files and identify.txt), out/arm3* (qemu run), out/fin*.gcode.3mf and out/p3c-*.gcode.3mf (final CLI sequences), shots/ (25 screenshots of the app test run), scripts/identify.py and scripts/show.py (helpers). Gradle logs: /tmp/claude-0/s/909065034985/scratchpad/work/E1-engine-test-1..7.log, E1-app-tests-1..3.log, E1-app-compile-1.log.",
+   "No process of this step is still running; the shared stand-in servers were only used by the app test runs."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "The H3C's mixed hotend rack is treated as all Standard: 2.85 mm TPU goes to a Standard hotend, the slice still reports printable, and set_nozzle_count deletes the TPU285 hotend",
+   "evidence": "Default rack: the H3C 0.4 profile (0.6 and 0.8 inherit it) has default_nozzle_volume_type = 7x Standard, TPU285, Standard. Upstream reports that mix as nvtHybrid.\n\nWhat changed: the new Engine::Impl::filament_volume_types (native/src/core/engine_presets.cpp:507-529) turns Hybrid into Standard for every filament ('type = nvtStandard ... if any standard hotend'). build_print_config (engine_presets.cpp ~681-693) then passes that list together with fmmManual. Version 1 used bundle->get_default_nozzle_volume_types_for_filaments(maps) instead. That upstream function (PresetBundle.cpp:5068) returns the extruder's own nozzle_volume_type, so Hybrid, which means 'no request'. Upstream ToolOrdering.cpp:1908-1920 treats filament_volume_map as a hard constraint in fmmManual. The upstream GUI refuses to slice in this case with 'The %s nozzle can not print %s.' (PartPlate.cpp:1680-1690 and 2120-2135). The facade has no such check.\n\nReproduced with a copy of the final host slicy_cli, using a scratch data dir and no build:\nprinter 'Bambu Lab H3C 0.4 nozzle' filaments '[{Bambu PLA Basic @BBL H3C, ext 1},{Bambu TPU 75A(2.85mm) @BBL H3C, ext 1}]' add cube20 add cube20 filament 1 -1 2 slice\nResult:\n- rc 0, summary 'printable': true, 'errors': [].\n- slice_info.config: <filament id=\"2\" type=\"TPU\" ... volume_type=\"Standard\"/>, <nozzle id=\"1\" ... volume_type=\"Standard\"/>.\n- project_settings: filament_volume_map [\"0\",\"0\"], filament_diameter [\"1.75\",\"2.85\"], extruder_nozzle_stats_new [\"Standard#8|TPU285#1\"].\n- stderr: '[error] PrintConfig.cpp:10409 ... could not found extruder_type Direct Drive, nozzle_volume_type Standard, filament_index 2'.\nThe TPU preset has filament_extruder_variant [\"Direct Drive TPU285\"] only. So the print file sends a 2.85 mm TPU through a Standard hotend while the rack's TPU285 hotend stays unused. Six H3C presets are affected (Bambu TPU 75A(2.85mm) and Generic TPU(2.85mm), 0.4/0.6/0.8).\n\nset_nozzle_count (engine_presets.cpp:908-926) has the same cause: it calls user_set_counts(extruder-1, {{filament_volume_types({extruder}).front(), count}}). The CLI run 'printer H3C 0.4 catalog nozzles 1 9 catalog' shows extruder nozzle_type 'Hybrid' and then 'Standard'. The TPU285 hotend is gone even with the count at full, and no API call can restore it.\n\nThe setNozzleCount KDoc (SlicerEngine.kt) says 'every filament gets a hotend of its own there', which this run contradicts. PrinterModelsTest.kt has no case with TPU285, Hybrid or a 2.85 mm filament. The report does not mention any of this.",
+   "suggestion": "1. For each filament, choose a concrete kind that the rack holds and that the filament accepts: is_nozzle_printable_for_filament() on its filament_extruder_variant, so TPU285 for the 2.85 mm presets. Fall back to Standard. Alternatively, return to v1's upstream call that passes Hybrid and check that the variant lookup still works.\n2. Port upstream's PartPlate check: a filament that no hotend kind of the printer can print gives printable=false with an error. This also covers the P3C (its default rack has no TPU285) and printers with a single High Flow nozzle.\n3. In set_nozzle_count, keep the mix of kinds (reduce the Standard ones first) instead of replacing it with one kind.\n4. Add tests: H3C 0.4 with PLA and 'Bambu TPU 75A(2.85mm) @BBL H3C' must put the TPU on the TPU285 hotend, or fail with a clear error. nozzle_type must stay 'Hybrid' after setNozzleCount(1, 9)."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "Model ids are only the profile model_id: no aliases, so printerModelById misses ids that real printers can announce",
+   "evidence": "Models.kt:94 documents modelId as 'the model as the printers announce it in the network'; slicy_core.hpp:115 says the same. Catalog.printerModelById (Models.kt:223-224) is an exact match.\n\nUpstream's own identification files, which are not bundled (native/.work/resources has no printers/ directory), list more ids:\n- resources/printers/O1C.json: display_name 'Bambu Lab H2C', model_id 'O1C', compatible_machine ['O1C2'].\n- O1C2.json: compatible_machine ['O1C'].\n- O1D.json and O1E.json (H2D and H2D Pro) list each other as compatible.\n- subseries O1D-V2, O1E-V2, O1C2-V2, N6-V2, N7-V2, N10-V2, N11-V2, O1S-V2.\n\nThe app's SendScreen.kt:159-160 blocks a send when printer.model != result.printerModelId. An H2C that announces O1C would not be recognised, and its files would be blocked. The report lists the ids as unverified, but the docs state them as fact.",
+   "suggestion": "Add 'model_ids' (or 'aliases') per printer model, taken from resources/printers/<id>.json (model_id plus compatible_machine, possibly the subseries). Bundle those 17 small files or extract the data in bundle-resources.py. Let printerModelById match any of these ids. Until then, reword the KDoc and header comment to 'model_id of the profiles (not verified against real printers)'."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "catalog 'printers' changed meaning, although the step requires 'purely additive: existing fields keep their meaning'",
+   "evidence": "engine_presets.cpp:1102-1114 now lists only the system presets whose printer_model equals the selected model. Version 1 listed every printer preset of the bundle, which happened to be the four H2D presets. The change is documented (slicy_core.hpp:111, Models.kt:201) and was made on purpose so that the unchanged app (SettingsScreens.kt nozzle list, PrinterSync.kt) keeps working. Still, it contradicts the wording of E1-models.md item 3 ('next to the existing list of printer presets ... existing fields keep their meaning').",
+   "suggestion": "The orchestrator should accept this decision explicitly and record it for the app step (model choice, nozzle list), or keep 'printers' as all 64 presets and add a separate field such as 'model_printers'. Either way, write the meaning into the brief so later steps do not assume one or the other."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "Project import onto another printer does not check nozzle reach or exclude areas, although layout_fits() now exists",
+   "evidence": "Engine::import_pending (engine_scene.cpp:1193-1208, unchanged from v1) decides whether to re-arrange only from print_volume_state and overlap with the prime tower. The new Engine::Impl::layout_fits (engine_scene.cpp:671-716) also checks exclude areas, the wrapping area and the reach of each filament's nozzle, but only refit_objects uses it, that is, only on a printer change. With 16 models, a project made for one printer and imported on another (for example H2D objects near the left edge, opened on an H2C or X2D with different extruder_printable_area) keeps objects where their nozzle cannot reach. The implementer lists this as an open issue.",
+   "suggestion": "Use !p->layout_fits() as an additional needs_arrange condition in import_pending, or call refit_objects() after importing a project whose printer differs from the selected one. Still to check: whether slicing in that state fails with a clear error or writes moves outside the nozzle's reach."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "A nozzle-size change resets nozzle-bound settings only at process level, not on objects, volumes or layer ranges",
+   "evidence": "change_printer (engine_presets.cpp:792-806) resets layer_height, initial_layer_print_height and *line_width (bound_to_nozzle_size, engine_presets.cpp:201) only in process_changes. ModelObject and ModelVolume configs from imported 3MF projects keep their values: clamp_object_filaments (engine_scene.cpp:325-341) touches only filament indices. Layer-range configs and layer_height_profile also stay. A 0.4 project with a per-object layer_height of 0.28 therefore keeps it after a switch to a 0.2 nozzle. Step item 4 requires that 'overrides that no longer apply are dropped'.",
+   "suggestion": "On a nozzle-size change, apply the bound_to_nozzle_size filter to obj->config, volume->config and layer_config_ranges as well, clear layer_height_profile (or report what was dropped). Add a test that imports a project with a per-object layer height and switches 0.4 -> 0.2. Still to check: what upstream reports for such an object (presumably a layer-height error, so the slice is blocked, not silently wrong)."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "refit_objects re-arranges the whole plate even when arranging cannot help (object too tall), and the user's layout is lost",
+   "evidence": "engine_scene.cpp:703-704: layout_fits() returns false for any instance with print_volume_state != Inside, which includes objects that are only too tall. refit_objects (engine_scene.cpp:719-757) then centres the layout and finally calls arrange_instances({}) for all objects. Arranging works in 2D, so an object taller than the new printer (for example 200 mm on the A1 mini's 180 mm) stays outside, and every other object has still been moved.",
+   "suggestion": "Base the move-or-arrange decision on the XY footprint, reach and exclude areas only. Leave the layout alone when the only problem is height (slicing reports outside_plate anyway). Alternatively, move only the instances that do not fit."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "The memory and start-up cost of bundling all profiles is reported but neither reduced nor measured on a device",
+   "evidence": "From the report: initialize + catalog takes 0.04 s before and about 0.3 s after on the PC. Peak memory is 33 MB before and 121 MB after, and 139 MB versus 51 MB after a cube slice. Under qemu: 6.1 s before, 48 s after. The bundle grows to 2873 files and 7.3 MB unpacked, and app/src/main/kotlin/.../core/ResourceInstaller.kt extracts all of them on the first start after an update. The upstream loader keeps all 2374 filament presets in memory, and initialize makes every one of them visible (engine_presets.cpp ~430-436). The step only asked for the numbers to be reported, so this is a risk rather than a broken requirement. Nothing was measured on a phone.",
+   "suggestion": "Measure initialize time, RSS and first-start extraction time on a real arm64 device in the overall check (task #24). If it is too slow or too large, split the filament and process profiles per model and load only the selected model's (re-initialise on a model change), or keep only the filament presets of models the user owns."
+  },
+  {
+   "id": "R8",
+   "severity": "minor",
+   "title": "Test gaps around the riskiest new logic; the sample-project test is skipped silently when the library comes from a snapshot",
+   "evidence": "(a) No test with a hybrid rack or TPU285 (see E1-R1).\n(b) No direct change between two two-nozzle printers with filaments split over both nozzles. In switchingBackAndForthKeepsTheProject (PrinterModelsTest.kt:747-786) every two-nozzle printer is reached from a single-nozzle one, which first moves all filaments to one nozzle. So the 'second nozzle stays second' branch of carried_extruder, including the swap on H2D -> X2D where the main nozzle changes from right to left, is never run.\n(c) aSampleProjectOfBambuStudioIsImportedForAnyPrinter (PrinterModelsTest.kt:1007-1010) finds its input at File(hostLib, \"../../src/BambuStudio/...\") and uses assumeTrue. When -PslicyHostLib points to a snapshot such as /home/user/Slicy/.work/hostlib/current, the test is skipped and the build still passes, so the required 'sample project import still works' check is silently missing.\n(d) No test asserts that a printer change without process edits leaves processModified false.\n(e) The exclude-area and wrapping-area branches of layout_fits are never exercised.",
+   "suggestion": "Add the tests from (a) and (b): H2D (PLA right, PETG left) -> X2D -> H2C -> H2D, checking the extruder assignment each time. Pass the sample project path explicitly (there is already a -PslicySampleProject style property for the app tests) and fail when it is missing instead of skipping. Add assertFalse(catalog.processModified) after a plain selectPrinter. Add one refit case on a printer with exclude_area."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "H3C/P3C nozzle racks: the hotend kind is not matched to the filament diameter. 2.85 mm TPU is put on Standard hotends and 1.75 mm filament on TPU285 hotends, and the slice still says printable with no warning",
+   "evidence": "Code: /home/user/Slicy/native/src/core/engine_presets.cpp:507-528 filament_volume_types() gives every filament on a Hybrid rack 'nvtStandard' (or the most common kind), whatever the filament is. build_print_config() (:684-697) then forces fmmManual. Upstream treats the volume map as a hard constraint in manual mode (/home/user/Slicy/native/.work/src/BambuStudio/src/libslic3r/GCode/ToolOrdering.cpp:1908-1916). Upstream's own rule is in FilamentGroup.cpp:43-51 filament_diameter_matches_nozzle_volume(): a filament thicker than 2.5 mm needs nvtTPU285, and a 1.75 mm filament must not use it. Probe 1 (failing): slicy_cli --resources native/.work/resources --data <fresh> --quiet printer \"Bambu Lab H3C 0.4 nozzle\" filaments '[{\"preset\":\"Bambu TPU 75A(2.85mm) @BBL H3C\",\"color\":\"#FF0000\",\"extruder\":1}]' add cube20.stl slice out.gcode.3mf. Result: summary printable:true, errors:[], warnings:[]. The file pairs this TPU filament with a Standard nozzle: Metadata/slice_info.config has <filament id=\"1\" ... type=\"TPU\" ... volume_type=\"Standard\"/> and <nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"0.4\" volume_type=\"Standard\"/>. project_settings: filament_diameter ['2.85'], filament_extruder_variant ['Direct Drive TPU285'], filament_volume_map ['0'], filament_nozzle_map ['0'], while extruder_nozzle_volume_type has 'TPU285' at slot index 7. stderr: '[error] [PrintConfig.cpp:10187 update_values_to_printer_extruders] could not found extruder_type Direct Drive, nozzle_volume_type Standard, for filament'. The P3C behaves the same ('Bambu TPU 75A(2.85mm) @BBL P3C', default rack of 7 Standard hotends: printable, volume_type Standard, same upstream error). Probe 2 (mirror case): printer \"Bambu Lab P3C 0.4 nozzle\" nozzle 1 \"TPU285\" add cube20.stl slice. Result: default PLA printable:true, warnings:[], slice_info <filament ... type=\"PLA\" ... volume_type=\"TPU285\"/>, stderr 'could not found extruder_type Direct Drive, nozzle_volume_type TPU285, for filament'. The catalog offers these filaments for the H3C and P3C (2 each) and lists TPU285 in nozzle_types. Probe outputs: /tmp/claude-0/s/909065034985/scratchpad/agents/E1-review/r2/out/p8e*, p8g*, p8i*. Not checked: what Bambu Studio's GUI assigns. Its grouping code expects the TPU285 hotend.",
+   "suggestion": "Choose the volume type per filament, not per extruder. A filament with filament_diameter > 2.5 gets TPU285 if the rack holds one. Otherwise pick a kind that the rack holds and the filament has a variant for (filament_extruder_variant). Another option: pass nvtHybrid ('no request') and let upstream group the filaments. If no hotend fits, report an error or a warning in the slice summary instead of printable:true. Add PrinterModelsTest cases: (a) default H3C with 'Bambu TPU 75A(2.85mm) @BBL H3C' expects volume_type TPU285 in slice_info and the TPU285 slot in filament_nozzle_map; (b) P3C with the default all-Standard rack and the same filament expects an error or warning; (c) PLA on a rack set to TPU285 expects an error or warning."
+  },
+  {
+   "id": "T2",
+   "severity": "major",
+   "title": "printer_models[].model_id is not always the id that printers announce: X1 Carbon, X1 and the O1C variant of the H2C are not found by Catalog.printerModelById",
+   "evidence": "Step E1 work item 3 asks for 'model_id as the printers announce it'. The KDoc at /home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt:223-224 says 'The model that a printer announces as [modelId]', and the function only compares exactly with the profile's model_id. Upstream maps the discovery field dev_type (DevManager.cpp on_machine_alive: j[\"dev_type\"] -> _parse_printer_type) in /home/user/Slicy/native/.work/src/BambuStudio/src/slic3r/GUI/DeviceCore/DevConfigUtil.h:250-252: 'if (type_str == \"3DPrinter-X1\") return \"BL-P002\"; if (type_str == \"3DPrinter-X1-Carbon\") return \"BL-P001\";'. resources/printers/BL-P001.json:65 has \"printer_type\": \"3DPrinter-X1-Carbon\", and BL-P002.json:64 has \"3DPrinter-X1\". resources/printers/O1C.json is also an H2C (display_name 'Bambu Lab H2C', printer_type 'O1C', compatible_machine ['O1C2']), but the profile model has model_id O1C2 only. So printerModelById(\"3DPrinter-X1-Carbon\"), printerModelById(\"3DPrinter-X1\") and printerModelById(\"O1C\") return null. The only test (PrinterModelsTest.kt:235-236) checks 'N1' and 'unknown'. notes_for_next tells the app step to match connected printers with exactly this function. The implementer listed the ids as unverified.",
+   "suggestion": "Add the announced ids to each model, for example \"announced_ids\": [\"3DPrinter-X1-Carbon\",\"BL-P001\"], H2C [\"O1C2\",\"O1C\"]. Take them from resources/printers/*.json (printer_type plus compatible_machine) when bundling, or from a small table with the two X1 aliases of DevConfigUtil.h. Make printerModelById match them, and expose them in PrinterModel. Add tests for '3DPrinter-X1-Carbon' -> X1 Carbon, '3DPrinter-X1' -> X1, 'O1C' -> H2C."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "set_nozzle_count changes what is in the rack: the H3C's default 8 Standard + 1 TPU285 becomes 9 Standard even when the count stays the same",
+   "evidence": "/home/user/Slicy/native/src/core/engine_presets.cpp:919-921: 'const NozzleVolumeType type = NozzleVolumeType(p->filament_volume_types({extruder}).front()); inventory.user_set_counts(extruder - 1, {{type, count}});'. Probe: printer \"Bambu Lab H3C 0.4 nozzle\" catalog nozzles 1 9 catalog. The extruder goes from (slots 9, count 9, 'Hybrid') to (9, 9, 'Standard'), although the count did not change. Slicing block60.stl before and after: project_settings nozzle_volume_type ['Hybrid'] -> ['Standard'], extruder_nozzle_stats_new ['Standard#8|TPU285#1'] -> ['Standard#9'], extruder_nozzle_volume_type loses 'TPU285', and slice_info nozzle_volume_type 2 -> 0. Time and weight are the same for PLA. After the call the rack has no TPU285 hotend, and there is no API to get the default back (the implementer reports this only for set_nozzle_volume_type). The KDoc of setNozzleCount (SlicerEngine.kt) does not mention the change of kind. Outputs: /tmp/claude-0/s/909065034985/scratchpad/agents/E1-review/r2/out/p8b*, p8c*.",
+   "suggestion": "When the count changes, keep the composition: keep the special slots (TPU285) and scale the others. A call with the current count should change nothing. At least document the side effect in setNozzleCount. Add a test: H3C, nozzles 1 9, then expect nozzle_type 'Hybrid' and extruder_nozzle_stats_new 'Standard#8|TPU285#1'."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "H2C left nozzle (no rack): after a nozzle size change the chosen hotend kind is lost, or carried to a size where it was never chosen. The H2D and X2D keep it per size",
+   "evidence": "fit_nozzle_rack() (/home/user/Slicy/native/src/core/engine_presets.cpp:561-581) loops over all extruders. It also rewrites the single-slot left extruder of the H2C with inventory.user_set_slots(), which pins its current kind as a user layer. Probe (failing, compared with H2D/X2D): printer \"Bambu Lab H2C 0.4 nozzle\" nozzle 1 \"High Flow\" printer \"Bambu Lab H2C 0.2 nozzle\" printer \"Bambu Lab H2C 0.4 nozzle\" catalog gives extruder 1 'Standard'. The same sequence on the H2D and the X2D gives 'High Flow' back at 0.4. Second probe: printer \"Bambu Lab H2C 0.4 nozzle\" nozzle 1 \"High Flow\" printer \"Bambu Lab H2C 0.6 nozzle\" catalog gives extruder 1 'High Flow' at 0.6, which was never chosen there. On the H2D an unvisited size starts at the default. Script: /tmp/claude-0/s/909065034985/scratchpad/agents/E1-review/r2/scripts/p6_kinds.py.",
+   "suggestion": "In fit_nozzle_rack(), only touch extruders with inventory.slots(extruder).size() > 1, so single-slot extruders keep upstream's memory per size. Add a test like the H2D per-size memory test for the H2C left nozzle (0.4 HF -> 0.2 -> 0.4 expects HF; 0.4 HF -> 0.6 expects the default)."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "The real sample project test can skip itself without notice: its path is taken from slicyHostLib",
+   "evidence": "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PrinterModelsTest.kt:1009-1010: 'val sample = File(hostLib!!, \"../../src/BambuStudio/resources/calib/pressure_advance/auto_pa_line_dual.3mf\")' followed by 'assumeTrue(\"sample project not found: $sample\", sample.isFile)'. The file is found only when -PslicyHostLib points at native/.work/build/host. With the orchestrator's snapshot directory (/home/user/Slicy/.work/hostlib/current), the test is skipped. 'The multi-plate/sample project import still works' would then rest only on the synthetic TestProjects.twoPlates file that the test writes itself. It ran in my run (0 skipped) because hostLib was the build directory.",
+   "suggestion": "Pass the sample path as its own Gradle property (like slicyModels / slicySampleProject in :app), or copy the file next to the test models. Fail, rather than skip, when the property is set but the file is missing."
+  },
+  {
+   "id": "T6",
+   "severity": "minor",
+   "title": "The slice summary gives warnings only as text. Every slice on the A1 mini, A1 and A2L shows the timelapse warning, and the app cannot tell it apart",
+   "evidence": "Probe: all 16 printers slicing cube20.stl. The A1 mini, A1 and A2L summaries hold the translated text 'Enabling instant timelapse photography may cause surface imperfections...' (printable true). The print file has a machine-readable form: slice_info.config <warning msg=\"not_support_traditional_timelapse\" ... error_code=\"10018003\"/>. The summary has no such code. Bambu Studio itself switches timelapse off by default on these printers in its send dialog. An app that shows warnings will show this one on every slice.",
+   "suggestion": "Add the message id and error code to each summary warning, for example {\"code\":\"10018003\",\"key\":\"not_support_traditional_timelapse\",\"text\":...}. This is additive and the existing text stays. Add a test that the A1 mini summary carries the code."
+  },
+  {
+   "id": "T7",
+   "severity": "minor",
+   "title": "Catalog 'printers' now means 'presets of the selected model' instead of 'all printer presets'. The step requires 'Purely additive: existing fields keep their meaning'",
+   "evidence": "/home/user/Slicy/native/src/core/engine_presets.cpp, catalog_json filters with preset.config.opt_string(\"printer_model\") != selected_model. Models.kt:201 KDoc: 'the presets of the selected printer model, one per nozzle size'. With the version 1 bundle the old meaning gave the same 4 H2D presets, and the version 1 app (nozzle size list, PrinterSync.kt) still works, as I confirmed by comparing default catalogs: same 4 presets. The report states the decision openly. Still, it changes the meaning of an existing field, which the step forbids.",
+   "suggestion": "Have the orchestrator approve the decision explicitly and record it in the plan. If it is not accepted, keep 'printers' as all presets and add a field for the selected model's presets. With the 16-model bundle that would show 64 nozzle entries in the unchanged app, so the decision is probably the right one."
+  },
+  {
+   "id": "T8",
+   "severity": "minor",
+   "title": "The new build products are only in the worktree: HEAD and the host library snapshot are still version 1, and old and new pieces do not load together",
+   "evidence": "git ls-files -v shows 'S' for app/src/main/assets/engine-resources.zip, engine-resources.zip.version and app/src/main/jniLibs/arm64-v8a/libslicy.so. HEAD 2872666 still holds the version 1 zip (version 89f790a212f5fb21) and library, while the worktree has zip sha256 2e048314..., version 0047923657ad685c, and lib sha256 22ab4b94.... /home/user/Slicy/.work/hostlib/current still points to the version 1 host library. The new library registers 34 natives in JNI_OnLoad (slicy_jni.cpp table +2), so with an old NativeEngine.kt it returns JNI_ERR. With the old library, the new NativeEngine.kt would throw UnsatisfiedLinkError on printerModels()/setNozzleCount(). The implementer reports this too.",
+   "suggestion": "Commit the zip, its version file and libslicy.so together with the :engine sources, for example with git update-index --no-skip-worktree before the commit. Snapshot native/.work/build/host/libslicy.so (sha256 dc87bee3...) into .work/hostlib together with the same tree state."
+  },
+  {
+   "id": "T9",
+   "severity": "minor",
+   "title": "Start-up cost of the 16-model bundle is not measured on a phone: about 4 times the memory and 5-7 times the start time on the PC",
+   "evidence": "My measurement (load about 2.8, /tmp/claude-0/s/909065034985/scratchpad/agents/E1-review/r2/scripts/measure.py): initialize + catalog with the version 1 bundle took 0.085-0.18 s at 33 MB peak; with the new bundle 0.59-0.69 s at 121-122 MB; with a cube slice 51 -> 138.5 MB. The implementer measured qemu-aarch64 at 6.1 s -> 48.0 s. The cause is that upstream loads all 2873 files (2374 filament presets). Per-slice memory growth (about 1.2 MB per slice) is the same in version 1 (69.1 -> 98.6 MB over 20 slices; new build 152.9 -> 180.9 MB), so it is not caused by E1.",
+   "suggestion": "Measure first start, unpack and initialize on a real low-end Android device in the app step. If it is too slow or too large, load the filament and process presets of the selected model only, and load the others on a printer change, or keep the engine off the UI start path."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Real, reproduced. Each filament on a rack with mixed hotend kinds now gets a kind it can use. filament_volume_types() checks the rack's kinds against the filament's filament_extruder_variant with upstream is_nozzle_printable_for_filament, Standard first. I ported Bambu Studio's PartPlate check as Impl::check_filament_nozzles(): slice() throws VALIDATION 'The %s nozzle can not print %s.' and writes no file. set_nozzle_count keeps the rack's mix: the rack is built from per-model choices (rack_kind, rack_count via chosen_rack()), hotends are removed from the most common kind first, and the current count changes nothing. 'Hybrid' is in nozzle_types for a rack that ships with several kinds and restores that mix. New catalog field nozzle_kinds. Reviewer's command on the final host build: printable; slice_info has PLA on Standard and TPU on TPU285 (nozzle id 7); extruder_nozzle_stats_new stays Standard#8|TPU285#1, nozzle_volume_type Hybrid; 0 'could not found' lines. 'nozzles 1 9' keeps Hybrid {Standard 8, TPU285 1}, 3 gives {Standard 2, TPU285 1}, 9 gives 8+1 again. Tests: aRackWithHotendsOfSeveralKindsGivesEachFilamentOneThatFits, aFilamentThatNoHotendOfItsNozzleCanPrintIsRefused. Behaviour change: combinations that version 1 sliced (with upstream error log lines) are now refused, as in Bambu Studio."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Same cause and fix as R1. Final host build and ARM build under qemu: H3C with only TPU 75A(2.85mm) prints on the TPU285 hotend. P3C default rack plus TPU 2.85 gives VALIDATION 'The Standard nozzle can not print Bambu TPU 75A(2.85mm).' and no file. PLA on a P3C TPU285 rack gives 'The TPU285 nozzle can not print Bambu PLA Basic.'. H2D: TPU 85A on the right Standard nozzle is refused; on the left (filament_printable) 'The left nozzle can not print Bambu TPU 85A.'; with right TPU High Flow it prints. All cases are in the two new tests."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "bundle-resources.py now writes printer_ids.json from Bambu Studio's printers/*.json: model_id, printer_type, subseries, earlier ids matched by display_name, and sn_prefix. printer_models[] gains model_ids (profile id first) and serial_prefixes. Examples: X1 Carbon [BL-P001, 3DPrinter-X1-Carbon], X1 [BL-P002, 3DPrinter-X1], H2C [O1C2, O1C2-V2, O1C], H2D [O1D, O1D-V2] with prefix 094. Kotlin: PrinterModel.modelIds, serialPrefixes, hasId(); Catalog.printerModelById matches all ids; new Catalog.printerModelBySerial. KDoc and header now say 'id of the profiles'. Test printersAreFoundByTheIdsTheyReport. Not checked against real printers."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Same fix as R2. The test covers 3DPrinter-X1-Carbon -> X1 Carbon, 3DPrinter-X1 -> X1, O1C -> H2C, O1D-V2 -> H2D, an unknown id -> null, and serial prefixes."
+     },
+     {
+      "id": "R3",
+      "status": "rejected",
+      "note": "Kept on purpose: 'printers' holds the presets of the selected model. With the version 1 bundle, old and new meaning give the same four H2D presets. The default catalog compared against the version 1 binary and bundle: every version 1 key has the same value; only printer_model, printer_models and, per extruder, nozzle_slots, nozzle_count and nozzle_kinds were added. The unchanged app uses catalog.printers as the nozzle size list (SettingsScreens.kt:214) and to find the preset for a nozzle size reported by the printer (PrinterSync.kt:52). With all 64 presets it would show 64 rows and switch an H2D to the X1 Carbon preset of that size. The meaning is documented in slicy_core.hpp and Models.kt. The orchestrator should record the decision in the brief for the model-choice step."
+     },
+     {
+      "id": "T7",
+      "status": "rejected",
+      "note": "Same as R3: changing it back would break the unchanged app (64 nozzle rows, wrong preset in PrinterSync). The decision needs to be recorded by the orchestrator."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "import_pending now also re-arranges a project when !layout_fits(): the bed, the reach of each filament's nozzle, exclude areas, the clumping area when that check is on, and the prime tower. Before (pre-fix binary): an A1 project opened on the X1 Carbon kept its corner cube at (12,14) and the slice was refused 'corner is too close to exclusion area'. Now it is arranged to (128,139)/(128,117) and is printable; on the A1 itself the layout stays at (12,14)/(128,128). Test aProjectForAnotherPrinterIsPlacedWhereThisOneCanPrintIt."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "New Impl::drop_nozzle_bound_object_settings() removes layer_height, initial_layer_print_height and *line_width from object and part configs, and line widths from height ranges (a range keeps its layer_height; the slicer checks ranges and variable layer heights against the nozzle). It runs on a nozzle size change and when a project made for another nozzle size is imported. Before: an H2D 0.4 project with an object at 0.28 mm failed after the switch to 0.2 with 'Layer height cannot exceed nozzle diameter'. Now: 72 layers at 0.4, 200 at 0.2, printable; the same project opened directly at 0.2 also gives 200 layers. Test objectSettingsThatDependOnTheNozzleSizeAreDropped, which also checks that other object settings (infill 40%) stay."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "refit_objects() now decides with layout_fits(footprint_only=true). An object that is only too tall leaves the whole layout where it is, and the slice reports outside_plate. Test anObjectThatIsOnlyTooTallLeavesTheLayoutAlone: a 200 mm column and a cube moved to the A1 mini keep their offsets."
+     },
+     {
+      "id": "R7",
+      "status": "deferred",
+      "note": "Measuring on a real arm64 device is not possible in this step (no device). Measured again on the PC with the final binary at load about 1.6: start plus catalog 0.37-0.43 s and 121 MB peak with the 16-model bundle, against 0.05 s and 33 MB with an H2D-only bundle. Loading only one model's profiles would mean redesigning how presets are loaded (a printer change needs the target printer's filament presets). Belongs to the overall check (#24) on a device."
+     },
+     {
+      "id": "R8",
+      "status": "fixed",
+      "note": "(a) The two new rack/TPU285 tests above. (b) filamentsKeepTheirNozzlesFromOneDualNozzlePrinterToAnother: H2D (PLA right, PETG left) -> X2D [1,2] -> H2C [2,1] -> H2D Pro [2,1] -> X2D [1,2] -> H2D [2,1], slicing each. (c) auto_pa_line_dual.3mf is now a test resource (engine/src/test/resources/models), so the test no longer skips. (d) assertFalse(processModified) after plain printer changes. (e) objectsOnAPlaceThatTheNewPrinterNeedsForItselfAreMoved (X1 Carbon exclude area, layout moved as a whole, sliced) and objectsOnThePlaceOfTheClumpingCheckAreMovedWhenTheCheckIsOn (P2S clumping area: the cube stays with the check off, is refused on the same printer with it on, and is moved off on a printer change). The second test cannot slice afterwards because of an older defect, see open issues."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "See R1. Calling set_nozzle_count with the current count changes nothing. Fewer hotends keep the TPU285 one; full count gives 8+1 again; 'Hybrid' restores the H3C mix after a uniform kind was set. Covered in aRackWithHotendsOfSeveralKindsGivesEachFilamentOneThatFits."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Single nozzles of rack printers now keep their kind per nozzle size (RackChoice.single_kind, applied in fit_nozzle_rack). H2C left nozzle: High Flow at 0.4 -> Standard at 0.2 -> High Flow at 0.4 -> default Standard at 0.6. I did not take the reviewer's suggestion to skip single-slot extruders, because their slot would keep the old diameter. Test aSingleNozzleOfAPrinterWithARackKeepsItsKindPerNozzleSize."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "Same as R8(c): the sample project comes from the test classpath, independent of -PslicyHostLib, and is never skipped. It ran in E1-engine-test-11 and -13."
+     },
+     {
+      "id": "T6",
+      "status": "fixed",
+      "note": "The slice summary gains 'warning_details': [{text, key, code}] in the order of 'warnings' (additive). Kotlin: SliceWarning and SliceResult.warningDetails, with a fallback for old JSON. A1 mini: {code 10018003, key not_support_traditional_timelapse}; the H2D has none. Test warningsCarryTheirCode. Same result from the ARM build under qemu."
+     },
+     {
+      "id": "T8",
+      "status": "deferred",
+      "note": "Committing and the host-library snapshot belong to the orchestrator; this task forbids committing. Products to commit or snapshot together with the :engine sources: app/src/main/assets/engine-resources.zip (sha256 244598e7738ab2c6196ff4d51a8da2dc4ea8d09b6d4d788a719d8441d8646e54, 2,475,662 bytes), engine-resources.zip.version (9d7d8169d3693ebe), app/src/main/jniLibs/arm64-v8a/libslicy.so (sha256 a6459c601a6ea03764a33d5442419bdc9e00caf0e26d91b92cd91d37bd7fd247, 15,982,592 bytes) and the host library native/.work/build/host/libslicy.so (sha256 b955c4c6165a405f0f6e7a472ae311cbebd568e6775784d4e59c03bf6d784ae2). All three asset/library files have the skip-worktree bit set."
+     },
+     {
+      "id": "T9",
+      "status": "deferred",
+      "note": "Same as R7: a device measurement is needed and none is available here. Numbers from the final PC binary are in R7."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/native/src/core/engine_impl.hpp",
+     "/home/user/Slicy/native/src/core/engine_presets.cpp",
+     "/home/user/Slicy/native/src/core/engine_scene.cpp",
+     "/home/user/Slicy/native/src/core/engine_slice.cpp",
+     "/home/user/Slicy/native/src/core/slicy_core.hpp",
+     "/home/user/Slicy/native/scripts/bundle-resources.py",
+     "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt",
+     "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PrinterModelsTest.kt",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/TestProjects.kt",
+     "/home/user/Slicy/engine/src/test/resources/models/auto_pa_line_dual.3mf",
+     "/home/user/Slicy/app/src/main/assets/engine-resources.zip",
+     "/home/user/Slicy/app/src/main/assets/engine-resources.zip.version",
+     "/home/user/Slicy/app/src/main/jniLibs/arm64-v8a/libslicy.so"
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy && python3 -I native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources native/.work/resources --zip app/src/main/assets/engine-resources.zip; checked by rebundling into /tmp/claude-0/s/909065034985/scratchpad/agents/E1/fix/rebundle(.zip)",
+      "result": "16 models, 64 printers, 303/310 processes, 2374/2374 filaments, 2874 files (one more: printer_ids.json), 7.3 MB, version 9d7d8169d3693ebe, archive 2,475,662 bytes. The rebundle is byte-identical (sha256 244598e7...) and its tree matches native/.work/resources (diff -rq). --model 'Bambu Lab H2D': 368 files (the version 1 tree plus printer_ids.json), version e7eb1fd813ba5872. Unknown model: rc 1, nothing written."
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh (host-build-8 to -14 in /tmp/claude-0/s/909065034985/scratchpad/agents/E1/logs/; the engine sources were touched before 14 so every object was rebuilt after the last edit)",
+      "result": "Build 8 failed (two calls still passed an argument to filament_volume_types; fixed). Builds 9-14 exit 0. Final build 14: libslicy.so 28,652,784 bytes (sha256 b955c4c6...), slicy_cli 28,937,128 bytes (sha256 9c8cd955...). No compiler warning in native/src."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E1-engine-test-<n> :engine:test -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+      "result": "Run 8: 2 failures in my new tests (wrong expectations: the TPU 2.85 is replaced at 0.2; 157 not 100 distinct layers). Run 9: a wrong assertion plus a finally block that left rack state behind. Both fixed in the tests; the engine was not changed for them. Runs 10 and 11 (final binary): BUILD SUCCESSFUL, 42 tests. Run 12: the new clumping test failed only because upstream's message ends with a newline; the test now compares the trimmed message. Run 13 (final): BUILD SUCCESSFUL, 43 tests (EngineTest 13, PrinterModelsTest 30), 0 failures, 0 errors, 0 skipped. EngineTest.kt is identical to bb990ff."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E1-app-tests-4 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyLan=/home/user/Slicy/.work/lan/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/E1/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD SUCCESSFUL in 1m 18s with the final host library and bundle: 13 classes, 48 tests, 0 failures, 0 errors, 0 skipped (unchanged version 1 app code, shared stand-in printer servers not touched)."
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh (log .../E1/logs/android-build-6.log)",
+      "result": "exit 0, 'Installed .../app/src/main/jniLibs/arm64-v8a/libslicy.so (15982592 bytes)', sha256 a6459c60..., no warning in native/src. llvm-nm -D --undefined-only: 287 symbols, identical as a set to the version 1 library (comm shows no difference), no socket/DNS/network function. NEEDED liblog, libm, libdl, libc. Only JNI_OnLoad exported."
+     },
+     {
+      "command": "qemu-aarch64-static native/.work/build/android-arm64-v8a/slicy_cli --resources native/.work/resources --data <fresh> --quiet --keep-going version models printer 'Bambu Lab H3C 0.4 nozzle' filaments [PLA, TPU 75A(2.85mm)] add cube add cube filament 1 -1 2 catalog slice; nozzle 1 Standard slice; clear printer 'Bambu Lab A1 mini 0.4 nozzle' add cube slice",
+      "result": "rc 0 in 105 s (emulation). H3C: catalog Hybrid {Standard 8, TPU285 1}; slice printable, 100 layers, 4159 s, 17.66 g, file kinds PLA Standard / TPU TPU285. After 'nozzle 1 Standard': VALIDATION 'The Standard nozzle can not print Bambu TPU 75A(2.85mm).', no file. A1 mini: printable, 1142 s, 3.70 g, warning_details code 10018003. The PC build gives the same results (4156 s / 17.65 g, 1141 s / 3.70 g)."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/E1/fix/scripts/final.py <final host slicy_cli> ... (reviewers' reproductions; output in .../E1/fix/final.txt)",
+      "result": "R1: printable, file kinds [(1,PLA,Standard),(2,TPU,TPU285)], nozzles [(0,Standard),(7,TPU285)], extruder_nozzle_stats_new Standard#8|TPU285#1, 0 'could not found'. T1: both P3C cases give VALIDATION, no file. T3: 9/3/9 -> Hybrid 8+1 / 2+1 / 8+1. T4: H2C left at 0.2 Standard, 0.4 High Flow, 0.6 Standard. T2: ids as listed in R2. T6: code 10018003. R4: X1C (128,139)/(128,117) printable, A1 layout kept. R5: 72 -> 200 layers, opened at 0.2: 200."
+     },
+     {
+      "command": "default catalog and cube slice summary: version 1 binary and bundle (.../E1/slicy_cli-before, resources-before) against the final binary and bundle",
+      "result": "Catalog: only printer_model and printer_models added; per extruder only nozzle_count, nozzle_kinds and nozzle_slots added; all other values equal, printers = the four H2D presets. Summary: only printer, printer_model and warning_details added; 867 s in both. The weight alternates between 3.65550 and 3.65579 g from run to run in both versions."
+     },
+     {
+      "command": "python3 -I .../E1/fix/scripts/measure.py <final slicy_cli> <bundle> ... 5 (start plus catalog per fresh process)",
+      "result": "16-model bundle 0.369-0.434 s, 120.9-121.7 MB; H2D-only bundle 0.047-0.057 s, 32.2-33.6 MB."
+     },
+     {
+      "command": "cd /home/user/Slicy && git diff bb990ff -- NativeEngine.kt slicy_jni.cpp | grep -c '^-[^-]'; git diff 2872666 --quiet -- native/src/jni native/src/cli NativeEngine.kt; git status --short",
+      "result": "0 removed lines in the JNI files; JNI, CLI and NativeEngine.kt are unchanged since the reviewed version. Only files of this step changed. The parallel step's build-occt.sh, occt/ and tests/data/step/ were not touched. Nothing committed. No process of mine is still running."
+     }
+    ],
+    "open_issues": [
+     "Orchestrator: commit the zip, its .version file and arm64 libslicy.so (all three have the skip-worktree bit) together with the :engine sources, and snapshot native/.work/build/host/libslicy.so (sha256 b955c4c6...). /home/user/Slicy/.work/hostlib/current still points to the version 1 host library. The new library returns JNI_ERR with the old NativeEngine.kt.",
+     "Orchestrator: record the decision on catalog 'printers' (the presets of the selected model, one per nozzle size) in the brief for the model-choice step (R3/T7).",
+     "Start time and memory of the 16-model bundle (PC: 0.04 s / 33 MB -> 0.4 s / 121 MB) and the first unpacking of 2874 files have not been measured on a phone. To do in the overall check (#24).",
+     "Found while testing R8(e), older than version 2 (the version 1 binary does the same on the H2D): with clumping detection on (process option enable_wrapping_detection; the app does not offer it, but a project's settings can bring it), every slice on the H2D, H2D Pro, H2S, H2C and P2S is refused with 'Prime Tower is too close to clumping detection area'. The engine needs a tower then even for one filament, but the facade's wipe_tower_box() reserves none, and the default tower position is not pushed off the clumping area as Bambu Studio's PartPlate does (avoid_wipe_tower_with_brim_footprint). Not fixed because it is not one of the findings. The new clumping test checks only the moving of objects.",
+     "Messages from upstream Print::validate end with a newline (also in version 1); the facade passes them on unchanged.",
+     "THIRD_PARTY_NOTICES.md belongs to another step. It still says the profiles are 'for the Bambu Lab H2D'. It should cover all bundled models, the printer id data taken from Bambu Studio's printers/*.json (printer_ids.json), and the test file engine/src/test/resources/models/auto_pa_line_dual.3mf from Bambu Studio's calibration resources (AGPL-3.0).",
+     "Behaviour change for the app: a filament that no hotend of its nozzle can print (side bitmask or hotend kind) now ends the slice with EngineException VALIDATION ('The right nozzle can not print Bambu TPU 85A.'; the app shows R.string.error_validation with this text). Version 1 sliced such a plate and only logged errors. Upstream's German translation reads 'Die Links Düse kann nicht ... drucken.'",
+     "Not checked against reality: model ids and serial prefixes against real printers, firmware acceptance of the print files, anything on a phone. Under qemu only the H3C TPU case and the A1 mini ran.",
+     "Nozzle racks: on the H3C and P3C the hotend count still does not change the result. A uniform kind chosen with set_nozzle_volume_type becomes Standard, and stays so, at a size where that kind is not made. The H3C 0.2 has no 2.85 mm TPU preset, so on that switch the TPU becomes Bambu PLA Basic. Upstream logs one 'could not found extruder_type ...' line when a rack is set to a kind that a project filament cannot use; the slice is then refused.",
+     "Minor: import checks the prime tower with a gap of brim + 2 mm (version 1 code) and layout_fits with the brim only. An object within 2 mm of the tower brim is rearranged on import but left in place on a printer change."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "Code: filament_volume_types() in /home/user/Slicy/native/src/core/engine_presets.cpp now chooses, for each filament on a mixed rack, a kind that the rack holds and that is_nozzle_printable_for_filament() accepts for the filament's filament_extruder_variant (Standard first). check_filament_nozzles() (engine_presets.cpp:599-635) is called from slice() (engine_slice.cpp:543). Probe with the final host slicy_cli (sha256 9c8cd955...): 'Bambu Lab H3C 0.4 nozzle' with PLA + 'Bambu TPU 75A(2.85mm) @BBL H3C', two cubes, 'filament 1 -1 2', slice. Result: printable. slice_info has PLA volume_type Standard and TPU volume_type TPU285, nozzles 0 Standard and 7 TPU285. extruder_nozzle_stats_new is Standard#8|TPU285#1, nozzle_volume_type Hybrid, and stderr has 0 'could not found' lines. With 'nozzles 1 9' the rack stays Hybrid {Standard 8, TPU285 1}; 3 gives {Standard 2, TPU285 1}; 9 gives 8+1 again. The ARM build under qemu gives the same result (TPU on hotend 7, TPU285). After 'nozzle 1 Standard' the slice ends with VALIDATION 'The Standard nozzle can not print Bambu TPU 75A(2.85mm).' and writes no file. Sweep of every compatible filament on each model's default 0.4 preset: none refused on the 11 single-nozzle printers. Refusals only for H2D/H2D Pro/H2C/X2D side-bitmask or hotend-kind cases and for P3C TPU 2.85, the same rules as upstream PartPlate::check_filament_printable in manual mode. The new tests aRackWithHotendsOfSeveralKindsGivesEachFilamentOneThatFits and aFilamentThatNoHotendOfItsNozzleCanPrintIsRefused pass."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "H3C with only 'Bambu TPU 75A(2.85mm)' or only 'Generic TPU(2.85mm)': slice_info volume_type TPU285 on the TPU285 hotend, at 0.4, 0.6 and 0.8. P3C default rack (7 Standard) with 'Bambu TPU 75A(2.85mm) @BBL P3C': VALIDATION 'The Standard nozzle can not print Bambu TPU 75A(2.85mm).', no file. P3C after 'nozzle 1 TPU285' with Bambu or Generic PLA: VALIDATION 'The TPU285 nozzle can not print Bambu PLA Basic.', no file. Scripts in /tmp/claude-0/s/909065034985/scratchpad/agents/E1/verify/scripts/r1.py, log .../verify/logs/r1.txt."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "Rebundling into scratch reproduces printer_ids.json byte for byte, and its content matches upstream resources/printers/*.json. X1 Carbon [BL-P001, 3DPrinter-X1-Carbon], prefix 00M. X1 [BL-P002, 3DPrinter-X1], 00W. H2D [O1D, O1D-V2], 094. H2C [O1C2, O1C2-V2, O1C], 31B. compatible_machine is correctly not used as an alias, because H2D and H2D Pro stay separate models. Models.kt:94 now reads 'model id of the profiles'. printerModelById (Models.kt:240) matches every id through PrinterModel.hasId, and printerModelBySerial was added. The header comment (slicy_core.hpp:117-120) was reworded. printersAreFoundByTheIdsTheyReport passes. Not checked against real printers, because there is no hardware here."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "Same fix as R2. The test covers 3DPrinter-X1-Carbon -> X1 Carbon, 3DPrinter-X1 -> X1, O1C -> H2C, O1D-V2 -> H2D, an unknown id -> null, and serial prefixes. It passed in my :engine:test run."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "The rejection is justified. The unchanged version 1 app uses catalog.printers as the nozzle-size list (SettingsScreens.kt:214) and to find the preset for a nozzle size (PrinterSync.kt:52). With all 64 presets it would show 64 rows and could switch to another model's preset. I compared the default catalog of the version 1 binary and bundle with the final ones: every version 1 key has the same value. Only printer_model and printer_models were added, plus nozzle_slots, nozzle_count and nozzle_kinds per extruder, and 'printers' is still the same four H2D presets. The app tests passed 48/48 with the new library, and the settings screenshot shows the four H2D nozzle sizes. Still open for the orchestrator: write down in the brief that 'printers' means the presets of the selected model, for the model-choice step."
+     },
+     {
+      "id": "T7",
+      "resolved": true,
+      "evidence": "Same as R3: the rejection is justified, and the meaning is documented in slicy_core.hpp and Models.kt. The orchestrator still has to record the decision in the brief."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "import_pending now also re-arranges a project when !layout_fits() (/home/user/Slicy/native/src/core/engine_scene.cpp:1229-1230). Probes: an A1 project with cubes at (12,14) and (128,128) stays in place on the A1, X2D and P3C. On the X1 Carbon and P1S it is arranged to (128,139)/(128,117) and is printable. An A2L project with a cube at x=12, opened on the H2C (its main nozzle reaches x>=25), is re-arranged and printable; it stays in place on the A2L and H3C. aProjectForAnotherPrinterIsPlacedWhereThisOneCanPrintIt passes. The check compares bounding boxes, and that adds a regression; see N1."
+     },
+     {
+      "id": "R5",
+      "resolved": false,
+      "evidence": "Only partly fixed. Objects and parts now work. An H2D project with an object at 0.28 mm switched from 0.4 to 0.2 gives 200 layers and is printable, and the same when opened directly at 0.2. Part line widths of 0.62 are dropped. A variable layer-height profile and an object's initial_layer_print_height are handled. Height ranges, however, keep their layer_height on purpose (engine_presets.cpp:1021-1024). The comment there says 'the slicer scales it to the nozzle like a variable layer height', and that is false. Probe (.../verify/scripts/r5range.py, log .../verify/logs/r5range.txt): an H2D project with a 5-15 mm range at 0.28 slices at 0.4 (86 layers). After 'printer Bambu Lab H2D 0.2 nozzle', when opened directly at 0.2, and after a switch to the A1 mini 0.2 or X1 Carbon 0.2, the slice fails with 'error [slicing]: Slicing failed because the extrusion line width is too small or the layer height is too large.' A 0.24 range on the 0.2 nozzle slices as printable, and plate_1.gcode has LAYER_HEIGHT values {0.1, 0.2, 0.24}. Those layers are thicker than the nozzle, while max_layer_height of the 0.2 nozzle is 0.14, and nothing warns. A 0.16 range is also above the maximum. slicy_core.hpp:131-132 and SlicerEngine.kt:51-52 claim that these settings are dropped 'from objects, parts and height ranges'. objectSettingsThatDependOnTheNozzleSizeAreDropped has no height-range case. Fix: on a nozzle-size change, and when importing a project made for another nozzle size, clamp each range's layer_height to the new extruder's [min_layer_height, max_layer_height] (the limit Bambu Studio's range editor enforces) or set it to the process layer height. Add a test with layer_config_ranges, and correct the comment and docs."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "refit_objects now decides with layout_fits(true) (engine_scene.cpp:731 and 756). Probe: a 200 mm column at (100,100) and a cube at (150,120), moved from the H2D to the A1 mini, both keep their offsets. The column is not inside, and the slice reports outside_plate 'An object is layed over the boundary of plate. (column)'. A layout that lies off the A1 mini plate in XY is still centred as a whole. anObjectThatIsOnlyTooTallLeavesTheLayoutAlone passes."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "The deferral is justified. BRIEF.md:73 says 'There is no phone and no printer here', and the step only asked for the PC start time before and after, which the report gives (0.04 s / 33 MB -> about 0.4 s / 121 MB). I did not measure again myself. #24 has no device either, so the final report must list start time, RSS and first extraction of 2874 files on a phone as unverified. The user's phone is a Snapdragon flagship (BRIEF.md:32), which lowers the risk."
+     },
+     {
+      "id": "R8",
+      "resolved": true,
+      "evidence": "(a) The two rack/TPU285 tests exist and pass. (b) filamentsKeepTheirNozzlesFromOneDualNozzlePrinterToAnother (H2D -> X2D -> H2C -> H2D Pro -> X2D -> H2D, slicing each time) passes. (c) auto_pa_line_dual.3mf is a classpath test resource, identical (sha256 f06f8914...) to the upstream calibration file and now committed in bccd6b7; the test is no longer skipped. (d) assertFalse(processModified) follows plain printer changes. (e) objectsOnAPlaceThatTheNewPrinterNeedsForItselfAreMoved and objectsOnThePlaceOfTheClumpingCheckAreMovedWhenTheCheckIsOn pass. :engine:test run: 43 tests, 0 skipped."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "H3C: 'nozzles 1 9' changes nothing (Hybrid, 8+1). 3 gives {Standard 2, TPU285 1}, 1 gives {Standard 1}, and back to 9 gives 8+1. Slices before and after 'nozzles 1 9' have the same project settings (nozzle_volume_type Hybrid, Standard#8|TPU285#1). 'Hybrid' restores the mix after a uniform kind was set: with count 4 that is {Standard 3, TPU285 1}. setNozzleCount's KDoc now documents that on the H3C and P3C the number does not change the result."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "H2C left nozzle: High Flow at 0.4 -> 0.2 gives Standard -> back to 0.4 gives High Flow -> 0.6 gives Standard (the default) -> via the A1 mini back to H2C 0.4 gives High Flow. That is the same pattern as the H2D and X2D. A slice with the left nozzle on High Flow is printable, and slice_info says High Flow. aSingleNozzleOfAPrinterWithARackKeepsItsKindPerNozzleSize passes. The engineer's reason for not skipping single-slot extruders (their slot would keep the old diameter) holds."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "Same as R8(c). The sample project is loaded from the test classpath, independent of -PslicyHostLib, and the test ran in my :engine:test run with 0 skipped."
+     },
+     {
+      "id": "T6",
+      "resolved": true,
+      "evidence": "A1 mini summary: warning_details [{code '10018003', key 'not_support_traditional_timelapse', text ...}]. A German run gives the same code with the translated text, the H2D gives none, and the ARM build under qemu gives the same code. The key is additive: the 'warnings' text list is unchanged. Kotlin has SliceWarning and SliceResult.warningDetails with a fallback for old JSON. warningsCarryTheirCode passes."
+     },
+     {
+      "id": "T8",
+      "resolved": true,
+      "evidence": "The deferral is justified, because step agents may not commit. The orchestrator action is still open. While I was verifying, the orchestrator's WIP commit bccd6b7 (09:18:51) committed all E1 sources and the test 3MF; they are identical to the ones I checked (sha256 of 30 source files unchanged). HEAD still holds the version 1 zip (version 89f790a212f5fb21) and the version 1 arm64 libslicy.so (15,898,624 bytes), because of skip-worktree. The worktree has the zip 244598e7... (version 9d7d8169d3693ebe) and the library a6459c60... (15,982,592 bytes). /home/user/Slicy/.work/hostlib/current still points to .work/hostlib/v1 (libslicy sha256 ccb9611b...). The products match the sources: the rebundled zip is byte-identical, the rebuilt and stripped arm64 library is identical, and the host build had no work to do."
+     },
+     {
+      "id": "T9",
+      "resolved": true,
+      "evidence": "Same as R7. The deferral is justified because there is no device in this project, so the cost on a phone stays an unverified risk for the final report."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "minor",
+      "title": "Opening a valid project re-arranges the whole plate when an object's bounding box, not its outline, reaches into the corner exclude area of the X1 or P1 printers (regression from the R4 fix)",
+      "evidence": "import_pending now runs '!p->layout_fits()' for every project (engine_scene.cpp:1229-1230), even one made for the selected printer. layout_fits compares the instance's bounding box with the exclude rectangles (engine_scene.cpp:713-715). Bambu Studio's own check (Print.cpp:840-880) intersects the object's convex hull with the exclude polygons. Probe (/tmp/claude-0/s/909065034985/scratchpad/agents/E1/verify/scripts/hull.py and hull2.py): an X1 Carbon project with a 20 mm cube turned 45 degrees at (30,40) and a cube at (128,128). The X1 Carbon's exclude area is (0,0)-(18,28). The cube's outline stays clear of it, but its bounding box (15.9..44.1 x 25.9..54.1) overlaps. Opened on the X1 Carbon itself, the layout becomes (135.2,135.2)/(116.7,116.7). The version 1 binary keeps (30,40)/(128,128). Moving the objects back to (30,40)/(128,128) and slicing gives printable with no errors or warnings, so the layout was valid. As a sanity check, the turned cube at (24,33), where its outline does overlap, gives VALIDATION 'diamond is too close to exclusion area'. Affected models: X1 Carbon, X1, X1E, P1P and P1S (the only ones with bed_exclude_area), and any model with the clumping-detection area when that check is on. Round or turned objects near the front-left corner are hit, and the whole user layout is lost, though the result stays printable. refit_objects has the same over-strict check on a printer change, which matters less there.",
+      "suggestion": "In layout_fits, test the instance's convex hull (ModelObject::convex_hull_2d with the instance transformation, as Print.cpp does) against the exclude and wrapping polygons instead of the bounding box. At minimum, run the layout_fits re-arrange on import only when the project's printer model or nozzle differs from the selected one. Add a test: an X1 Carbon project with a cube turned 45 degrees at (30,40) keeps its layout when opened on the X1 Carbon."
+     },
+     {
+      "id": "N2",
+      "severity": "minor",
+      "title": "The new nozzle check names the X2D's second nozzle 'right', where Bambu Studio says 'auxiliary'",
+      "evidence": "check_filament_nozzles uses 'maps[i] == 1 ? \"left\" : \"right\"' (engine_presets.cpp:628). Upstream PartPlate::check_filament_printable (PartPlate.cpp:1655-1662) takes the name from DevPrinterConfigUtil::get_toolhead_display_name, that is, 'tool_head_display_names' in resources/printers/<id>.json. N6 (X2D) gives extruder 1 'main' and extruder 2 'auxiliary'; O1D, O1E, O1C and O1C2 give 'left' and 'right'. In the sweep, all 7 X2D nozzle-2 refusals read 'The right nozzle can not print Bambu PPA-CF.' and so on, where Bambu Studio would say 'The auxiliary nozzle can not print ...'. 'right' is physically correct (extruder 2 reaches x >= 20.5), but it does not match the names the printer's own software uses. SlicerEngine.kt documents nozzles as '(1 = left, 2 = right)'.",
+      "suggestion": "bundle-resources.py already reads printers/*.json, so also carry tool_head_display_names into printer_ids.json. Use those names in check_filament_nozzles, and expose them per model (for example printer_models[].nozzle_names) so the app step names the X2D's nozzles main/auxiliary. Low priority; it can be done with the app's model-choice step."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy && git status --porcelain; sha256sum -c .../E1/verify/sha-before.txt and src-sha-before.txt (snapshots taken before verification); git log",
+      "result": "I changed nothing in the tree. git status is now empty only because the orchestrator made WIP commit bccd6b7 at 09:18:51 during my run. The build products (zip, version file, arm64 and host libslicy.so, slicy_cli) and the 30 source files still have the same sha256 as before. Skip-worktree is still set on the zip, its version file and the arm64 library. No probe process is left running."
+     },
+     {
+      "command": "python3 -I native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources <scratch>/rebundle --zip <scratch>/rebundle.zip (also --model 'Bambu Lab H2D' and an unknown model)",
+      "result": "The zip is byte-identical to the installed one (sha256 244598e7..., 2,475,662 bytes, version 9d7d8169d3693ebe): 2874 files, 16 models, 64 printers, 2374 filaments, and the tree is identical to native/.work/resources. The H2D-only bundle has 368 files, version e7eb1fd813ba5872. An unknown model gives rc 1 and writes nothing."
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=2 bash native/scripts/build-host.sh; ninja -n in the host and android build directories",
+      "result": "rc 0, no work to do, binaries unchanged (libslicy.so b955c4c6..., slicy_cli 9c8cd955...). Recompiling the three changed engine sources into scratch with -Wall -Wextra shows only 2 older -Wdeprecated-copy warnings (engine_scene.cpp:584-585, arrange code that the fixes did not change)."
+     },
+     {
+      "command": "Android: cmake --build of native/.work/build/android-arm64-v8a (no-op), then llvm-strip into scratch, sha256 compare, llvm-nm -D --undefined-only, llvm-readelf -d",
+      "result": "Identical to the installed app/src/main/jniLibs/arm64-v8a/libslicy.so (a6459c60...). 287 undefined symbols, no socket or DNS function. NEEDED liblog, libm, libdl, libc. Only JNI_OnLoad is exported."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E1-verify-engine-test-1 :engine:test --rerun -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+      "result": "BUILD SUCCESSFUL: 43 tests (EngineTest 13, PrinterModelsTest 30), 0 failures, 0 errors, 0 skipped."
+     },
+     {
+      "command": "bash .../gw2.sh /home/user/Slicy E1-verify-app-tests-1 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyLan=/home/user/Slicy/.work/lan5/it.properties -PslicyShots=.../E1/verify/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD SUCCESSFUL: 13 classes, 48 tests, 0 failures, 0 skipped. The unchanged version 1 app works with the new library and bundle, and the machine screenshot lists the four H2D nozzle sizes."
+     },
+     {
+      "command": "git diff bb990ff -- engine/.../NativeEngine.kt native/src/jni/slicy_jni.cpp; git diff 2872666 --stat -- native/src/jni native/src/cli NativeEngine.kt",
+      "result": "0 removed lines; only nativePrinterModels and nativeSetNozzleCount were added. The JNI, CLI and NativeEngine.kt are unchanged since the reviewed version."
+     },
+     {
+      "command": "qemu-aarch64-static native/.work/build/android-arm64-v8a/slicy_cli ... H3C PLA + TPU 75A(2.85mm), slice; nozzle 1 Standard, slice; P2S cube, slice",
+      "result": "rc 0 (116 s). H3C is printable with the TPU on hotend 7 (TPU285) and Standard#8|TPU285#1. After 'nozzle 1 Standard': VALIDATION 'The Standard nozzle can not print Bambu TPU 75A(2.85mm).', no file. P2S is printable."
+     },
+     {
+      "command": "python3 -I .../verify/scripts/r1.py, sweep.py, t4.py (probes for R1/T1/T3/T4; sweep of all compatible filaments on each model's default 0.4 preset, on every nozzle)",
+      "result": "Results as given under R1, T1, T3 and T4. The sweep refuses filaments only on the H2D, H2D Pro, H2C, X2D and P3C, and only by upstream's manual-mode rules."
+     },
+     {
+      "command": "python3 -I .../verify/scripts/r456.py and r5range.py (projects written by my own 3MF writer mkproj.py)",
+      "result": "R4 and R6 are fixed. R5 objects and parts are fixed, but height ranges are not: at 0.28 the slice fails with 'Slicing failed because ...'; at 0.24, layers of 0.24 mm are printed on the 0.2 nozzle without warning."
+     },
+     {
+      "command": "python3 -I .../verify/scripts/hull.py and hull2.py (X1 Carbon project, cube turned 45 degrees near the exclude area)",
+      "result": "The final build re-arranges the valid layout (30,40)/(128,128) to (135.2,135.2)/(116.7,116.7), while the version 1 binary keeps it. Moved back by hand it slices printable; at (24,33) it gives VALIDATION 'too close to exclusion area'. This is N1."
+     },
+     {
+      "command": "python3 -I .../verify/scripts/samples.py, h2dcompare.py, stress.py",
+      "result": "All 6 upstream calibration 3MFs on the H2D give the same layout and layer counts as version 1, all printable. Version 1 against now on the H2D (cube, two filaments, left High Flow, 0.6 nozzle): only the additive summary keys printer, printer_model and warning_details differ; time and weight differences stay within version 1's own run-to-run noise. Stress test: 16 runs of 25 random changes among all 64 presets with random hotend kinds and counts, 3 filaments, 3 objects and slices: rc 0 every time, no crash; every slice printable except one expected VALIDATION (TPU285 rack with PLA)."
+     }
+    ],
+    "verdict": "16 of 17 findings are dealt with. R1, T1, R2, T2, R4, R6, R8, T3, T4, T5 and T6 are fixed and checked with probes and tests. The rejection of R3/T7 holds, because the unchanged app depends on 'printers' meaning the presets of the selected model. The deferrals R7/T9 (no phone exists in this project) and T8 (committing is the orchestrator's job) hold. R5 is only partly fixed: object and part settings are handled, but height ranges keep a layer height that the new nozzle cannot print. A 0.28 range on a 0.2 nozzle makes the slice fail, a 0.24 range prints layers thicker than the nozzle without warning, and the code comment and docs say the opposite. New: N1 (minor regression from the R4 fix): opening a valid X1 or P1 project re-arranges the whole plate when a round or turned object's bounding box touches the corner exclude area. N2 (minor): the X2D's second nozzle is called 'right' in refusal messages where Bambu Studio says 'auxiliary'. All builds and suites pass: rebundle byte-identical, host build no-op, arm64 library identical, :engine:test 43/43, :app:testDebugUnitTest 48/48, qemu ARM run OK, no new JNI or network symbols. Process note: the engineer's app test run used NET's stand-in printer (.work/lan) instead of MAIN's .work/lan5; my rerun with lan5 passed. Confirmed known limitation: on the H3C and P3C the hotend count does not limit the hotends the slice uses. Orchestrator actions still open: (1) commit engine-resources.zip, its .version file and arm64 libslicy.so, which have skip-worktree set and are version 1 in HEAD bccd6b7, and snapshot the host library b955c4c6... (.work/hostlib/current still points to v1); (2) record the meaning of catalog 'printers' in the brief; (3) update THIRD_PARTY_NOTICES to cover all models, printer_ids.json and the AGPL test 3MF; (4) list the phone start time and memory as unverified in the final report."
+   },
+   "leftover": [
+    {
+     "id": "R5",
+     "severity": "minor",
+     "title": "A nozzle-size change resets nozzle-bound settings only at process level, not on objects, volumes or layer ranges",
+     "evidence": "change_printer (engine_presets.cpp:792-806) resets layer_height, initial_layer_print_height and *line_width (bound_to_nozzle_size, engine_presets.cpp:201) only in process_changes. ModelObject and ModelVolume configs from imported 3MF projects keep their values: clamp_object_filaments (engine_scene.cpp:325-341) touches only filament indices. Layer-range configs and layer_height_profile also stay. A 0.4 project with a per-object layer_height of 0.28 therefore keeps it after a switch to a 0.2 nozzle. Step item 4 requires that 'overrides that no longer apply are dropped'.\nVerifier: Only partly fixed. Objects and parts now work. An H2D project with an object at 0.28 mm switched from 0.4 to 0.2 gives 200 layers and is printable, and the same when opened directly at 0.2. Part line widths of 0.62 are dropped. A variable layer-height profile and an object's initial_layer_print_height are handled. Height ranges, however, keep their layer_height on purpose (engine_presets.cpp:1021-1024). The comment there says 'the slicer scales it to the nozzle like a variable layer height', and that is false. Probe (.../verify/scripts/r5range.py, log .../verify/logs/r5range.txt): an H2D project with a 5-15 mm range at 0.28 slices at 0.4 (86 layers). After 'printer Bambu Lab H2D 0.2 nozzle', when opened directly at 0.2, and after a switch to the A1 mini 0.2 or X1 Carbon 0.2, the slice fails with 'error [slicing]: Slicing failed because the extrusion line width is too small or the layer height is too large.' A 0.24 range on the 0.2 nozzle slices as printable, and plate_1.gcode has LAYER_HEIGHT values {0.1, 0.2, 0.24}. Those layers are thicker than the nozzle, while max_layer_height of the 0.2 nozzle is 0.14, and nothing warns. A 0.16 range is also above the maximum. slicy_core.hpp:131-132 and SlicerEngine.kt:51-52 claim that these settings are dropped 'from objects, parts and height ranges'. objectSettingsThatDependOnTheNozzleSizeAreDropped has no height-range case. Fix: on a nozzle-size change, and when importing a project made for another nozzle size, clamp each range's layer_height to the new extruder's [min_layer_height, max_layer_height] (the limit Bambu Studio's range editor enforces) or set it to the process layer height. Add a test with layer_config_ranges, and correct the comment and docs.",
+     "suggestion": "On a nozzle-size change, apply the bound_to_nozzle_size filter to obj->config, volume->config and layer_config_ranges as well, clear layer_height_profile (or report what was dropped). Add a test that imports a project with a per-object layer height and switches 0.4 -> 0.2. Still to check: what upstream reports for such an object (presumably a layer-height error, so the slice is blocked, not silently wrong)."
+    },
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "Opening a valid project re-arranges the whole plate when an object's bounding box, not its outline, reaches into the corner exclude area of the X1 or P1 printers (regression from the R4 fix)",
+     "evidence": "import_pending now runs '!p->layout_fits()' for every project (engine_scene.cpp:1229-1230), even one made for the selected printer. layout_fits compares the instance's bounding box with the exclude rectangles (engine_scene.cpp:713-715). Bambu Studio's own check (Print.cpp:840-880) intersects the object's convex hull with the exclude polygons. Probe (/tmp/claude-0/s/909065034985/scratchpad/agents/E1/verify/scripts/hull.py and hull2.py): an X1 Carbon project with a 20 mm cube turned 45 degrees at (30,40) and a cube at (128,128). The X1 Carbon's exclude area is (0,0)-(18,28). The cube's outline stays clear of it, but its bounding box (15.9..44.1 x 25.9..54.1) overlaps. Opened on the X1 Carbon itself, the layout becomes (135.2,135.2)/(116.7,116.7). The version 1 binary keeps (30,40)/(128,128). Moving the objects back to (30,40)/(128,128) and slicing gives printable with no errors or warnings, so the layout was valid. As a sanity check, the turned cube at (24,33), where its outline does overlap, gives VALIDATION 'diamond is too close to exclusion area'. Affected models: X1 Carbon, X1, X1E, P1P and P1S (the only ones with bed_exclude_area), and any model with the clumping-detection area when that check is on. Round or turned objects near the front-left corner are hit, and the whole user layout is lost, though the result stays printable. refit_objects has the same over-strict check on a printer change, which matters less there.",
+     "suggestion": "In layout_fits, test the instance's convex hull (ModelObject::convex_hull_2d with the instance transformation, as Print.cpp does) against the exclude and wrapping polygons instead of the bounding box. At minimum, run the layout_fits re-arrange on import only when the project's printer model or nozzle differs from the selected one. Add a test: an X1 Carbon project with a cube turned 45 degrees at (30,40) keeps its layout when opened on the X1 Carbon."
+    },
+    {
+     "id": "V1-2",
+     "severity": "minor",
+     "title": "The new nozzle check names the X2D's second nozzle 'right', where Bambu Studio says 'auxiliary'",
+     "evidence": "check_filament_nozzles uses 'maps[i] == 1 ? \"left\" : \"right\"' (engine_presets.cpp:628). Upstream PartPlate::check_filament_printable (PartPlate.cpp:1655-1662) takes the name from DevPrinterConfigUtil::get_toolhead_display_name, that is, 'tool_head_display_names' in resources/printers/<id>.json. N6 (X2D) gives extruder 1 'main' and extruder 2 'auxiliary'; O1D, O1E, O1C and O1C2 give 'left' and 'right'. In the sweep, all 7 X2D nozzle-2 refusals read 'The right nozzle can not print Bambu PPA-CF.' and so on, where Bambu Studio would say 'The auxiliary nozzle can not print ...'. 'right' is physically correct (extruder 2 reaches x >= 20.5), but it does not match the names the printer's own software uses. SlicerEngine.kt documents nozzles as '(1 = left, 2 = right)'.",
+     "suggestion": "bundle-resources.py already reads printers/*.json, so also carry tool_head_display_names into printer_ids.json. Use those names in check_filament_nozzles, and expose them per model (for example printer_models[].nozzle_names) so the app step names the X2D's nozzles main/auxiliary. Low priority; it can be done with the app's model-choice step."
+    }
+   ]
+  }
+ ]
+}

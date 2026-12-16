@@ -1,0 +1,546 @@
+{
+ "step": "E2a",
+ "impl": {
+  "summary": "Step E2a is done: the three E1 leftovers are fixed with tests, and the engine now supports several plates per project.\n\n**Final checks, all run on the final sources:**\n- `:engine:test`: 55 tests, 0 skipped, 0 failed (EngineTest 13, PlatesTest 9, PrinterModelsTest 33). E1 had 43.\n- `JOBS=3 bash native/scripts/build-host.sh` and `JOBS=3 bash native/scripts/build-android.sh`: both exit 0.\n- `:app:compileDebugUnitTestKotlin`: GRADLE OK.\n- The JNI and NativeEngine.kt diff against the base has 0 removed or changed lines.\n- JSON output of the old and new binaries differs only by added keys, apart from the intended V1-1 fix and slicer run-to-run variation (details under commands_run).\n- Final host library: `sha256sum native/.work/build/host/libslicy.so` = fda39385ef7cfe3250021b793e98fd47fbe4b15ea547398716dc4f0b855c88b6. The full test run used this exact file; a later rebuild for a help-text change gave the same checksum.\n- Phone library `app/src/main/jniLibs/arm64-v8a/libslicy.so` (still skip-worktree): sha256 71b9702f336beb38365ce78d54ca2082b76353eaf733e703fd8ce22d53997544, 16047688 bytes, 0 socket imports. E1's was a6459c601a6ea03764a33d5442419bdc9e00caf0e26d91b92cd91d37bd7fd247.\n\n**Git state:** during the step the orchestrator committed a snapshot of my work as ef5add1 (\"WIP: engine plates in progress (E2a running)\"), so HEAD is now ef5add1. Four files are changed on top of it and not committed: `native/src/cli/main.cpp`, `native/src/core/engine_impl.hpp`, `native/src/core/engine_plates.cpp`, `native/src/core/engine_scene.cpp`. Against the base 9516bb9 the step changes 15 files (2313 insertions, 266 deletions) plus the phone library. I committed nothing.\n\n**The three leftovers:**\n1. **R5 (height ranges on a nozzle change).** Bambu Studio does not touch height ranges when the printer or nozzle changes. Its range editor only limits a range to the nozzle's min/max layer height when the user edits it. The engine now applies that same limit on every nozzle-size change (printer change, or import of a project made for another nozzle size). It takes the strictest limits over the nozzles the object and the range print with. Every change is listed in the scene's new `range_changes`. The wrong comment in `drop_nozzle_bound_object_settings` is fixed. Example: on an H2D with a 0.2 nozzle, 0.28 and 0.24 mm ranges become 0.14 mm, the slice is printable and no layer is thicker than 0.14 mm; with a 0.8 nozzle a 0.12 mm range becomes 0.16 mm.\n2. **V1-1 (exclude area).** `layout_fits` now tests each part's outline (its convex hull) against the excluded areas, as upstream does, instead of the bounding box. An X1C object whose box overlaps the corner but whose outline is clear keeps the author's layout; one whose outline is in the corner is still re-arranged.\n3. **V1-2 (nozzle names).** Nozzles are named per printer model as Studio does: the X2D (model id N6) has \"main\"/\"auxiliary\", the other two-nozzle printers \"left\"/\"right\". The X2D refusal now reads \"The auxiliary nozzle can not print Bambu PLA Aero.\"; the result-check messages use \"main nozzle\"/\"auxiliary nozzle\", which have German translations. The catalog gains `nozzle_names`.\n\n**Plate model:**\n- 1 to 36 plates; every copy lies on exactly one plate; one plate is current, and all existing scene functions act on it with their old meaning. Coordinates stay plate-local.\n- New API in C++, JNI and Kotlin, with CLI commands: list, add, remove, rename, select, move an object or one copy, arrange all plates, move what lies outside onto new plates, plate thumbnail.\n- The scene JSON gains the plate fields; `open_file` reports each plate's own settings.\n- New import option `keep_plates`. A 1.0.0 options document gives exactly the 1.0.0 result; this is tested, and compared against the real 1.0.0 binary.\n- A printer change refits each plate separately; each plate has its own prime tower position.\n- `slice()` slices only the current plate.\n\n**Extra change, beyond the task:** `arrange_all` now leaves a copy that has no outline (for example a zero-thickness wall) where it is and does not count it as unfit, as `arrange()` already did. This is checked only by a command-line probe, not by an automated test.\n\n**Help text:** the `slicy_cli` help lines now say \"current plate\" where that applies.",
+  "files_changed": [
+   "native/src/core/engine_plates.cpp (new): plate helpers (require_plate, plate_of, put_on_plate, lies_on, instances_on, erase_plate, plates_list, slice_fingerprint, nozzle_names_of/nozzle_names) and Engine::plates_json, add_plate, remove_plate, rename_plate, select_plate, move_to_plate, arrange_all, move_outside_to_new_plates, plate_thumbnail",
+   "native/CMakeLists.txt: adds engine_plates.cpp",
+   "native/src/core/engine_impl.hpp: PlateInfo, RangeChange, MAX_PLATES=36, CURRENT_PLATE/ALL_PLATES, members plates/current_plate/instance_plates/sliced_plate/sliced_fingerprint/range_changes, plate parameter on layout_fits/used_filaments/wipe_tower_box/arrange_instances/place_new_instances, fit_layer_ranges, pack_into_plates (+NO_FOOTPRINT), plate_picture",
+   "native/src/core/slicy_core.hpp: public docs (select_printer, import_pending keep_plates, clear_scene, scene_json fields, remove_object, set_instance_count, arrange, slice = current plate, printer_models nozzle_names, error codes too_many_plates/last_plate) and the plates section (plates_json, add_plate, remove_plate, rename_plate, select_plate, move_to_plate, arrange_all, move_outside_to_new_plates, plate_thumbnail)",
+   "native/src/core/engine_scene.cpp: per-plate used_filaments/wipe_tower_box/place_wipe_tower (wipe_tower_x/y one value per plate), add_fixed_places/arrange_params helpers, plate-aware arrange_instances/place_new_instances/refit_objects, pack_into_plates, layout_fits checks part outlines (V1-1), scene() plate fields and range_changes, open_file plates[].settings, import_pending keep_plates, clear_scene resets plates, set_instance_count per current plate",
+   "native/src/core/engine_presets.cpp: check_filament_nozzles uses per-printer nozzle names (V1-2), change_printer calls fit_layer_ranges on a nozzle size change, corrected comment of drop_nozzle_bound_object_settings, new fit_layer_ranges (R5), printer_models() nozzle_names",
+   "native/src/core/engine_slice.cpp: nozzle names in result-check messages, use_tower_of_plate, slice() slices the current plate only (other plates' copies hidden through an RAII guard, also during export), sliced_plate/fingerprint, plate_picture",
+   "native/src/jni/slicy_jni.cpp: 9 JNI functions and one '// plates' block at the end of kMethods (additive only)",
+   "native/src/cli/main.cpp: commands plates, plate-add, plate-remove, plate-rename, plate-select, plate-move, arrange-all, plates-outside, thumbnail; help lines say 'current plate' where it applies",
+   "engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt: 9 externals, EngineException.TOO_MANY_PLATES / LAST_PLATE (additive only)",
+   "engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt: PrinterModel.nozzleNames, SceneInstance.plate, SceneObject.plates, Scene.plates/currentPlate/rangeChanges, ScenePlate, PlateList, LayerRangeChange, PlateThumbnail, ImportPlate.settings, ImportOptions.keepPlates (all new parameters defaulted, at the end)",
+   "engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt: EngineSession.plates/addPlate/removePlate/renamePlate/selectPlate/moveToPlate/arrangeAll/moveOutsideToNewPlates/plateThumbnail, constants MAX_PLATES, NEW_PLATE, ALL_COPIES, VIEW_ISO, VIEW_TOP, KDoc updates",
+   "engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PlatesTest.kt (new, 9 tests)",
+   "engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PrinterModelsTest.kt: 3 new tests + helper at the end, no existing line removed",
+   "engine/src/test/kotlin/io/github/madtreasures/slicy/engine/TestProjects.kt: Cube gains rotation/copies/ranges (defaulted), Copy, Range, threePlates(); write() gains plate settings, copies, layer_config_ranges.xml; twoPlates refactored to h2dProjectSettings() with unchanged file content (its 12 removed lines are this refactoring)",
+   "app/src/main/jniLibs/arm64-v8a/libslicy.so (skip-worktree build product, rebuilt by build-android.sh)"
+  ],
+  "commands_run": [
+   {
+    "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh   (final runs: agents/E2a/build-host-6.log after touching engine_plates.cpp/engine_scene.cpp, build-host-7.log after the CLI help edit)",
+    "result": "exit 0 both; no compiler warning in either log; sha256sum native/.work/build/host/libslicy.so = fda39385ef7cfe3250021b793e98fd47fbe4b15ea547398716dc4f0b855c88b6 after build 6 and again after build 7 (the build-time object is not linked into the library)"
+   },
+   {
+    "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh   (agents/E2a/build-android-2.log with all engine changes, build-android-3.log after the CLI help edit)",
+    "result": "exit 0 both; installed app/src/main/jniLibs/arm64-v8a/libslicy.so 16047688 bytes, sha256 71b9702f336beb38365ce78d54ca2082b76353eaf733e703fd8ce22d53997544 after both builds; warnings only from upstream Preset.hpp:795/910 (-Wdefaulted-function-deleted); llvm-nm -D --undefined-only: 0 socket/connect/bind/listen/accept/getaddrinfo/send/recv imports; NEEDED liblog, libm, libdl, libc; git ls-files -v shows 'S' (skip-worktree)"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2a-engine-test-full2 :engine:test --rerun -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+    "result": "GRADLE OK; test XML: EngineTest 13 tests, PlatesTest 9, PrinterModelsTest 33 = 55 tests, 0 skipped, 0 failures, 0 errors (run against libslicy.so fda39385...)"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2a-app-compile :app:compileDebugUnitTestKotlin -PslicyHostLib=/home/user/Slicy/native/.work/build/host   (then again as E2a-app-compile2 after KDoc-only edits)",
+    "result": "GRADLE OK both. First run executed :app:compileDebugKotlin and :app:compileDebugUnitTestKotlin; second: 26 tasks up-to-date (KDoc does not change the engine classes)"
+   },
+   {
+    "command": "git diff $(cat /tmp/claude-0/s/909065034985/scratchpad/brief/bases/E2a) -- engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt native/src/jni/slicy_jni.cpp | grep -c '^-[^-]'",
+    "result": "0 removed or changed lines (65 added lines)"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare_all.sh > agents/E2a/compare-base-final.txt   (E1's final slicy_cli vs. the new one, same resources; compare.py reports keys added in the new output and every value that changed or went missing)",
+    "result": "catalog/models: only added printer_models[].nozzle_names. scene-a1mini, project-3plates, project-3plates-plate3 (import plate=3), project-3plates-p1s (printer change), samples (two Studio sample projects), x1c-turned-corner, height-ranges: only added keys (open_file plates[].settings; scene current_plate, plates, objects[].plates, objects[].instances[].plate, range_changes). x1c-turned-clear: positions differ = the intended V1-1 fix (E1 re-arranged to (135.17,135.17)/(116.69,116.69), new keeps the author's (30,40)/(128,128)). scene-h2d: scene/catalog only added keys; its slice summary (doc6) differs (time 1992 vs 1988 s etc.), which is slicer run-to-run variation; see the next entry"
+   },
+   {
+    "command": "probe: compare.py OLD-vs-OLD, NEW-vs-NEW and 4 slices per binary of the H2D scene cube20 x3 + tshape, arrange, slice",
+    "result": "the same binary differs from run to run: E1 binary time_s/size = (1988,102725),(1991,102807),(1988,102725),(1988,102725); new binary = (1992,102857),(1988,102725),(1992,102857),(1992,102857). Earlier compare run (compare-base.txt) had identical summaries; this variation was already there before this step"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare_100.sh > agents/E2a/compare-100-final.txt   (engine 1.0.0 = agents/E1/slicy_cli-before with resources-before vs new, 1.0.0 options {\"plate\":0,\"scale\":1.0,\"use_filaments\":true,\"use_settings\":true})",
+    "result": "v100-3plates, v100-2plates, v100-3plates-onto-scene, v100-3plates-plate2, v100-samples, v100-stl (scale 2): 'no value of the old output changed or went missing' in every case; only added keys (plates[].settings, current_plate, plates, objects[].plates, objects[].instances[].plate, range_changes)"
+   },
+   {
+    "command": "probe (host): wall.stl (zero-thickness vertical wall) + cube20 on plate 0, plate-add, cube20 on plate 1, arrange-all, plates",
+    "result": "{\"arranged\":true}; wall stays at (90,90) on plate 0, both cubes on plate 0, empty plate 1 removed, current plate 1 -> 0"
+   },
+   {
+    "command": "qemu-aarch64-static native/.work/build/android-arm64-v8a/slicy_cli ... (A1 mini) two 100 mm cubes (import scale 5), plates-outside, plate-add, add cube20 + wall.stl, plates, arrange-all, plates, thumbnail 0 32 32 0",
+    "result": "{\"new_plates\":1}, {\"plate\":2}, {\"arranged\":true} (plate 0: 2 copies, plate 1: 1, plate 2: the wall), thumbnail covered 571 px; 2m11s under emulation. (The run also had a mistyped missing file name, which gave the expected {\"error\":\"file\"} under --keep-going)"
+   },
+   {
+    "command": "qemu-aarch64-static .../slicy_cli ... A1 mini: add cube20, plate-add, add tshape, plates, slice out/arm3-plate1.gcode.3mf, plates",
+    "result": "slice of plate 1 printable, height 35.0, 175 layers; plates afterwards: plate 1 sliced=true, plate 0 sliced=false (1m58s)"
+   },
+   {
+    "command": "python3 -I lookup in native/.work/resources/i18n/de/BambuStudio.mo",
+    "result": "'main nozzle'->'Hauptdüse', 'auxiliary nozzle'->'Nebendüse', 'auxiliary'->'Neben', 'main'->'Haupt', 'The %s nozzle can not print %s.'->'Die %s Düse kann nicht %s drucken.'"
+   },
+   {
+    "command": "earlier in the step (before the context was compacted): agents/E2a/probe/r5.py, v11.py, v12.py against E1's and the new slicy_cli",
+    "result": "R5: base keeps 0.28/0.24 on the 0.2 nozzle; new gives 0.14/0.14, printable slice of 170 layers, the same on import; 0.8 nozzle 0.12->0.16. V1-1: base re-arranges the turned X1C object at (30,40); new keeps it; at (24,33) both re-arrange. V1-2: base said 'right', new 'The auxiliary nozzle can not print Bambu PLA Aero.'; with --lang de 'Die Neben Düse kann nicht Bambu PLA Aero drucken.'"
+   },
+   {
+    "command": "git status --short; git diff --stat 9516bb9",
+    "result": "HEAD = ef5add1 (the orchestrator's WIP commit of this step); uncommitted on top: native/src/cli/main.cpp, engine_impl.hpp, engine_plates.cpp, engine_scene.cpp; against 9516bb9: 15 files changed, 2313 insertions(+), 266 deletions(-); no untracked files; no step-O file touched"
+   }
+  ],
+  "unverified": [
+   "Import of real Bambu Studio multi-plate projects. None exists on this machine; only the synthetic TestProjects.threePlates/twoPlates (Studio's plate grid and metadata layout) and two real single-plate Studio sample projects were used.",
+   "Nothing ran on a phone or a printer. The phone library was only built; its ARM code ran only as the static slicy_cli under qemu-aarch64-static (plate commands, thumbnail, one slice), not through JNI on Android.",
+   "The result-check messages that name 'main nozzle'/'auxiliary nozzle' (collect_result_messages) were not triggered by any test; only the catalogue entries were checked.",
+   "The German refusal 'Die Neben Düse kann nicht Bambu PLA Aero drucken.' was only checked with the CLI and --lang de. It is the same composition upstream uses (translated 'auxiliary' put into the translated sentence).",
+   "Every statement about Bambu Studio's own behaviour comes from reading its source, not from running Studio. This covers: ranges are not changed on a printer change and the range editor limits them to min/max layer height; arrange all plates fills plates in turn and removes empty plates except the first; the current-plate rule on removal; the prime tower space is reserved on every plate in the global arrangement; plate membership on load is decided by position; nozzle display names per printer.",
+   "arrange_all leaving a copy without an outline alone (NO_FOOTPRINT) is checked only by the CLI probe with wall.stl, host and ARM; there is no automated test."
+  ],
+  "open_issues": [
+   "Plate 'summary' is always null; filling it is step E2b. Kotlin ScenePlate has no summary field yet.",
+   "Per-plate settings of a project file (curr_bed_type, print_sequence, first_layer_print_sequence, other_layers_print_sequence, spiral_mode, filament_map_mode, filament_map) are only reported (open_file plates[].settings, Kotlin ImportPlate.settings), not applied per plate. The engine keeps one set of settings for the whole project.",
+   "Height ranges are brought into the nozzle's limits only when the nozzle size changes (printer change or import of a project for another nozzle). A later reassignment of filaments or extruders on a printer with nozzles of different sizes does not re-check them.",
+   "arrange_all reserves the prime tower place on every plate when all objects together use 2 or more filaments, even on a plate that ends up with one filament. This follows Studio's global arrangement.",
+   "Slicing has run-to-run variation, also with E1's binary: the H2D scene cube20 x3 + tshape gave 1988, 1991 or 1992 s. It is not caused by this step, but tests or comparisons of slice summaries cannot expect bit-identical results.",
+   "A scene change does not drop the last slice result (as before). plates[].sliced is only true while the fingerprint of the sliced plate (configuration, its copies and their objects) is unchanged.",
+   "instance_plates keeps entries for copies that were deleted. This is harmless because ModelInstance ids are never reused, but the map is not cleaned.",
+   "When the current plate is full, set_instance_count still drops copies that find no place (today's behaviour). Only copies put beside the plate (by an import or move_to_plate) can be moved with move_outside_to_new_plates. To add copies on another plate the app can use addPlate() then setInstanceCount, or moveToPlate."
+  ],
+  "notes_for_next": [
+   "Plates count from 0 in the engine API (project-file plates in open_file/import 'plate' count from 1). MAX_PLATES = 36 (Studio's MAX_PLATE_COUNT). Every copy (ModelInstance) lies on exactly one plate (Engine::Impl::instance_plates, keyed by ModelInstance id, missing = plate 0). Coordinates of a copy are plate-local (0..bed size) on its own plate. All existing functions act on the current plate: arrange, set_instance_count, the scene's all_inside/filaments_used/wipe_tower, slice. Object-level functions (rotate_object, drop_to_bed, auto_orient, set_object_filament, remove_object) act on the object, so on its copies on all plates.",
+   "C++ (slicy_core.hpp) / JNI / Kotlin EngineSession, one entry per line follows:",
+   "plates_json() / nativePlates() / plates(): PlateList. JSON {\"current_plate\", \"max_plates\":36, \"plates\":[{\"index\",\"name\",\"objects\" (objects with a copy there),\"instances\" (copies),\"filaments\" (1-based, used on that plate),\"all_inside\",\"wipe_tower\" ({x,y,width,depth,height,brim}|null),\"sliced\",\"summary\":null}]}.",
+   "add_plate() / nativeAddPlate() / addPlate(): Int. Appends an empty plate, which becomes the current plate; returns its index. Throws code too_many_plates (EngineException.TOO_MANY_PLATES) at 36 plates.",
+   "remove_plate(plate) / removePlate(plate). Deletes the copies on that plate. An object left without copies is deleted (later object indices shift down). Copies of the same object on other plates stay (its instance indices shift). The plates after it move up. Current plate: stays the same plate (its index drops by one if it came after the removed one); if the removed plate was current, the plate before it becomes current (plate 0 if plate 0 was removed). The last remaining plate cannot be removed: code last_plate (EngineException.LAST_PLATE). An invalid index gives 'Invalid plate index', code error.",
+   "rename_plate(plate, name) / renamePlate. select_plate(plate) / selectPlate: changes nothing else.",
+   "move_to_plate(object, instance, plate) / moveToPlate(objectIndex, instanceIndex = ALL_COPIES(-1), plate = NEW_PLATE(-1)): Int. plate -1 appends a new plate (too_many_plates at 36). Copies already on the target stay put. The others get a free place there like newly added copies: beside the objects there, otherwise a new layout of that plate, and what fits nowhere lies beside that plate. The current plate is unchanged. Returns the target plate.",
+   "arrange_all() / arrangeAll(): Boolean. First-fit over all copies of all plates: plate 0 is filled first, then 1, ..., with new plates as needed (up to 36). Plate names stay with their indices. Afterwards empty plates are removed except plate 0; the current plate follows the remove_plate rule, otherwise it keeps its index. A copy that fits on no plate stays on its old plate, beside it, and the result is false. A copy without an outline stays where it is.",
+   "move_outside_to_new_plates() / moveOutsideToNewPlates(): Int. Copies of the current plate that lie completely outside it (ModelInstancePVS_Fully_Outside, e.g. not placed by an import) are packed onto new plates after the last one, first-fit, up to the cap. Returns the number of new plates (0 if nothing lies outside). Throws too_many_plates if something lies outside and there are already 36 plates. The current plate is unchanged.",
+   "plate_thumbnail(plate, w, h, view) / plateThumbnail(plate, width, height, view = VIEW_ISO(0) | VIEW_TOP(1)): PlateThumbnail(width, height, rgba). RGBA, top row first, rendered with thumbnail.cpp in the filament colours. Errors: 'Invalid picture size' (each side must be 1..2048), 'Invalid view'.",
+   "Scene JSON (scene_json, also returned by import_pending) gains: \"current_plate\"; \"plates\" (same list as plates_json); objects[].plates (sorted plate indices of its copies); objects[].instances[].plate; \"range_changes\": [{\"object\" (index),\"name\",\"min_z\",\"max_z\",\"from\",\"to\"}] for the last printer change or import. Objects of all plates are listed, so indices are stable across plates. Kotlin: Scene.plates/currentPlate/rangeChanges, SceneObject.plates, SceneInstance.plate.",
+   "open_file JSON: plates[].settings = list of setting entries (key, label, value, bool, unit, display) of the plate's own settings. Kotlin: ImportPlate.settings.",
+   "Import option \"keep_plates\" (ImportOptions.keepPlates, default false; toJson now always writes it). With plate 0 and keep_plates on a project with plates, the file's plates are created with their names, and every copy goes onto the plate it touches by position (else the nearest). On an empty scene they replace the scene's plates; otherwise they are appended after the last plate. If more than 36 plates would result, it fails with too_many_plates before anything is imported and the file stays pending. The first imported plate becomes current. Each copy keeps its place if the bed size is the same; otherwise each plate's layout is centred; a plate whose layout does not suit the printer is arranged anew. Without keep_plates, with plate = n, or for plain geometry: everything goes onto the current plate exactly as in 1.0.0, and the current plate does not change.",
+   "printer_models_json / catalog: printer_models[].nozzle_names = [\"left\",\"right\"] | [\"main\",\"auxiliary\"] (X2D, model id N6) | [] for one nozzle. Kotlin: PrinterModel.nozzleNames.",
+   "select_printer refits plate by plate. A plate whose layout fits stays; otherwise its layout is centred in what every nozzle reaches; otherwise that plate is arranged anew. With another nozzle size, height ranges are clamped to [max of min_layer_height, min of max_layer_height] over the nozzles of the object and of the range (Slicing::min/max_layer_height_from_nozzle) and listed in range_changes.",
+   "Prime tower: project config wipe_tower_x/y hold one value per plate (as Studio stores them). Whether a plate needs a tower depends on the filaments used on that plate. slice() and the export put the current plate's value into the configuration as the only value. Helper for E2b: use_tower_of_plate(config, plate) in engine_slice.cpp.",
+   "slice() slices only the current plate. It throws code empty_plate if no copy lies on it. Copies on other plates are made non-printable for the duration (RAII guard, also during export_3mf, whose PlateData lists only printable instances). On success sliced_plate and the fingerprint are set; plates_json then reports sliced=true for that plate while nothing it depends on changes. invalidate_slice() clears it.",
+   "set_instance_count acts on the copies of the current plate. If the object has no copy there, the count is created there from the object's first copy. clear_scene() leaves one unnamed empty plate, which is current.",
+   "CLI (slicy_cli): plates | plate-add | plate-remove <plate> | plate-rename <plate> <name> | plate-select <plate> | plate-move <object> <instance|-1> <plate|-1> | arrange-all | plates-outside | thumbnail <plate> <w> <h> <view> (prints size and number of covered pixels). The existing import command takes the options JSON including keep_plates.",
+   "JNI: one block '// plates' at the end of kMethods (nativePlates ... nativePlateThumbnail). E3a also appends at the end, so the merge should only need both blocks kept.",
+   "Tests: PlatesTest (9) covers add/remove/rename/select, moving objects and copies, arrange-all on an A1 mini (100 mm cubes, a 200 mm cube that never fits, 37 cubes over 36 plates), plates-outside, the 1.0.0 options result, keep_plates, append and cap, plate=n, plain STL, printer change with three plates, slicing the current plate and thumbnails. PrinterModelsTest adds heightRangesAreBroughtIntoTheLimitsOfTheNozzle, anObjectWhoseOutlineIsClearOfAnExcludedCornerKeepsItsPlace and theNozzlesOfAPrinterAreNamedAsBambuStudioNamesThem. TestProjects.threePlates is H2D, plates 'first'/'second'/'third', with a copy of one object on plates 1 and 3 and its own settings on plates 2 and 3.",
+   "Comparison tools and their outputs (for reviewers): /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare_all.sh, /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare_100.sh, /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare.py, /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/compare-base-final.txt, /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/compare-100-final.txt. Saved E1 binaries are in /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/base/ (libslicy.so b955c4c6..., slicy_cli 9c8cd955...).",
+   "Final checksums: host native/.work/build/host/libslicy.so fda39385ef7cfe3250021b793e98fd47fbe4b15ea547398716dc4f0b855c88b6. Phone app/src/main/jniLibs/arm64-v8a/libslicy.so 71b9702f336beb38365ce78d54ca2082b76353eaf733e703fd8ce22d53997544 (16047688 bytes, skip-worktree, to be committed at the end)."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "Deleting or turning an object changes its copies on every plate, and no API removes copies from one plate only",
+   "evidence": "Spec E2a, requirement 1: every existing scene function, object tools included, 'acts on it [the current plate] and keeps its meaning'. The header agrees in slicy_core.hpp:235 ('all functions above act on the current plate'). It then contradicts itself at :213 ('Removes the object with all its copies on all plates.') and :224 ('Rotates all copies of the object').\n\nCode:\n- engine_scene.cpp:1575: `p->model.delete_object(size_t(object_index));` has no plate filter.\n- engine_scene.cpp:1675-1676: `for (ModelInstance *inst : obj->instances) inst->rotate(rotation);` is followed only by update_volume_state()/place_wipe_tower(). Copies on other plates are turned and nothing refits their plates.\n- engine_scene.cpp:1584: `count = std::clamp(count, 1, 200);`. set_instance_count cannot bring the current plate's copies to 0. If the object has no copy on the current plate, the call even creates one there from instances[0].\n- No other function deletes a single copy.\n\nFailure: arrange_all spreads 12 copies of a part over plates 0 and 1. On plate 1 the user deletes the part, and the 6 copies on plate 0, which the user does not see, are deleted too. If the user turns the part instead, the copies on plate 0 turn as well and can then overlap or stick over plate 0's edge. Plate 0 is not refitted, and the current plate's scene still says all_inside=true.",
+   "suggestion": "Make remove_object remove only the copies on the current plate, and the object itself once no copy is left anywhere. Make rotate_object turn only the copies on the current plate. Both behave exactly as in 1.0.0 when there is one plate. Keep the tools that change shared geometry (auto_orient, filament) object-wide and document that.\n\nIf the all-plates meaning is kept, add a per-plate delete as an additive function, e.g. remove_instance(object, instance) or remove_from_plate(object, plate), with JNI and Kotlin wrappers. Then correct slicy_core.hpp:235.\n\nIn both cases add a PlatesTest for deleting and turning an object that has copies on two plates."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "The Kotlin plate model has no summary field",
+   "evidence": "Spec requirement 2 lists plates with 'sliced state and summary — the summary slot stays empty until E2b'. The engine writes the slot (engine_plates.cpp:149 `item[\"summary\"] = nullptr;`). The Kotlin ScenePlate (Models.kt:521-536) has only index, name, objects, instances, filaments, allInside, wipeTower and sliced, and ScenePlate.parse ignores \"summary\". The report lists this as an open issue, but the spec asked for the slot in this step.",
+   "suggestion": "Add a nullable summary field to ScenePlate now, as the defaulted last parameter (the slice summary type E2b will use, or the raw JSON), and parse it from \"summary\" when it is not null. E2b then only fills it."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "The report of a plate's own settings leaves out two keys that Bambu Studio stores per plate",
+   "evidence": "engine_scene.cpp:103-106: `PLATE_SETTING_KEYS[] = {\"curr_bed_type\", \"print_sequence\", \"first_layer_print_sequence\", \"other_layers_print_sequence\", \"spiral_mode\", \"filament_map_mode\", \"filament_map\"}`. Only these keys are reported (engine_scene.cpp:1165-1167).\n\nUpstream loads two more keys into PlateData::config:\n- bbs_3mf.cpp:5055: `other_layers_print_sequence_nums`.\n- bbs_3mf.cpp:5092: `filament_volume_map`, the plate's own assignment of standard or high-flow nozzles. Studio writes it at :8900-8910 whenever the plate has filament_map_mode.\n\nFailure: an H2D project whose plate 2 assigns a filament to the high-flow nozzle. open_file reports filament_map_mode/filament_map for that plate but not the nozzle assignment, which the engine also does not apply, so the app cannot tell the user.",
+   "suggestion": "Report every key present in the plate's PlateData::config (iterate config.keys()), or at least add the two keys. Add such a plate to TestProjects.threePlates and assert it in the import-info test."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "The excluded-area check uses part outlines in 'by object' mode, where Bambu Studio uses the whole object's outline",
+   "evidence": "engine_scene.cpp:862-868 tests each part, whatever the print sequence: `const Polygon outline = volume->get_convex_hull_2d(inst->get_matrix()); if (!intersection(taken, Polygons{outline}).empty()) return false;`.\n\nUpstream tests per part only for layer-by-layer printing (Print.cpp:1126 layered_print_cleareance_valid, per volume at :1153-1171). For 'by object', Print::validate (Print.cpp:1441-1445) calls sequential_print_clearance_valid. That tests the whole object's convex hull (`print_object->model_object()->convex_hull_2d(...)`, Print.cpp:851) against the excluded areas (:869-876) and returns an error.\n\nFailure: on an X1C or P1S in 'by object' mode, an object made of two separate parts with the excluded corner between them. layout_fits() says it fits, so import and printer change keep the layout, and the slice is then refused with '... is too close to exclusion area'.",
+   "suggestion": "When print_sequence is 'by object', test obj->convex_hull_2d(inst->get_matrix()) for each copy, as upstream does; keep the per-part test otherwise. Add a two-part object case next to anObjectWhoseOutlineIsClearOfAnExcludedCornerKeepsItsPlace."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "A plate's 'sliced' flag turns false when objects on other plates are removed",
+   "evidence": "slice_fingerprint hashes the object index (engine_plates.cpp:193 `add(o);`) and the copy index (:218 `add(i);`). plates_list() reports `sliced = i == sliced_plate && slice_fingerprint(i) == sliced_fingerprint` (engine_plates.cpp:148).\n\nFailure: slice plate 1, then remove an object that lies only on plate 0, with remove_object, or with remove_plate(0) together with its objects. The indices of plate 1's objects drop, the fingerprint changes, and plates[].sliced becomes false although nothing the slice depends on has changed. E2b would then show the plate as stale or slice it again.",
+   "suggestion": "Hash the stable ids (ModelObject and ModelInstance id()) instead of the indices. Add a PlatesTest that removes an object of another plate and expects sliced to stay true."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "Moving outside copies onto new plates keeps a prime-tower area free based on the whole project",
+   "evidence": "pack_into_plates reserves `wipe_tower_box(ALL_PLATES)` on every new plate (engine_scene.cpp:779-782: 'which of them end up on a plate is not known before (Bambu Studio does the same)'). That is Studio's rule for arranging all plates. move_outside_to_new_plates (engine_plates.cpp:391) uses the same function for the outside copies only, so the reserved tower is sized from the filament count and the tallest object of all plates.\n\nFailure: on an H2D, plate 0 holds a tall two-colour object, and four single-filament parts that found no place lie beside plate 0. 'plates-outside' packs them onto new plates but keeps a tower area free on each. Those plates use one filament and need no tower (their plates[].wipe_tower is null), so fewer parts fit per plate, possibly needing an extra plate.",
+   "suggestion": "Let pack_into_plates take the tower to reserve as a parameter, or the copies to derive it from. In move_outside_to_new_plates, derive it from the filaments and heights of the copies being moved."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "Some risky paths have no automated test",
+   "evidence": "- arrange_all leaving copies without an outline where they are (engine_plates.cpp:361 `bins[i] != Engine::Impl::NO_FOOTPRINT`) is a change beyond the task. Only a command-line probe with wall.stl checks it.\n- The 1.0.0 meaning of plate=0: PlatesTest.kt:358-374 compares the new binary's output for OPTIONS_1_0_0 with the same new binary's output for ImportOptions().toJson(). A change of the plate=0 layout that affects both passes, apart from the coarse properties asserted (all on plate 0, laid out). The comparison against the real 1.0.0 binary exists only as the manual compare_100.sh.\n- The result-check messages that use per-printer nozzle names (engine_slice.cpp:82-84) are never triggered.\n- fit_layer_ranges' handling of a height range's own 'extruder' (engine_presets.cpp:1061) is untested.",
+   "suggestion": "- Add a PlatesTest with a zero-thickness wall plus arrange_all.\n- Store the 1.0.0 binary's scene JSON for the three-plate project (from compare_100.sh) as a test fixture and compare the copies' offsets against it.\n- Test the nozzle names given to collect_result_messages for the X2D (main/auxiliary), at least at unit level.\n- Add a height range with its own extruder to the R5 test."
+  },
+  {
+   "id": "T1",
+   "severity": "minor",
+   "title": "Nozzle-size changes permanently rewrite authored height ranges, so a 0.4 -> 0.2 -> 0.4 round trip loses them without saying so",
+   "evidence": "fit_layer_ranges (engine_presets.cpp:1035-1078) writes the clamped value into obj->layer_config_ranges (`config.set(\"layer_height\", to)`). Probe /tmp/claude-0/s/909065034985/scratchpad/agents/E2a-review/probe/p14.py, project /tmp/claude-0/s/909065034985/scratchpad/agents/E2a-review/projects/a1m-lh-only.3mf (A1 mini 0.4, 20 mm cube, ranges 2-6 mm 0.28, 8-12 mm 0.24, 12-14 mm 0.14, 14-18 mm 0.08). Commands: printer 'Bambu Lab A1 mini 0.4 nozzle', open, import, printer '... 0.2 nozzle', scene, printer '... 0.4 nozzle', scene, slice. Results: after 0.2, range_changes = [0.28->0.14, 0.24->0.14]. After going back to 0.4, range_changes = [] and the slice has 151 layers. The same project sliced directly on 0.4 gives 125 layers. The report itself says Bambu Studio never changes ranges on a printer change, so in Studio going back to the original nozzle prints the authored heights again. Here they are silently lost after the second change.",
+   "suggestion": "Keep the authored height. Either remember it in the RangeChange entry (or in a map keyed by object id and range) and restore it, reporting that in range_changes, when a later nozzle allows it again; or clamp only in what slice() hands to Print::apply and leave the model untouched. Add a test for the round trip 0.4 -> 0.2 -> 0.4 that expects 0.28/0.24 back."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "Pre-existing: a height range without a layer_height option crashes slicing (SIGSEGV); fit_layer_ranges skips such ranges",
+   "evidence": "Probe p7b.py, project /tmp/claude-0/s/909065034985/scratchpad/agents/E2a-review/projects/a1m-no-lh-range.3mf: an A1 mini 0.4 one-plate project, 20 mm cube at (90,90), whose Metadata/layer_config_ranges.xml has <range min_z=\"18\" max_z=\"19\"><option opt_key=\"wall_loops\">4</option></range> and no layer_height. `slicy_cli --resources <bundle> --data <dir> --keep-going printer \"Bambu Lab A1 mini 0.4 nozzle\" open a1m-no-lh-range.3mf import slice out.gcode.3mf` exits with -11 (SIGSEGV) on 0.4 and on 0.2, with the new binary and with the base binary 9c8cd955. Without `slice`, the import and scene work (rc 0). Cause: upstream Slicing.cpp:261 and :283 call `range.second.option(\"layer_height\")->getFloat()` without a null check. The step's own code knows the case and skips it (engine_presets.cpp:1055-1057: `if (height == nullptr) continue;`), so R5's 'keep every range printable' does not hold for such ranges. Studio always writes layer_height, so only hand-made or broken third-party files hit this. On the phone it kills the app process.",
+   "suggestion": "On import (in import_pending, or in fit_layer_ranges, which then needs to run for every project), give such a range the object's or process layer height, or drop it, and list it in range_changes. Add a test that imports such a project and slices it."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "Pre-existing, same symptom as V1-1: the prime-tower part of the import check still uses bounding boxes and re-arranges valid projects",
+   "evidence": "The layout_needed lambda in import_pending (engine_scene.cpp, right after `std::set<const ModelInstance *> added`) tests every copy's bounding box against the tower rectangle plus brim+2 (`if (box.min.x() < x1 && box.max.x() > x0 && ...) needs_arrange = true;`). This runs before layout_fits, which since V1-1 already tests part outlines against the tower polygon. Probe p12.py, project x1c-diamond-near-tower.3mf (X1C, two filaments; the tower is at x=164.86 y=220.70, 20.3x20.3, brim 3). A 20 mm cube turned 45 degrees at (150.86, 206.70) has its box inside tower+gap but its outline clear of it (|dx|+|dy| = 18 > 14.14). Base and new both re-arrange the whole plate to (135.17,135.17)/(116.69,116.69). An unturned cube at (147.86, 203.70) keeps its place.",
+   "suggestion": "Drop the bounding-box tower test in layout_needed and rely on layout_fits(false, target), which already intersects outlines with the tower rectangle. Or test the outline there as layout_fits does. Add the turned-cube-near-tower case to anObjectWhoseOutlineIsClearOfAnExcludedCornerKeepsItsPlace."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "The 'prime tower position per plate' is always the printer's default: the per-plate tower positions of a project are dropped, and keep_plates re-arranges such plates",
+   "evidence": "place_wipe_tower (engine_scene.cpp:507-533) and wipe_tower_box always compute the position from default_wipe_tower_pos. The project's wipe_tower_x/y (Studio stores one per plate) are overwritten. Probe p13.py, project x1c-own-tower.3mf: X1C, two filaments, project_settings wipe_tower_x=[\"30\"], wipe_tower_y=[\"180\"], objects at (178,232) and (100,60). Base and new both put the tower at (164.86, 220.70) and re-arrange the author's layout to (128,139)/(128,117). This was already so in 1.0.0. With keep_plates, though, it defeats 'the objects where the author had them' on every plate whose author moved the tower. Requirement 5 ('prime tower position per plate') is met only in form: one value per plate, all the same default.",
+   "suggestion": "When a project is imported with its settings, or with keep_plates, keep the file's wipe_tower_x/y per plate, clamped into the reachable area. Recompute only for plates that get a new layout or a printer change. Test it with a project whose tower sits away from the default and an object at the default spot."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "plates[].sliced turns false for an unchanged plate when removing another plate deletes an object",
+   "evidence": "slice_fingerprint (engine_plates.cpp, about lines 156-215) hashes the object index `add(o)` and the instance index `add(i)` besides the ids. Probe p11.py: A1 mini, add cube20 (plate 0), plate-add, add tshape (plate 1), slice. plates shows plate 1 sliced=true. After plate-remove 0 (which deletes cube20), the former plate 1, now index 0, reports sliced=false, although nothing it was sliced from changed. Removing an empty plate keeps sliced=true (same probe, second case). This contradicts slicy_core.hpp: 'true ... as long as nothing that the slice depends on has changed'. E2b will likely use this flag to decide which plates to slice again.",
+   "suggestion": "Leave the positional indices out of the fingerprint: object, volume and instance ids are already hashed. Or document that removing or reordering objects resets the flag. Add the remove-another-plate case to theCurrentPlateIsSliced."
+  },
+  {
+   "id": "T6",
+   "severity": "minor",
+   "title": "open_file plates[].settings leaves out per-plate filament_volume_map, which upstream loads into the plate config",
+   "evidence": "PLATE_SETTING_KEYS (engine_scene.cpp:103-106) lists curr_bed_type, print_sequence, first_layer_print_sequence, other_layers_print_sequence, spiral_mode, filament_map_mode and filament_map. Upstream bbs_3mf.cpp:5083-5093 also reads FILAMENT_VOL_MAP_ATTR into the plate config as \"filament_volume_map\" (standard or high-flow nozzle per filament, relevant for the H2D). It also reads other_layers_print_sequence_nums (:5054). The engine does not apply any of these per plate, so the app cannot tell the user that a plate's own nozzle-volume mapping is ignored. This is what requirement 4 asks the import info to report.",
+   "suggestion": "Add \"filament_volume_map\" (and, for completeness, \"other_layers_print_sequence_nums\") to PLATE_SETTING_KEYS. Extend TestProjects.threePlates and aProjectGoesOntoTheCurrentPlateAsWithEngine100 with such a plate entry."
+  },
+  {
+   "id": "T7",
+   "severity": "minor",
+   "title": "Test gaps: the 1.0.0 import result is not pinned, and the no-outline and nozzle-name paths have no test",
+   "evidence": "(a) aProjectGoesOntoTheCurrentPlateAsWithEngine100 (PlatesTest.kt:345-376) compares the new engine with itself (the 1.0.0 options document against ImportOptions().toJson()) plus structural checks (names, counts, plate 0, assertLaidOut). A change in the plate=0 placement would still pass, although the report says the 1.0.0 result 'is tested'. I checked it outside the suite: the 1.0.0 binary (agents/E1/slicy_cli-before) and the new one give identical offsets for three-plates.3mf on the H2D: shared (126,155),(104,155); cube20 (115,133); cube30 (121,182); small (99,192); tower x=225.4 y=273.795. (b) The NO_FOOTPRINT branch of arrange_all/pack_into_plates is checked only by a CLI probe (the report says so; my wall.stl probe agrees: the wall stays on plate 1 at (90,90)). (c) collect_result_messages with 'main nozzle'/'auxiliary nozzle' (engine_slice.cpp:84) is never triggered by a test.",
+   "suggestion": "(a) Pin the 1.0.0 offsets above (tolerance 1e-3) in aProjectGoesOntoTheCurrentPlateAsWithEngine100. (b) Add a small zero-thickness STL test resource and assert that arrange_all leaves it in place and does not count it as unfit. (c) If a G-code result check can be provoked cheaply on the X2D, assert the nozzle naming; otherwise unit-test the name selection."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Confirmed. remove_object now removes only the object's copies on the current plate. The object itself goes with its last copy. If the object has no copy on the current plate, the call fails with code error. rotate_object and drop_to_bed also act only on the current plate's copies; copies on other plates keep their angle and place. auto_orient and set_object_filament stay object-wide (an object's orientation and filament belong to the object; Studio's orient job also turns every copy). auto_orient now puts each plate's copies back on the bed separately. With one plate, every call behaves exactly as in 1.0.0. Corrected slicy_core.hpp, the Kotlin KDoc and the CLI help. New test objectToolsActOnTheCopiesOfTheCurrentPlate covers turning, dropping, removing and the error cases. The end of objectsAndSingleCopiesMoveToOtherPlates (a test written in this step) now asserts the new meaning; its final plate counts are still checked. Also checked with the ARM slicy_cli under qemu."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Kotlin ScenePlate has a new last parameter summary: SliceResult? = null, read from \"summary\" when it is not null. For this, SliceResult.parse got an internal overload that takes the parsed JSON object. platesAreAddedRenamedChosenAndRemoved now reads a plate list with and without a summary."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "Confirmed. PLATE_SETTING_KEYS now also lists other_layers_print_sequence_nums and filament_volume_map. filament_volume_map has no label of its own in Studio, so it is shown as 'Nozzle Volume Type'. Its display maps each number to the translated kind of nozzle through enum_keys_map, e.g. 'Standard, High Flow'. enable_filament_dynamic_map and has_filament_switcher are left out on purpose: Studio writes them for every plate and they describe the printer. Plate 3 of TestProjects.threePlates gained other_layers_print_sequence(_nums), filament_map_mode, filament_maps and filament_volume_maps, asserted in aProjectGoesOntoTheCurrentPlateAsWithEngine100. The 1.0.0 binary places the changed file exactly as before."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "Confirmed against Print.cpp: in 'by object' mode Studio tests the whole object's outline. New Engine::Impl::outlines(): with print_sequence = by object it returns the whole object's convex hull (ModelObject::convex_hull_2d with the copy's matrix), otherwise each part's hull. layout_fits and the import's prime tower check use it. New test anObjectPrintedByObjectKeepsItsWholeOutlineClearOfAnExcludedCorner: an X1C object of two parts with the excluded corner between them. Layer by layer it keeps its place and slices printable; by object it is re-arranged clear of the corner and slices printable. TestProjects.Cube gained a parts list for this."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "Same cause as T5. slice_fingerprint now hashes only object, part and copy ids, no positions in lists. theCurrentPlateIsSliced now removes an object of another plate that comes before the sliced plate's objects, then removes plate 0, which holds a copy of an object of the sliced plate: sliced stays true. The reviewer's CLI case now gives sliced=[True] after plate-remove 0."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "Confirmed. pack_into_plates now sizes the prime tower room on each new plate from the copies being packed (tower_for(copies, plate)), at that plate's tower place. arrange_all passes all copies (Studio's rule for arranging all plates); move_outside_to_new_plates passes only the copies that lie outside. New test copiesMovedOntoNewPlatesKeepRoomForTheirOwnPrimeTowerOnly (A1 mini, two filaments on the plate, four 80 mm cubes beside it). One-filament cubes: 1 new plate with all 4, no tower. Two-filament cubes: 2 new plates (3 + 1), which shows that the tower room does matter."
+     },
+     {
+      "id": "R7",
+      "status": "fixed",
+      "note": "All four gaps now have automated tests. (1) wall.stl test resource and aCopyWithoutOutlineStaysWhereItIsWhenAllPlatesAreArranged. (2) The 1.0.0 offsets and tower are pinned in aProjectGoesOntoTheCurrentPlateAsWithEngine100; the 1.0.0 binary gives exactly these values for the final three-plates file. (3) theResultCheckNamesTheNozzlesOfTheX2dAsBambuStudioDoes: a skirt beyond the auxiliary nozzle's reach gives the exact 'auxiliary nozzle' message; on the main nozzle the slice is printable. (A brim does not work for this: the slicer clips it to the reach.) (4) heightRangesKeepTheirOwnLayerHeightForTheNextNozzle has a range with its own filament. That test found a bug that already existed in E1: a height range's filament did not count as used, so no prime tower was reserved and the slice failed with 'A G-code path goes beyond the boundary of plate.' (E1's binary fails the same way). Fixed: range filaments now count for the plate's and scene's filaments, the tower and the nozzle reach in layout_fits, as Studio's PartPlate::get_extruders does."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Confirmed. The model's height ranges are no longer changed at all, which matches Studio. slice() hands Print::apply copies of the ranges brought into the nozzle limits; an RAII guard restores the originals after the slice and export. The scene's range_changes is now computed from the current nozzles. Removed the clamping on printer change and on import. New test: a round trip 0.4 -> 0.2 -> 0.4 nozzle on an H2D gives 0.28/0.24 back, the same layer count and weight. The reviewer's A1 mini project now slices 125 layers after the round trip, the same as a direct 0.4 slice (was 151)."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Confirmed: SIGSEGV with E1's and the pre-fix binary. At slice time a range without layer_height gets the object's layer height (else the process's), which is what Studio's range editor gives a new range, within the nozzle limits. It is not listed in range_changes because nothing the author set was changed; this is documented. New test aHeightRangeWithoutLayerHeightIsPrintedWithThatOfItsObject. The reviewer's project now slices printable with 100 layers (0.4 nozzle) and 200 (0.2), also with the ARM build under qemu."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Confirmed. The import's prime tower check now intersects the copies' outlines (outlines(), see R4) with the tower rectangle grown by brim + 2 mm, instead of comparing bounding boxes. Reviewer's case: the turned cube keeps (150.86, 206.7) and the other cube (100, 60); the base binary re-arranged both. The unturned square case is unchanged. New test anObjectWhoseOutlineIsClearOfThePrimeTowerKeepsItsPlace."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Confirmed. With keep_plates on a plate of the same size, each plate keeps the file's wipe_tower_x/wipe_tower_y (stored in PlateInfo.tower, missing values padded with the first one, as Studio does). The place is pulled back into the nozzles' reach together with the brim. When a printer change centres a plate's layout, the tower moves with it. New plates and the 1.0.0 paths keep the printer's default place, so the 1.0.0 result is unchanged. Reviewer's case: with keep_plates the objects stay at (178,232)/(100,60), the tower at (30,180), the slice is printable; with the 1.0.0 options the result equals the base. New test aProjectKeepsThePlacesOfItsPrimeTowersWithItsPlates: two plates; the slice of each prints the tower at the author's place (more than 1000 tower points there); a change to the A1 mini refits each plate with its tower clear of the objects; the 1.0.0 options put the tower at the default place."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "Same fix as R5 (fingerprint by ids only), with the same regression checks in theCurrentPlateIsSliced and the CLI probe."
+     },
+     {
+      "id": "T6",
+      "status": "fixed",
+      "note": "Same fix as R3: filament_volume_map and other_layers_print_sequence_nums are reported with a label and display, and the test project and import-info test cover them."
+     },
+     {
+      "id": "T7",
+      "status": "fixed",
+      "note": "Same as R7. (a) The offsets are pinned: shared (126,155)/(104,155), cube20 (115,133), cube30 (121,182), small (99,192), tower (225.4, 273.795), checked again with the 1.0.0 binary. (b) Wall test. (c) X2D result-check test."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/native/src/core/engine_impl.hpp (PlateInfo.tower; RangeChange by object index; new declarations: outlines, fit_layer_ranges on a copy of the ranges, range_changes(), copies_on, copies_on_current_plate, drop_copies_to_bed, used_filaments_of, tower_for, pack_into_plates first_plate; range_changes member removed)",
+     "/home/user/Slicy/native/src/core/engine_plates.cpp (fingerprint by ids only; copies_on / copies_on_current_plate / drop_copies_to_bed; arrange_all and move_outside_to_new_plates pass the plate the packing starts on)",
+     "/home/user/Slicy/native/src/core/engine_presets.cpp (printer change no longer changes ranges; fit_layer_ranges works on a copy, fills a missing layer height and reports changes; range_changes(); corrected comment of drop_nozzle_bound_object_settings)",
+     "/home/user/Slicy/native/src/core/engine_scene.cpp (plate setting keys and filament_volume_map label/display; range_filaments counted as used filaments, in object filaments and in the nozzle reach; tower_for with the author's tower place; tower room per packed plate; outlines() by print sequence; refit moves the author's tower; import keeps per-plate tower places with keep_plates and checks the tower against outlines; ranges no longer changed on import; remove_object / rotate_object / drop_to_bed act on the current plate; auto_orient drops per plate)",
+     "/home/user/Slicy/native/src/core/engine_slice.cpp (RAII guard: slice() hands fitted copies of the height ranges to the slicer and restores the authored ones)",
+     "/home/user/Slicy/native/src/core/slicy_core.hpp (docs: select_printer, import_pending, scene_json range_changes, remove_object, set_object_filament, rotate_object, drop_to_bed, auto_orient, plates section, arrange_all, move_outside_to_new_plates)",
+     "/home/user/Slicy/native/src/cli/main.cpp (help lines for remove, rotate, orient)",
+     "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/Models.kt (ScenePlate.summary; SliceResult.parse(JsonObject) overload; KDoc of Scene.rangeChanges and LayerRangeChange)",
+     "/home/user/Slicy/engine/src/main/kotlin/io/github/madtreasures/slicy/engine/SlicerEngine.kt (KDoc only: selectPrinter, importPending, removeObject, setObjectFilament, rotateObject, dropToBed, autoOrient, arrangeAll, moveOutsideToNewPlates)",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PlatesTest.kt (new tests objectToolsActOnTheCopiesOfTheCurrentPlate, aCopyWithoutOutlineStaysWhereItIsWhenAllPlatesAreArranged, copiesMovedOntoNewPlatesKeepRoomForTheirOwnPrimeTowerOnly, aProjectKeepsThePlacesOfItsPrimeTowersWithItsPlates; extended platesAreAddedRenamedChosenAndRemoved, objectsAndSingleCopiesMoveToOtherPlates, aProjectGoesOntoTheCurrentPlateAsWithEngine100, theCurrentPlateIsSliced)",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/PrinterModelsTest.kt (new tests heightRangesKeepTheirOwnLayerHeightForTheNextNozzle, aHeightRangeWithoutLayerHeightIsPrintedWithThatOfItsObject, anObjectPrintedByObjectKeepsItsWholeOutlineClearOfAnExcludedCorner, anObjectWhoseOutlineIsClearOfThePrimeTowerKeepsItsPlace, theResultCheckNamesTheNozzlesOfTheX2dAsBambuStudioDoes; helper objectFilaments; no existing line removed)",
+     "/home/user/Slicy/engine/src/test/kotlin/io/github/madtreasures/slicy/engine/TestProjects.kt (Cube.parts + Part; Range with optional layer height, own filament and options; project() with plate names, changed settings and prime tower places, onePlate delegates to it with identical output; plate 3 of threePlates gains its own print order and filament/nozzle assignment)",
+     "/home/user/Slicy/engine/src/test/resources/models/wall.stl (new: zero-thickness wall)",
+     "/home/user/Slicy/app/src/main/jniLibs/arm64-v8a/libslicy.so (rebuilt by build-android.sh; still skip-worktree)"
+    ],
+    "commands_run": [
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh (logs /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/build-host-9.log, -10.log, -11.log)",
+      "result": "exit 0 each time, 0 compiler warnings. Final host library: sha256sum native/.work/build/host/libslicy.so = 396f289fbe638aaa03b13e4e4185219118e3550a4172c34759c2cb4dfd4705e9. Build 11 only relinked; the final test run used this file."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2a-engine-test-fix1 :engine:test --rerun -PslicyHostLib=/home/user/Slicy/native/.work/build/host -PslicyResources=/home/user/Slicy/native/.work/resources -PslicyModels=/tmp/claude-0/s/909065034985/scratchpad/models",
+      "result": "2 of 63 failed. (1) My new wall test wrongly asserted allInside; the wall is not 'inside' even before arranging. Fixed the assertion to state that exactly. (2) The new range-with-own-filament test found the range-filament prime tower bug (see R7) and the engine was fixed."
+     },
+     {
+      "command": "same :engine:test run as E2a-engine-test-fix2 after the fixes",
+      "result": "GRADLE OK: 63 tests, 0 failures"
+     },
+     {
+      "command": "same :engine:test run as E2a-engine-test-fix3 (final sources, final host library 396f289f...)",
+      "result": "GRADLE OK. Test XML: EngineTest 13, PlatesTest 13, PrinterModelsTest 38 = 64 tests, 0 skipped, 0 failures, 0 errors (before the fix round: 55)"
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-android.sh (log agents/E2a/build-android-4.log)",
+      "result": "exit 0. Only the upstream Preset.hpp:795/910 -Wdefaulted-function-deleted warnings. Installed app/src/main/jniLibs/arm64-v8a/libslicy.so: 16061848 bytes, sha256 c50b53478f55b6538d46cf89c3032506fb9204c2901af56fd18faa6c9b17e78b, git ls-files -v shows 'S' (skip-worktree)."
+     },
+     {
+      "command": "llvm-nm -D --undefined-only and llvm-readelf -d on the phone libslicy.so",
+      "result": "0 imports of socket/connect/bind/listen/accept/accept4/getaddrinfo/gethostbyname/send*/recv*; NEEDED liblog, libm, libdl, libc"
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy E2a-app-compile-fix :app:compileDebugUnitTestKotlin -PslicyHostLib=/home/user/Slicy/native/.work/build/host",
+      "result": "GRADLE OK; :app:compileDebugKotlin and :app:compileDebugUnitTestKotlin were run again"
+     },
+     {
+      "command": "git diff $(cat /tmp/claude-0/s/909065034985/scratchpad/brief/bases/E2a) -- engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt native/src/jni/slicy_jni.cpp | grep -c '^-[^-]'",
+      "result": "0 removed or changed lines (65 added). EngineTest.kt and PrinterModelsTest.kt: 0 removed lines against the base."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare_100.sh > agents/E2a/compare-100-fix.txt",
+      "result": "Engine 1.0.0 vs new with the 1.0.0 options, cases v100-3plates, -2plates, -3plates-onto-scene, -3plates-plate2, -samples, -stl: 'no value of the old output changed or went missing' in every case; only added keys"
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/E2a/probe/compare_all.sh > agents/E2a/compare-base-fix.txt",
+      "result": "E1's binary vs new: only added keys. Two exceptions: x1c-turned-clear, the intended V1-1 fix (now (30,40)/(128,128)), and the scene-h2d slice summary (time 1988 -> 1992 s, size 102725 -> 102857), the slicer's known run-to-run variation, the same values as in the implementer's report"
+     },
+     {
+      "command": "python3 -I agents/E2a/fix/p_v100.py (1.0.0 binary vs new on the final three-plates.3mf from the test run, 1.0.0 options)",
+      "result": "Identical: shared (126,155)/(104,155), cube20 (115,133), cube30 (121,182), small (99,192), tower x 225.4 y 273.795; these are the values pinned in the test"
+     },
+     {
+      "command": "python3 -I agents/E2a/fix/p_ranges.py, p_tower.py, p_t5.py, p_rangefil.py, p_outside.py (reviewers' projects in agents/E2a-review/projects and my own, final host binary)",
+      "result": "T1: range_changes after 0.2 = [0.28->0.14, 0.24->0.14], after back to 0.4 = []; 125 layers = direct slice (was 151). T2: printable, 100 layers (0.4) / 200 (0.2), no crash. T3: diamond kept at (150.86,206.7) (base re-arranged). T4: keep_plates keeps (178,232)/(100,60) and tower (30,180), printable; 1.0.0 options identical to base. T5: sliced [True] after plate-remove 0. Range filament: base filaments_used [1], no tower, not printable; new [1,2], tower reserved, printable. Copies beside the plate: 1 new plate (one filament) vs 2 (two filaments)."
+     },
+     {
+      "command": "qemu-aarch64-static native/.work/build/android-arm64-v8a/slicy_cli ... A1 mini: open a1m-no-lh-range.3mf, import, slice, count 0 2, plate-move 0 1 -1, rotate 0 0 45, scene, plate-select 0, remove 0, plates",
+      "result": "exit 0. Slice printable, 100 layers. Rotate turned only the copy on the current plate (rotation x 0.785 on plate 0, 0.0 on plate 1). remove 0 on plate 0 left the object with its copy on plate 1: plates [(0,0),(1,1)]."
+     },
+     {
+      "command": "git status --short; git log --oneline -3",
+      "result": "Working tree clean: the orchestrator committed WIP snapshots c12b94a and e4130ce, which contain this fix round. I committed nothing. No step-O file was touched (0 files under build-occt/scripts/occt/tests/data/step in the diff against the base)."
+     }
+    ],
+    "open_issues": [
+     "The plates' own settings (bed type, print order, filament and nozzle assignment and others) are still only reported in open_file plates[].settings, not applied per plate. The engine keeps one set of settings for the whole project.",
+     "auto_orient and set_object_filament stay object-wide (documented). A copy turned by auto_orient on another plate keeps its place and that plate is not refitted. Its plates[].all_inside reports it if it leaves the plate, but overlaps with other copies there are not detected (as for any turn before).",
+     "A height range without its own layer height (which Studio never writes) is printed with the object's or process's layer height and is not listed in range_changes. The reviewer suggested listing it; I left it out because nothing the author set was changed.",
+     "Changed behaviour for projects whose height ranges have their own filament: those filaments now count for the plate's and scene's filaments, the prime tower and the nozzle reach. Before, the slice of such a project failed ('A G-code path goes beyond the boundary of plate.'), also in E1.",
+     "The author's prime tower places are kept only with keep_plates on a plate of the same size. With plate = 0 without keep_plates (the 1.0.0 meaning) and with plate = n, the tower stays at the printer's default place, as in 1.0.0.",
+     "fit_layer_ranges' use of a range's own filament changes the limits only when the nozzles of a printer differ in size, which no preset here has. The test checks that the range prints with its filament and within the limits, not a case with different limits.",
+     "The X2D result-check test triggers the error with a skirt. A brim would not trigger it, because the slicer clips the brim to the nozzle's reach.",
+     "instance_plates still keeps entries for copies deleted by set_instance_count. remove_object and remove_plate now erase theirs. This is harmless, because copy ids are never reused.",
+     "Slicing has run-to-run variation (also with E1's binary), e.g. 1988 vs 1992 s for the H2D comparison scene. Slice summaries cannot be compared bit for bit.",
+     "Not verified: real multi-plate Studio projects (none on this machine) and anything on a phone or printer. The phone library was only built; the ARM code ran as the static slicy_cli under qemu."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "Code: remove_object (engine_scene.cpp) deletes only the copies from copies_on_current_plate(), in reverse order, and erases their instance_plates entries. The object itself is deleted only with its last copy. rotate_object turns only the current plate's copies and drops just those with drop_copies_to_bed() (engine_plates.cpp; with all copies it does the same as ModelObject::ensure_on_bed). drop_to_bed does the same and errors when the current plate has no copy. auto_orient stays object-wide, as upstream OrientJob turns every instance, then drops each plate's copies. Docs are corrected in slicy_core.hpp (remove_object/rotate_object/drop_to_bed/auto_orient and the plates section), the SlicerEngine.kt KDoc (lines 152-194) and the CLI help. Probe r1r5.py (A1 mini, 9+3 copies spread by arrange-all): turning 30 deg on plate 1 changed only the plate-1 copies (0.524 rad); the plate-0 copies kept 0. Removing on plate 1 left the 9 plate-0 copies. remove or rotate on a plate without a copy gives 'error [error]: The object has no copy on the current plate'. Probe arm.py: the ARM slicy_cli under qemu gives the same results as the host (rotate turns only plate 1's copy; remove on plate 0 leaves plates [(0,0),(1,1)]). The new test objectToolsActOnTheCopiesOfTheCurrentPlate passed. With one plate the JSON is unchanged against 1.0.0 (vcompare v100-objtools and v100-stl: only added keys)."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "Models.kt: ScenePlate has a new last parameter summary: SliceResult? = null, parsed from \"summary\" when it is not null (o.obj(\"summary\")?.let { SliceResult.parse(it) }) through the new internal SliceResult.parse(JsonObject). platesAreAddedRenamedChosenAndRemoved parses a plate list with and without a summary and passed. The forced app recompile (:app:compileDebugKotlin and :app:compileDebugUnitTestKotlin with --rerun) succeeded with 0 warnings."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "PLATE_SETTING_KEYS now also lists other_layers_print_sequence_nums and filament_volume_map. setting_entry labels filament_volume_map with the nozzle_volume_type definition and maps each number through enum_keys_map. Probe r3de.py on the final three-plates.3mf: plate 3 reports other_layers_print_sequence(_nums), filament_map_mode, filament_map and filament_volume_map, shown as 'Nozzle Volume Type' = 'Standard, High Flow' (German: 'Düse Volumen-Typ' = 'Standard, Hoher Durchfluss'). aProjectGoesOntoTheCurrentPlateAsWithEngine100 asserts these and passed. Leaving out enable_filament_dynamic_map and has_filament_switcher is justified: Studio writes them for every plate and they describe the printer."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "New Engine::Impl::outlines(): with print_sequence ByObject it returns obj->convex_hull_2d(instance matrix), otherwise the hull of each model part. Both layout_fits() and the import's prime tower check use it. This matches upstream Print.cpp: sequential_print_clearance_valid tests model_object()->convex_hull_2d without offset against the exclude polygons, and layered_print_cleareance_valid tests each volume. The new test anObjectPrintedByObjectKeepsItsWholeOutlineClearOfAnExcludedCorner (X1C object of two parts with the excluded corner between them) passed: printed layer by layer the object keeps its place, printed by object it is re-arranged, and both slices are printable."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "The fix-round diff removes add(o) and add(i) from slice_fingerprint. It now hashes only object, volume and copy ids, matrices, timestamps and the plate's tower values. Removing objects never reorders the rest, so ids are enough. Probe r1r5.py: sliced [False, True] becomes [True] after plate-remove 0, which deleted cube20. Removing cube20 on plate 0 with remove keeps plate 1 sliced=True. The extended theCurrentPlateIsSliced passed."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "pack_into_plates now reserves tower_for(packed, first_plate + bin, flat) for each bin (engine_scene.cpp:845). arrange_all passes all copies with first_plate 0. move_outside_to_new_plates passes only the outside copies, starting at the first new plate, which gets the default tower place. The new test copiesMovedOntoNewPlatesKeepRoomForTheirOwnPrimeTowerOnly passed: on an A1 mini, four one-filament 80 mm cubes go onto 1 new plate without a tower, and two-filament cubes need 2 plates (3+1)."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "All four gaps have tests, and all passed in my run. (1) wall.stl with aCopyWithoutOutlineStaysWhereItIsWhenAllPlatesAreArranged. (2) The 1.0.0 offsets are pinned in aProjectGoesOntoTheCurrentPlateAsWithEngine100. My v100.py run of the real 1.0.0 binary (agents/E1/slicy_cli-before) on the final three-plates.3mf gives exactly the pinned values: shared (126,155)/(104,155), cube20 (115,133), cube30 (121,182), small (99,192), tower 225.4/273.795. (3) theResultCheckNamesTheNozzlesOfTheX2dAsBambuStudioDoes checks the exact 'auxiliary nozzle' message. (4) heightRangesKeepTheirOwnLayerHeightForTheNextNozzle includes a range with its own filament. That test exposed an E1 bug: a range's filament did not count as used. It is fixed: range_filaments() is counted in used_filaments_of, the scene's object filaments and the nozzle reach in layout_fits, skipping id 0 as upstream PartPlate::get_extruders does. The remaining limitation is documented: no preset here has nozzles of different sizes, so a range's own filament cannot change the limits in a test."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "A printer change and an import no longer call fit_layer_ranges. slice() fits copies of the ranges, and the FittedRanges RAII guard puts the authored ranges back (engine_slice.cpp:610-629). print.apply at engine_slice.cpp:679 is the only Print::apply call. Export uses SkipModel. range_changes() is computed from the current nozzles. Probe t1t2.py on the reviewer's a1m-lh-only.3mf: range_changes after 0.2 = [0.28->0.14, 0.24->0.14], back on 0.4 = []. The slice after the round trip has 125 layers and 3.8765 g; a direct 0.4 slice has 125 layers and 3.8757 g (it had 151 layers before the fix). The ARM build under qemu gives the same results. heightRangesKeepTheirOwnLayerHeightForTheNextNozzle (H2D 0.4 -> 0.2 -> 0.4) passed."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "At slice time, fit_layer_ranges gives a range without layer_height the object's layer height (else the process's), within the nozzle limits. Probe on the reviewer's a1m-no-lh-range.3mf: the base binary crashes with rc -11 (SIGSEGV) on both 0.4 and 0.2. The new binary returns rc 0 and a printable slice with 100 layers (0.4) and 200 (0.2). The ARM build under qemu is also printable with 100 layers. The a1m-all variant is printable with 125/181 layers. Such a range is not listed in range_changes; this is documented in the slicy_core.hpp scene_json doc, and the reason holds: nothing the author set is changed, and Studio's range editor gives a new range the object's height. aHeightRangeWithoutLayerHeightIsPrintedWithThatOfItsObject passed."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "The import's tower check now intersects outlines(inst) with the tower rectangle grown by brim + 2 mm, where it used to compare bounding boxes. Probe t3t4.py on x1c-diamond-near-tower.3mf: the base binary re-arranges to (135.17,135.17)/(116.69,116.69). The new binary keeps (150.86,206.7)/(100,60), and the slice is printable. The x1c-square-clear case is unchanged in both. anObjectWhoseOutlineIsClearOfThePrimeTowerKeepsItsPlace passed."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "With keep_plates on a bed of the same size, PlateInfo.tower takes wipe_tower_x/y[k] for each file plate. get_at pads missing values with the first, and empty vectors are guarded. tower_for clamps the place into the nozzles' reach together with the brim, using std::max so the clamp bounds cannot invert. refit_objects moves the tower along with a re-centred layout, and place_wipe_tower keeps the author's value when no tower is needed. Probe on x1c-own-tower.3mf: with keep_plates the objects stay at (178,232)/(100,60) and the tower at (30,180), and the slice is printable with a tower. With the 1.0.0 options the result equals the base binary (tower 164.86/220.7). aProjectKeepsThePlacesOfItsPrimeTowersWithItsPlates passed. Keeping the default place for plate=0 without keep_plates is required by the 1.0.0 meaning and is documented."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "Same fix as R5: the fingerprint is computed from ids only. The reviewer's CLI case (A1 mini, cube20 on plate 0, tshape on plate 1, slice, plate-remove 0) now gives sliced [True]. theCurrentPlateIsSliced covers removing an object of another plate and removing plate 0, and passed."
+     },
+     {
+      "id": "T6",
+      "resolved": true,
+      "evidence": "Same fix as R3: filament_volume_map and other_layers_print_sequence_nums are reported with a label and a display text. The test project's plate 3 and the import-info test cover them, and probe r3de.py confirmed the values in English and German."
+     },
+     {
+      "id": "T7",
+      "resolved": true,
+      "evidence": "(a) The offsets and the tower are pinned and match the real 1.0.0 binary exactly (my v100.py run, see R7). (b) aCopyWithoutOutlineStaysWhereItIsWhenAllPlatesAreArranged uses the new wall.stl resource. (c) theResultCheckNamesTheNozzlesOfTheX2dAsBambuStudioDoes triggers the result check on the X2D and asserts the 'auxiliary nozzle' naming. All three passed in my :engine:test --rerun run (64 tests, 0 failures, 0 skipped)."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "minor",
+      "title": "After R1, an object's 'size' in the scene can describe a copy on another plate that is turned differently from the ones the user sees",
+      "evidence": "scene_json sets the object's size from copy 0 only: engine_scene.cpp:1173-1174 `if (k == 0) item[\"size\"] = vec3_json(box.size());`. The Kotlin KDoc (Models.kt:425) says 'size of the first copy in mm', and the app's object panel shows obj.size (app/.../ui/Workspace.kt:469). Since R1, rotate_object turns only the current plate's copies, so copies of one object can now differ by plate in height too, not only by the Z turn that arranging gives. Probe size.py (A1 mini): add tshape.stl, count 0 2, plate-move 0 1 -1, plate-select 1, rotate 0 0 90. The scene then gives the object size [40,10,35], from copy 0 on plate 0, while the current plate's copy has the box [10,35,40]. With one plate nothing changes, so the 1.0.0 app is not affected. A plate-aware UI that reuses the panel would show the wrong dimensions for objects whose first copy lies on another plate. Partly pre-existing: plate-move and arrange already turned single copies about Z, which swaps X and Y.",
+      "suggestion": "Report 'size' for the first copy on the current plate, falling back to copy 0 when the current plate has none; with one plate this is identical to 1.0.0. Update the KDoc to match. Alternatively, document in scene_json and the KDoc that a plate-aware UI must use the min/max of the current plate's copies, so the app step uses those."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "sha256sum native/.work/build/host/libslicy.so app/src/main/jniLibs/arm64-v8a/libslicy.so; git ls-files -v app/src/main/jniLibs/arm64-v8a/libslicy.so",
+      "result": "Host 396f289fbe638aaa03b13e4e4185219118e3550a4172c34759c2cb4dfd4705e9 and phone c50b53478f55b6538d46cf89c3032506fb9204c2901af56fd18faa6c9b17e78b (16061848 bytes), both as the engineer claimed; the phone library is flagged 'S' (skip-worktree)"
+     },
+     {
+      "command": "ninja -n in native/.work/build/host and native/.work/build/android-arm64-v8a",
+      "result": "'no work to do' in both: the built outputs match the current sources"
+     },
+     {
+      "command": "cd /home/user/Slicy && JOBS=3 bash native/scripts/build-host.sh (log agents/E2a-verify/build-host.log)",
+      "result": "exit 0. Only BuildInfo.cpp was recompiled and the library relinked. 0 compiler warnings. libslicy.so sha256 unchanged at 396f289f..."
+     },
+     {
+      "command": "cmake configure (same flags as build-android.sh) + cmake --build -j 3 --target slicy slicy_cli in native/.work/build/android-arm64-v8a, then llvm-strip --strip-unneeded into the scratch dir; no install into jniLibs",
+      "result": "exit 0, 0 warnings. The stripped library's sha256 is c50b53478f55..., identical to the installed app/src/main/jniLibs/arm64-v8a/libslicy.so"
+     },
+     {
+      "command": "clang++ -fsyntax-only -Wall -Wextra on engine_plates/presets/scene/slice.cpp, slicy_jni.cpp and cli/main.cpp",
+      "result": "rc 0. The only warnings come from flags beyond the project's: -Wmissing-field-initializers for PlateInfo::tower at engine_scene.cpp:1485 (harmless, the std::optional starts empty) and the existing -Wdeprecated-copy at lines 724/725"
+     },
+     {
+      "command": "bash tools/gw2.sh /home/user/Slicy E2a-verify-engine-test :engine:test --rerun -PslicyHostLib=.../native/.work/build/host -PslicyResources=.../native/.work/resources -PslicyModels=.../scratchpad/models",
+      "result": "GRADLE OK, BUILD SUCCESSFUL. Test XML: EngineTest 13, PlatesTest 13, PrinterModelsTest 38 = 64 tests, 0 skipped, 0 failures, 0 errors; every new test named in the resolutions is among them"
+     },
+     {
+      "command": "bash tools/gw2.sh /home/user/Slicy E2a-verify-app-compile2 :app:compileDebugKotlin --rerun :app:compileDebugUnitTestKotlin --rerun -PslicyHostLib=.../native/.work/build/host",
+      "result": "BUILD SUCCESSFUL; both tasks ran, 0 Kotlin warnings"
+     },
+     {
+      "command": "python3 -I probe/t1t2.py (reviewer projects a1m-lh-only, a1m-no-lh-range, a1m-all; new vs base binary)",
+      "result": "T1: range_changes after 0.2 = [0.28->0.14, 0.24->0.14], after 0.4 = []; the round-trip slice has 125 layers like a direct 0.4 slice. T2: base rc -11 (SIGSEGV); new printable with 100 layers (0.4) and 200 (0.2)"
+     },
+     {
+      "command": "python3 -I probe/t3t4.py (x1c-diamond-near-tower, x1c-square-clear, x1c-own-tower)",
+      "result": "T3: diamond keeps (150.86,206.7) where base re-arranges it; square unchanged. T4: with keep_plates the objects stay at (178,232)/(100,60) and the tower at (30,180), printable; with the 1.0.0 options the result equals base"
+     },
+     {
+      "command": "python3 -I probe/r1r5.py and probe/r3de.py",
+      "result": "R1: per-plate rotate and remove behave as claimed, with the error on a plate without a copy. R5/T5: sliced stays True. R3: plate 3 reports filament_volume_map 'Nozzle Volume Type' = 'Standard, High Flow' (German 'Düse Volumen-Typ')"
+     },
+     {
+      "command": "python3 -I probe/v100.py and probe/vcompare.py (1.0.0 binary and E1 base binary vs new)",
+      "result": "The 1.0.0 binary gives the pinned offsets exactly. In all 10 v100 cases (three/two plates, onto scene, plate 2/3, samples, STL, object tools) and all 8 base cases (catalog, models, scene tools, A1 mini, 3 plates X1/P1S, samples, height ranges) the new output differs only by added keys"
+     },
+     {
+      "command": "python3 -I probe/arm.py (qemu-aarch64-static native/.work/build/android-arm64-v8a/slicy_cli vs host)",
+      "result": "ARM and host give identical results: per-plate rotate/remove, T2 slice printable with 100 layers, T1 round trip 125 layers with range_changes [] / [0.28->0.14, 0.24->0.14] / []"
+     },
+     {
+      "command": "python3 -I probe/size.py, probe/rot.py, probe/mv.py",
+      "result": "Single-copy rotation is identical in v100, base and new. Placing a copy (plate-move, arrange) may turn it 90 deg about Z, as 1.0.0's arrange already does. The object's 'size' stays that of copy 0 on another plate after a per-plate turn (N1)"
+     },
+     {
+      "command": "llvm-nm -D --undefined-only and llvm-readelf -d on the phone libslicy.so",
+      "result": "0 socket/connect/bind/listen/accept/getaddrinfo/gethostbyname/send/recv imports; NEEDED liblog, libm, libdl, libc"
+     },
+     {
+      "command": "git status --short; git log --oneline -3; git diff --name-only 9516bb9 e4130ce outside native/engine/jniLibs; same diff on the step-O paths",
+      "result": "Working tree clean at HEAD e4130ce: I changed no tracked or untracked file, and all probes and outputs are in the scratch dir agents/E2a-verify. The step diff touches only native/, engine/ and jniLibs, and no step-O file. The Gradle processes still running were started at 12:58/13:03 by another agent (.work/apptree :app:testDebugUnitTest) and were left alone"
+     }
+    ],
+    "verdict": "All 14 findings (R1-R7, T1-T7) are resolved. I checked each in the code and re-ran the reviewers' probes: the T2 crash is gone, the T1 round trip prints the authored heights again, the T3/T4 layouts and towers are kept, and R1's per-plate object tools and R5/T5's sliced flag work as claimed. The new tests also pass. Rebuilding gives bit-identical libraries: host 396f289f..., phone c50b5347... (rebuilt and stripped outside jniLibs). :engine:test passes 64/64 with 0 skipped, and the app (main and unit-test Kotlin) compiles with 0 warnings. The scene and import JSON against both the 1.0.0 binary and E1's binary differ only by added keys, and the ARM CLI under qemu matches the host. The phone library imports no socket functions. The tree is unmodified and no step-O file was touched. One new minor point (N1): an object's 'size' in the scene still describes copy 0, which after the per-plate turn may lie on another plate in another orientation. It does not affect the one-plate app but should be settled before the app shows several plates."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "After R1, an object's 'size' in the scene can describe a copy on another plate that is turned differently from the ones the user sees",
+     "evidence": "scene_json sets the object's size from copy 0 only: engine_scene.cpp:1173-1174 `if (k == 0) item[\"size\"] = vec3_json(box.size());`. The Kotlin KDoc (Models.kt:425) says 'size of the first copy in mm', and the app's object panel shows obj.size (app/.../ui/Workspace.kt:469). Since R1, rotate_object turns only the current plate's copies, so copies of one object can now differ by plate in height too, not only by the Z turn that arranging gives. Probe size.py (A1 mini): add tshape.stl, count 0 2, plate-move 0 1 -1, plate-select 1, rotate 0 0 90. The scene then gives the object size [40,10,35], from copy 0 on plate 0, while the current plate's copy has the box [10,35,40]. With one plate nothing changes, so the 1.0.0 app is not affected. A plate-aware UI that reuses the panel would show the wrong dimensions for objects whose first copy lies on another plate. Partly pre-existing: plate-move and arrange already turned single copies about Z, which swaps X and Y.",
+     "suggestion": "Report 'size' for the first copy on the current plate, falling back to copy 0 when the current plate has none; with one plate this is identical to 1.0.0. Update the KDoc to match. Alternatively, document in scene_json and the KDoc that a plate-aware UI must use the min/max of the current plate's copies, so the app step uses those."
+    }
+   ]
+  }
+ ]
+}

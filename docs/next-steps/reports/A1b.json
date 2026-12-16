@@ -1,0 +1,526 @@
+{
+ "step": "A1b",
+ "impl": {
+  "summary": "Step A1b is done in /home/user/Slicy/.work/apptree, starting from base bbb8175. Nothing is committed and HEAD is still bbb8175. 20 files were modified and 20 are new, all under app/. Nothing changed in gl/, jniLibs, engine-resources, printerlink/ or engine/. The \"Done means\" holds: four complete runs of the app suite in a row were green (257 tests in 61 classes each), lint is clean, assembleDebug works and the API check passes. The root README is not among this step's files, so its text is prepared in the scratch directory instead.\n\nLEFTOVER 1 – the BusyDialog Looper crash\n- Cause: the UI collected repository state with the default context. EngineRepository.state and .notices are written on the \"slicy-engine\" thread; PrinterRepository.state is written from the threads of the printer connection. Under the Compose test dispatchers the collector resumed on the writing thread and recomposed there. BusyDialog (AppRoot.kt:411) and SendDialog then reached SlicyDialog (Common.kt:384) and built an android.app.Dialog on a thread without a Looper.\n- Deterministic reproduction: journey/ThreadJourneyTest.kt has EngineThreadJourneyTest and PrinterThreadJourneyTest. Each moves the Compose test clock (Journey.testScheduler, a TestCoroutineScheduler now passed to createEmptyComposeRule) on the engine thread, or on a thread without a Looper, at the moment the busy or send dialog is due.\n- On a copy of the base commit that adds only this test and the scheduler hook: 2 tests, 2 failed with \"Can't create handler inside thread ... slicy-engine / no-looper ... Looper.prepare()\". The stack goes through BusyDialog/SendDialog to SlicyDialog. This was run twice (logs A1b-repro-basecopy and A1b-repro-basecopy2).\n- Fix: new ui/MainThread.kt with:\n  - `collectOnMain()` = collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)\n  - `rememberMainScope()`\n  - `onMain{}`\n  - `Flow.collectOnMain{}`\n- SlicyRoot now collects engine.state, printers.state, history.state and engine.notices on the main thread. The screen scopes and the produceState writes in AppRoot, PrinterScreens, SettingsList, SettingsScreens, AboutScreen and HistoryScreen now run on Main.immediate. PrinterSync is a stateless object with no flow, and the gl/ code collects no flows.\n- Both new tests and all 9 Shell journeys passed in every complete run.\n\nLEFTOVER 2 – panels cut at large fonts\n- New ui/Panels.kt (ScrollingPanel, PanelRoom, Modifier.wholeIn). When a row that must be seen whole is taller than the scrolling middle of a panel, the whole panel (head, rows and buttons) scrolls. The set-up, object and preview panels in Workspace.kt use it.\n- Chips now wrap their labels (Design.kt; min height 36 dp, no maxLines).\n- The nozzle legend keeps 56 dp clear of the reset-view and arrange buttons.\n- New journeys, each with ScreenChecks:\n  - SmallSidewaysHugeFontShellJourneyTest (w640dp-h360dp-land, font 2.0)\n  - SmallSidewaysHugeFontFilesJourneyTest (same size, including the preview)\n  - SplitScreenLargeFontFilesJourneyTest (w411dp-h420dp, font 1.3, opens the preview)\n\nPART 1 – HISTORY (core/history/)\n\nStore layout (JobStore), in app-private files/history/:\n- `<id>/job.json` – JSON, \"format\": 1\n- `<id>/thumbnail.png`\n- `<id>/print.gcode.3mf`\n- `<id>/scene.bin`\n- The id is the send time in 13 digits, \"-\", then 4 hex digits. It is unique within the process.\n\nStore rules:\n- A new job is assembled in `.new-<id>/` and renamed once it is whole.\n- job.json is written to `*.part`, fsynced, then moved with ATOMIC_MOVE over the old one.\n- A job being removed is renamed to `.gone-<id>/` first.\n- load() removes leftovers: `.new-*` folders not being staged, `.gone-*`, `*.part`, unreadable or oversized (>256 KB) records, and folders whose record names another id. It then sorts newest first (sentAt, then id).\n- Removal never follows symbolic links (deleteTree via Files.walkFileTree). A test covers this, and it fails with the old File.deleteRecursively.\n- Limits (Limits(records=200, printFiles=5, printFileBytes=500 MB, snapshotBytes=300 MB)): 200 records with thumbnails; print files of the newest jobs, at most 5 and at most 500 MB together; snapshots at most 300 MB together.\n- Counting starts at the newest job. Once a file does not fit, it and the files of all older jobs are dropped. The record stays, and its page shows \"Nicht mehr gespeichert\".\n- The thumbnail is Metadata/plate_<plate>.png from the print file, at most 1 MB.\n- The print file is secured when the job is recorded (hard link, copy fallback), because the engine rewrites the same output file.\n- The backup exclusion covers the history (allowBackup=false; data_extraction_rules exclude everything).\n\nRecording:\n- PrinterRepository.send(..., plate, details) records only on StartResult.Accepted.\n- JobHistory runs on its own thread \"slicy-history\". There it writes the record, the thumbnail and the snapshot.\n\nHow a running job is matched to a record (JobTracker):\n- A report concerns a record if it comes from the same serial, and either:\n  - the printer reports our job id (non-empty, not \"0\"), or\n  - the job name equals the file name without .gcode.3mf or the file name, or the last segment of gcode_file equals the file name (ignoring case), and the time is within sentAt − 60 s … sentAt + 2 × estimate + 24 h.\n- Only the newest open job (SENT or PRINTING) of a printer is followed.\n- PREPARE, SLICING, RUNNING and PAUSE → PRINTING. FINISH → FINISHED. FAILED → CANCELLED if print_error is 0x0300400C or the app sent stop, otherwise FAILED.\n- For 5 minutes after sending, FINISH or FAILED not matched by id (while the job was not yet seen printing), IDLE, and reports about other jobs are ignored. After that, IDLE or another job → UNKNOWN.\n- Sending a new job to a printer turns its older open jobs UNKNOWN.\n- At start-up, open jobs past their window become UNKNOWN.\n- The last report per serial is replayed right after recording, because the printer can report before the record exists.\n\nUI:\n- Verlauf tab: grouped by day, with thumbnail, name, printer, time, estimate and an outcome chip. Empty state. \"Verlauf leeren\" in the menu, with a confirmation.\n- Job page:\n  - picture slot (`JobScreen(picture=)`), showing the thumbnail; without a snapshot it adds \"Keine 3D-Daten\" with an ⓘ\n  - all the facts, plus kept/dropped for the print file and the 3D data, each with an ⓘ\n  - \"Erneut senden\": only with a print file and a fitting printer model. It opens SendScreen with the stored file, the filament mapping and the record's plate; the new record links the snapshot.\n  - \"Löschen\", with a confirmation\n- Dashboard: hero3d shows the thumbnail of JobTracker.current(...).\n\nPART 2 – SNAPSHOT (JobSnapshot)\n- Format version 1, magic \"SLSN\", little-endian. It holds the bed (size, areas, extruder areas and heights, exclusion areas), the layer heights, the total height, the plate number, the filament colours, the meshes (positions, indices, parts with filaments) and the copies (mesh, filament, colour, column-major 4×4 matrix), followed by a CRC32.\n- It is written mesh by mesh through a 64 KB buffer.\n- The reader works with a visitor (streaming) or returns a whole Snapshot (null if the file is broken). It refuses other versions, counts beyond the limits or beyond the file's size before allocating, a wrong checksum, and trailing bytes.\n\nPART 3 – INFO BOXES\n- The table of strings is in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/strings.md. In values/strings.xml: 340 strings – 125 label, 49 value, 40 state, 59 short dynamic warning, 67 explanation. strings_a1b.xml: 37 strings. No string is unused, and no German text is missing.\n- Moved behind ⓘ in this step:\n  - the engine's own words in failure dialogs (FailureDialog plus the new EngineDetail: a short text stays whole; a long one shows its first line, with all of it behind the ⓘ)\n  - the engine's start error (ⓘ titled with the new string failed_detail)\n  - all 8 new history explanations\n- The audit found no existing *_info string shown without a tap.\n- Data-driven tests:\n  - Explanations: 75 *_info strings plus alsoExplaining, and the engine's tooltips.\n  - ScreenChecks (with engineTexts and boxes).\n  - InfoAuditJourneyTest and EnglishInfoAuditJourneyTest: 36 AuditScreens, 60 info boxes opened, 193 / 184 engine texts checked.\n  - ExplanationsTest: German and English texts, plus a source scan of everything handed to an ⓘ.\n  - FailureDialogLookTest.\n\nRESULTS\n- Complete suite:\n  - run 1: did not test anything. The kernel's OOM killer (memory cgroup) killed the shared Gradle daemon after 117 s, before the test task ran.\n  - runs 2–5, in a row: each 257 tests in 61 classes, 0 failures, 0 errors, 0 skipped (580 s, 531 s, 622 s and 646 s). The GL rig tests ran (SLICY_GL_RIG=required).\n  - The 257 tests are 208 before plus 49 new ones.\n- lintDebug: 0 errors, 0 warnings, 15 informational dependency-version hints. assembleDebug OK.\n- check-android-api.py: 1287 classes, 801 platform uses, all present in API 28.\n- I looked at the screenshots of the history, the failure dialog, the English audit and the new small-screen journeys (contact sheets in the scratch directory).",
+  "files_changed": [
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/MainActivity.kt (modified: passes app.history to SlicyRoot)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/SlicyApp.kt (modified: creates JobHistory(File(filesDir, \"history\")) and hands it to PrinterRepository)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/PrinterRepository.kt (modified: history hook in onStatus/stopPrint; send(..., plate, details) records on Accepted; start command uses plate)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AboutScreen.kt (modified: produceState write on main)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AppRoot.kt (modified: collectOnMain, Screen.Job/SendAgain, history tab, dashboard JobHero, FailureDialog extracted with EngineDetail, engine start error via EngineDetail)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Design.kt (modified: Chip wraps)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/HistoryScreen.kt (rewritten: list by day, OutcomeChip, JobThumbnail/JobPicture/JobHero, JobScreen with picture slot)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Info.kt (modified: isShortMessage, EngineDetail)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/PrinterScreens.kt (modified: main scope)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SendScreen.kt (modified: works from SendJob; plate/details to send; nozzle comparison only for the plate on screen)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SettingsList.kt (modified: main scope)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SettingsScreens.kt (modified: main scope)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Workspace.kt (modified: ScrollingPanel for set-up/object/preview panels, legend padding)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobHistory.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobRecord.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobSnapshot.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobStore.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobTracker.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/MainThread.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Panels.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SendJob.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/main/res/values/strings_a1b.xml (new, 37 strings)",
+   "/home/user/Slicy/.work/apptree/app/src/main/res/values-de/strings_a1b.xml (new, 37 strings)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobHistoryTest.kt (new, 8 tests)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobSnapshotTest.kt (new, 6 tests)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobStoreTest.kt (new, 15 tests)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobTrackerTest.kt (new, 9 tests)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Explanations.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ExplanationsTest.kt (new, 2 tests)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/HistoryJourneyTest.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/InfoAuditJourneyTest.kt (new: InfoAudit, AuditScreen, InfoAuditJourneyTest, EnglishInfoAuditJourneyTest)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ThreadJourneyTest.kt (new: ThreadJourney, EngineThreadJourneyTest, PrinterThreadJourneyTest)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/FailureDialogLookTest.kt (new)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/FakePrinter.kt (modified: printError, echoesJobId, jobId from project_file, finishJob(error), companion report(...))",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/FilesJourneyTest.kt (modified: preview scroll checks, SmallSidewaysHugeFontFilesJourneyTest, SplitScreenLargeFontFilesJourneyTest)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Journey.kt (modified: testScheduler for the compose rule, scrollTo(label))",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ScreenChecks.kt (modified: explanations from Explanations, engineTexts, boxes)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/SidewaysShellJourneyTest.kt (modified: SmallSidewaysHugeFontShellJourneyTest)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/ProfileLookTest.kt (modified: long engine start error behind its ⓘ)",
+   "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/SendLookTest.kt (modified: SendScreen call)",
+   "/tmp/claude-0/s/909065034985/scratchpad/agents/A1b/strings.md (scratch deliverable: role table of every string)",
+   "/tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md (scratch: German README text for the history, rules and file layout)"
+  ],
+  "commands_run": [
+   {
+    "command": "SLICY_GL_RIG=required bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/basecopy A1b-repro-basecopy2 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/e1 -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1b/shots-basecopy -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain --tests '*ThreadJourneyTest*'  (basecopy = app sources of bbb8175 + ThreadJourneyTest.kt + the testScheduler hook in Journey.kt)",
+    "result": "GRADLE FAILED as intended: 2 tests completed, 2 failed. EngineThreadJourneyTest and PrinterThreadJourneyTest died with RuntimeException \"Can't create handler inside thread Thread[...slicy-engine...]\" / \"[...no-looper...] that has not called Looper.prepare()\", through BusyDialog (AppRoot.kt:411) / SendDialog -> SlicyDialog (Common.kt:384). The earlier identical run A1b-repro-basecopy gave the same result."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/run-full.sh 1 3  (each run: SLICY_GL_RIG=required gw2.sh /home/user/Slicy/.work/apptree A1b-fullN :app:testDebugUnitTest --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/e1 -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=.../A1b/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain)",
+    "result": "Run 1 tested nothing: the kernel OOM killer (memory cgroup) killed the shared Gradle daemon pid 13658 after 117 s, before the test task ran. The XML copied for run 1 is stale, left by the mutation check (see runs/NOTE.txt). Run 2: 257 tests in 61 classes, 0 failures, 0 errors, 0 skipped, 580 s. Run 3: 257/61, 0/0/0, 531 s."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/run-full2.sh 4 5  (same command; removes app/build/test-results before each run)",
+    "result": "Run 4: 257 tests in 61 classes, 0 failures, 0 errors, 0 skipped, 622 s. Run 5: 257/61, 0/0/0, 646 s. So runs 2-5 are four complete runs in a row green. Both audit journeys in every run: 36 screens, 60 info boxes opened, 193 (German) / 184 (English) engine texts checked. The XML is kept in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/runs/full2..full5, counts in runs/summary.txt."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1b-lint2 :app:assembleDebug :app:lintDebug --console=plain",
+    "result": "GRADLE OK. lint-results-debug.txt: 0 errors, 0 warnings, 15 hints (newer dependency versions; informational by the project's lint config)."
+   },
+   {
+    "command": "ANDROID_HOME=/opt/android-sdk python3 /home/user/Slicy/.work/apptree/scripts/check-android-api.py /home/user/Slicy/.work/apptree/app/build/outputs/apk/debug/app-debug.apk",
+    "result": "\"1287 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 801 different uses of the platform / all of them exist there\", exit 0"
+   },
+   {
+    "command": "SLICY_GL_RIG=required gw2.sh $T A1b-store3 :app:testDebugUnitTest (std args) --tests '*JobStoreTest*' --tests '*JobHistoryTest*' --tests '*JobSnapshotTest*' --tests '*JobTrackerTest*'",
+    "result": "GRADLE OK: JobStoreTest 15, JobHistoryTest 8, JobSnapshotTest 6, JobTrackerTest 9, all passed"
+   },
+   {
+    "command": "Mutation check A1b-store-mutant: JobStore.remove() temporarily back to File.deleteRecursively, --tests '*JobStoreTest.removingAJobNeverFollowsALink'",
+    "result": "FAILED as expected (\"what the links pointed to is untouched\": the old code followed the link). JobStore.kt restored, cmp-checked against the saved copy."
+   },
+   {
+    "command": "SLICY_GL_RIG=required gw2.sh $T A1b-failure1 ... --tests '*FailureDialogLookTest*' --tests 'io.github.madtreasures.slicy.journey.FilesJourneyTest'",
+    "result": "GRADLE OK: both passed (screenshots failure-*.png checked)"
+   },
+   {
+    "command": "SLICY_GL_RIG=required gw2.sh $T A1b-audit2 ... --tests '*ExplanationsTest*' --tests '*HistoryJourneyTest*' --tests '*JobHistoryTest*' --tests '*SplitScreenLargeFontFilesJourneyTest*'",
+    "result": "GRADLE OK: JobHistoryTest 8, ExplanationsTest 2, HistoryJourneyTest 1, SplitScreenLargeFontFilesJourneyTest 1, all passed"
+   },
+   {
+    "command": "Development runs that failed and were fixed before the final runs (logs in /tmp/claude-0/s/909065034985/scratchpad/work/)",
+    "result": "A1b-n2-family1: 16 tests, 2 failed. A1b-n2-family2: 16 tests, 1 failed (scrollTo of a pinned button). A1b-n2-new1: 3 tests, 1 failed. A1b-hist-journey1: failed (closing the done dialog already goes back). A1b-audit1: 13 tests, 1 failed (ExplanationsTest threshold). All fixed; the final suite runs above are on the final code."
+   },
+   {
+    "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/audit/table.py",
+    "result": "Wrote strings.md: values/strings.xml 340 strings (label 125, value 49, state 40, short dynamic warning 59, explanation behind ⓘ 67); strings_a1b.xml 37 (label 16, value 1, state 12, explanation 8); unused none; German missing none"
+   }
+  ],
+  "unverified": [
+   "Nothing was tried on a real phone or a real printer. Outcome tracking was tested against the stand-in printer (FakePrinter over the lan2 broker, PREPARE -> RUNNING -> FINISH, matched by name) and against synthetic status sequences built with StatusParser.parse(FakePrinter.report(...)).",
+   "That real printers echo the job id the app sent (subtask_id/task_id) and report subtask_name as the file name without .gcode.3mf is taken from the protocol and from printerlink's recorded h2d_status.json; it was not seen live. The id path is covered by unit tests only (in the journey, FakePrinter.echoesJobId=false).",
+   "Hard links in the app's private storage on a device (SELinux, f2fs) were not tried; JobStore.linkOrCopy falls back to a copy. The copy branch is not forced in a test, because linking works on the host.",
+   "The cost of writing snapshots for very large scenes and of decoding thumbnails on a phone was not measured. On the host, a 150k-vertex mesh round trip and the streaming reader are tested.",
+   "That production was affected by leftover 1 was not checked on a device. The fix makes the main-thread collection explicit either way.",
+   "The 3D areas in the Robolectric journey screenshots are black (no GL drawing in these journeys); the GL rig tests are separate and passed.",
+   "The engine-tooltip audit covers the print settings (essentials and process pages) and the first filament's settings as the app's pages list them; machine settings use app strings."
+  ],
+  "open_issues": [
+   "The root README.md is not among this step's files and was not changed. The German text for the history (rules, limits, file layout, matching, privacy line) is ready in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md.",
+   "A print file hard-linked between a job and its 'send again' job counts twice against the 5-file / 500 MB budget. This is conservative: files may be dropped earlier than strictly needed.",
+   "outcomeAt is the time the app saw the outcome, not the printer's end time.",
+   "Starts that end with NoAnswer (file uploaded, start not confirmed) are not recorded, because the spec says 'started successfully'. If such a print does run, it is missing from the history.",
+   "Matching by name: a job with the same file name, started on the same printer from another app inside the plausibility window, can be taken for ours when the printer does not echo our id.",
+   "The 'Heute/Gestern' headings are computed when the history changes; an app left open across midnight keeps them until the next change.",
+   "The job page and the dashboard show the thumbnail in the 3D slot; step A2a fills the slot.",
+   "Pre-existing, not changed: core/ResourceInstaller.kt uses File.deleteRecursively on the engine resource folder in app storage (it follows links). That folder is unpacked from a zip and holds no links on a phone.",
+   "Machine note: complete runs can be OOM-killed when other agents build at the same time (run 1 here). The test JVM plus the daemon take about 3 GB."
+  ],
+  "notes_for_next": [
+   "Store/history API (core/history): JobHistory(root, limits, clock) has `state: StateFlow<HistoryState>` (loaded, jobs newest first, job(id)), `recordSent(details, printer, printFile, fileName, jobId)`, `onStatus(serial, status)`, `onStopRequested(serial)`, `delete(id)`, `clear()` and `suspend idle()`. All file work happens on its thread 'slicy-history'.",
+   "JobStore(root, Limits(records=200, printFiles=5, printFileBytes=500 MB, snapshotBytes=300 MB)) offers load / begin(id, printFile) / complete(staged, record, snapshotWriter, earlier) / abandon / update / delete / clear / jobs. Companion: writeAtomically, linkOrCopy, extractThumbnail, deleteTree (never follows links), RECORD/THUMBNAIL/PRINT_FILE/SNAPSHOT names.",
+   "JobEntry(record, thumbnail: File?, printFile: File?, snapshot: File?). A null file means it is no longer kept. JobRecord is JSON format 1 (toJson/parse; parse returns null for other formats or missing id, sent_at, printer or outcome). Related types: JobOutcome {SENT, PRINTING, FINISHED, FAILED, CANCELLED, UNKNOWN; open = SENT|PRINTING}, JobPrinter, JobEstimate, JobFilamentUse.",
+   "JobTracker offers sameId, sameName, concerns, next(record, status, now), expired, plausibleUntil and current(jobs, serial, status, now). current() is the job the printer works on (BUSY, FINISH or FAILED states only). Constants: GRACE_MS 5 min, SLACK_MS 24 h, TASK_CANCELLED 0x0300400C.",
+   "Snapshot reader for A2a: `JobSnapshot.read(file): Snapshot?` (header, meshes, copies) or the streaming `JobSnapshot.read(input, visitor, length)` with SnapshotVisitor.header/mesh/copy. The visitor gets parts before the checksum is verified, so discard everything if it throws.",
+   "Snapshot contents: SnapshotHeader holds plate, bed (minX, minY, maxX, maxY, height, area, extruderAreas, extruderHeights, exclude), layerHeights (layerZ), totalHeight, filamentColors (ARGB, index = filament − 1), meshCount and copyCount. SnapshotMesh holds positions (xyz floats), indices, and parts as triples (firstIndex, indexCount, filament). SnapshotCopy holds mesh, filament, colour and a column-major 4×4 matrix from mesh to plate (mm). Also available: JobSnapshot.write(out|file, SnapshotSource) and sizeOf.",
+   "Snapshots are built by `JobDetails.snapshotOf(scene, meshes, colors, layerZ, height, plate)`; `JobDetails.of(state, outcome)` is used when sending the plate on screen. The file of a job is `historyState.job(id)?.snapshot`.",
+   "UI slots: `JobScreen(entry, printerState, onBack, onSendAgain, onDelete, picture: @Composable (JobEntry, Modifier) -> Unit = JobPicture)` is the 3D slot of the job page. In AppRoot's Tab.PRINTER branch, `DashboardTab(..., hero3d = { JobHero(job, ...) })`, where job = JobTracker.current(historyState.jobs, active.serial, printerState.status, now). The dashboard tree gets the record from there.",
+   "Navigation and sending: Screen.Job(id) and Screen.SendAgain(id). SendScreen now takes `job: SendJob?` (SendJob.of(state) for the plate, SendJob.again(entry) for the history) and `catalog: Catalog?` (null for history jobs, which skips the comparison with the current machine settings). PrinterRepository.send(..., plate = 1, details = null).",
+   "Threading: use `collectOnMain()`, `rememberMainScope()` and `onMain{}` from ui/MainThread.kt for anything the screen takes over from the repositories. The test ThreadJourney (journey/ThreadJourneyTest.kt) shows what breaks otherwise.",
+   "Layout: ScrollingPanel(head, buttons, rows) with `Modifier.wholeIn(room)` on rows that must be seen whole. When such a row is taller than the scrolling middle, the whole panel scrolls.",
+   "Info boxes: EngineDetail(detail, title) and isShortMessage (short = one line of at most 90 characters) in ui/Info.kt. FailureDialog(notice, onDismiss) is internal in AppRoot.kt.",
+   "Audit extension: a new screen becomes an AuditScreen(name, needsPrinter) { reach } in InfoAudit.screens() (journey/InfoAuditJourneyTest.kt). A new explanation string gets a name ending in _info, or goes into Explanations.alsoExplaining. Engine texts go into ScreenChecks.engineTexts; opened boxes are in ScreenChecks.boxes.",
+   "Test helpers: Journey.testScheduler and Journey.scrollTo(label); FakePrinter.report(gcodeState, jobName, jobId, printError), finishJob(error), echoesJobId and printError.",
+   "Decisions: new history strings live only in strings_a1b.xml (the unused job_title was removed). Only Accepted starts are recorded. The print file is secured when the job is recorded (hard link) because the engine deletes and rewrites its output file. The prefix rule for budgets makes 'kept' always mean 'the newest N'. Record ids sort by time and are unique within the process.",
+   "Test count went from 208 to 257 (+49: history unit tests 38, ExplanationsTest 2, 2 audit journeys, HistoryJourneyTest, 2 thread journeys, 3 small-screen journeys, FailureDialogLookTest). A complete run takes 9–11 minutes here.",
+   "Scratch: run scripts /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/run-full2.sh and count.py. Contact sheets: sheet-history.png, sheet-failure.png, sheet-audit-en.png, sheet-n2-land.png, sheet-n2-split.png. Screenshots are in shots/."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "A job cancelled at the printer, or one whose end is only seen after reconnecting, is recorded as 'Fehlgeschlagen'. The app's own ⓘ text promises 'unbekannt' in that case",
+   "evidence": "Tree /home/user/Slicy/.work/apptree. app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobTracker.kt:32 has `const val TASK_CANCELLED = 0x0300400CL`. In lines 80-84 a FAILED job becomes CANCELLED only if `status.printError == TASK_CANCELLED || record.stopRequested`; otherwise it is FAILED. Line 65 means a closed outcome never changes again. (1) There is a second cancel code. All nine HMS catalogs in /home/user/Slicy/native/.work/src/BambuStudio/resources/hms/hms_en_{093,094,20P,22E,239,26A,31B,32X,331}.json define 0500400E 'Printing was cancelled.' / 'Job was cancelled.' next to 0300400C 'The task was canceled.'. bambuddy (/tmp/claude-0/s/909065034985/scratchpad/research/bambuddy/backend/app/services/bambu_mqtt.py:1114-1119 and 6120-6123) treats both as user-cancel echoes and notes that 'print_error carries the same cancel echoes (e.g. 0500_400E)'. (2) The code only shows for a moment. ha-bambulab pybambu/models.py:1884-1892 says: 'When a print is canceled by the user ... print_error: 50348044 ... A couple of seconds later print_error will be reset to zero.' Its mock_data/MOCK-H2C.json is a FAILED job with print_error 0. So suppose a job is cancelled at the printer or in Handy while the app is closed, which is the normal case because the app listens only while it is open. On the next connect the app sees FAILED with print_error 0 and records FAILED. The same happens if the FAILED report arrives before the echo, because FAILED is final. (3) app/src/main/res/values/strings_a1b.xml:18 job_outcome_info (and the German text: 'Endete der Auftrag, während die App nicht verbunden war, ... ist der Ausgang unbekannt') promises 'unknown' for a job that ended while the app was not connected. /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md:59-60 says the same. But JobTracker.next (lines 69-86) takes over any end state the printer still reports after the 5-minute grace period, as FINISHED, FAILED or CANCELLED, whether or not the app saw the end. (4) The tests cover only 0x0300400C, sent in the same report as FAILED (app/src/test/.../core/history/JobTrackerTest.kt:141-157 and 196). There is no test for 0x0500400E, for the echo arriving in a separate report, or for a reconnect.",
+   "suggestion": "Treat both 0x0300400C and 0x0500400E as cancelled. Let JobHistory remember a cancel echo seen in any report of the job it is following (print_error, or the hms list) until the job closes. Record FAILED only when a non-cancel error was reported or the end was seen live. A FAILED that is first seen after (re)connecting with print_error 0 should become UNKNOWN. If you deliberately want to take over end states after a reconnect, change job_outcome_info (DE/EN) and the README text instead. Add JobTrackerTest sequences for each case (0x0500400E; echo before and after FAILED; reconnect showing FAILED/0 and FINISH), plus one FakePrinter journey for a cancel at the printer."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "The snapshot is not synced to disk before the job is committed, the job page says 'kept' for a broken file, and the whole-file reader is not hardened for the 3D step",
+   "evidence": "JobSnapshot.kt:191-198 writes with `file.outputStream().use { write(it, source) }` and no fd.sync(). Every other file of a job goes through JobStore.writeAtomically with fsync (JobStore.kt:256-269), and JobStore.complete renames the folder right after the record is written (JobStore.kt:141-150). After a power loss the fsynced record survives but scene.bin can be empty or cut short. JobEntry.snapshot only checks that the file exists (JobStore.kt:107), so JobScreen shows '3D-Daten: Gespeichert' (HistoryScreen.kt:412-416), the 'Keine 3D-Daten' line does not appear, and JobSnapshot.read returns null. JobSnapshot.read(file) (lines 257-282) builds up to MAX_BYTES = 300 MB of arrays and catches only IOException, so an OutOfMemoryError from a large snapshot reaches the caller (A2a). The reader checks counts, sizes, CRC and trailing bytes. It does not check that indices are below the vertex count, or that each part's (firstIndex, indexCount) lies inside the index array (lines 242-247). The GL consumer would pass those values to glDrawElements. The CRC guards only against random damage.",
+   "suggestion": "Sync scene.bin before the record is written and the folder renamed: use out.fd.sync() in write(file), or write it through writeAtomically. Optionally store the snapshot's size and CRC in job.json and treat a mismatch as 'no snapshot'. In read(file), return null on OutOfMemoryError, or refuse whole-file reads above a smaller cap and point large files to the streaming visitor. Check index and part ranges in the reader. Add a test for each."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "The job page's fallback states and the new helpers are never tested, and the info-box audit misses states and dialogs",
+   "evidence": "InfoAudit.screens() (app/src/test/.../journey/InfoAuditJourneyTest.kt:235-252) reaches the job page only with a fresh job that still has its print file and snapshot. No test renders any of these: the required 'thumbnail plus one short line with ⓘ' for a job without a snapshot (HistoryScreen.kt:368-370, job_no_scene + job_no_scene_info); the 'dropped' values (lines 409-416); 'Erneut senden' disabled with job_no_print_file; or the warning for another printer model (lines 418-428). A grep over app/src/test finds job_no_scene only in an assertFalse (HistoryJourneyTest.kt:131), and nothing for job_dropped, job_no_print_file, modelFits, byDay, dayOf or isShortMessage. No test opens the calibration ChoiceDialog (SendScreen.kt:315-345, whose ⓘ is calibrationInfo including option_auto_info): app/src/test never references send_flow_calibration or option_auto. The clear-plate, reset and filament-sync questions are checked only in German journeys (ShellJourneyTest.kt:141-146, JourneyTest.kt:279-281 and 384-387), not in the English audit. The history list and the job page never go through ScreenChecks.assertNothingIsCut at 640x360 with font 2.0 or in split screen.",
+   "suggestion": "Add AuditScreens in both languages, or a JobScreen look test, for three jobs: one without a snapshot, one whose print file was dropped (for example JobStore with Limits(printFiles = 0, snapshotBytes = 0), or delete the files and reload), and one sliced for another printer model. Add the calibration chooser and the three questions to InfoAudit.screens(). Add unit tests for modelFits, dayOf/byDay (today, yesterday, other day, change of year) and isShortMessage. Run the history tab and the job page through ScreenChecks in the small sideways huge-font and split-screen configurations."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "A job is marked 'stop requested' even when no stop command reached the printer",
+   "evidence": "PrinterRepository.kt:352-356 runs `mutableState.value.active?.let { history?.onStopRequested(it.serial) }` before `command { it.stopPrint() }`. command() (lines 343-346) returns silently when `session` is null and swallows every failure (`io.launch { runCatching { block(current) } }`). JobHistory.onStopRequested (JobHistory.kt:203-208) marks the newest open job of that serial without checking that the printer is running it. JobTracker.kt:82 then turns any later FAILED of that job into CANCELLED. Scenario: the connection drops while the dashboard still shows the last status. The user taps Stop and nothing is sent. The print later fails, for example with a jam, and the history says 'Abgebrochen'.",
+   "suggestion": "Call onStopRequested only after stopPrint() was actually published on a live session: inside the command block after it returns, or let command() report success. Mark only the job that JobTracker.current(...) says the printer is running. Add a test for stop without a session."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "The 'hard link' store is very likely a full copy on phones; the copy branch is untested and runs on the send path",
+   "evidence": "JobStore.kt:305-310 linkOrCopy is documented as 'A second name for [source]: no copy, no room taken'. Apps in the untrusted_app domain (targetSdk 28 or higher; this app targets 36, app/build.gradle.kts:24) are, by AOSP SELinux policy, not allowed to create hard links ('neverallow untrusted_app ... file link'). So Files.createLink very likely fails on devices, and every recorded job copies its print file. The copy runs between StartResult.Accepted and finish(null): PrinterRepository.kt:416-424 calls JobHistory.recordSent (JobHistory.kt:161), which calls JobStore.begin (JobStore.kt:120-122). That can be up to 500 MB with fsync before the dialog says the job was sent. 'Send again' copies the file again and copies the earlier snapshot (up to 300 MB). The report says the copy branch is not forced in any test, and that hard links on a device were not tried.",
+   "suggestion": "Check on a device whether link() is denied. Add a test that forces the copy branch, for example with an injectable link function or a target on another file system, including a copy that fails halfway. Correct the KDoc and the README wording. Consider starting the copy before the start command and calling JobStore.abandon() if sending fails, so the 'sent' state is not delayed for large files."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "The send flow now sanitizes the file name twice, so the name shown can differ from the name uploaded (unlike 1.0.0)",
+   "evidence": "SendJob.of sets fileName = PrintJob.remoteFileName(outcome.jobName) (ui/SendJob.kt:44). SendScreen passes jobName = job.fileName (SendScreen.kt:263), and PrinterRepository.send sanitizes again with `val remoteName = PrintJob.remoteFileName(jobName)` (PrinterRepository.kt:382). remoteFileName (printerlink/.../PrintJob.kt:68-91) runs trim('_', '.') before take(60), so applying it twice can change the result. For a model name whose 60th safe character is '_' or '.', the send screen shows '..._.gcode.3mf' (SendScreen.kt:128, label = job.fileName), while '....gcode.3mf' is uploaded and recorded. In 1.0.0 the screen passed outcome.jobName, and the label always matched the upload.",
+   "suggestion": "Sanitize in one place only. Give SendJob the raw job name for plate sends (outcome.jobName). For 'send again', pass a name that send() maps to the same stored file name. printerlink is not this step's file, so do not change remoteFileName there. Add a test with a name of 61 or more characters that is cut at '_'."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "The README rules required by the step are not in the tree",
+   "evidence": "Step spec /tmp/claude-0/s/909065034985/scratchpad/brief/steps/A1b-history.md:33 says 'document the rules (they go into the README)'. `git diff --stat bbb8175` shows no README.md change; this step's files were limited to app/**. The text sits only in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md, and it repeats the 'unbekannt' promise (lines 59-60) that the code does not keep (see A1b-R1).",
+   "suggestion": "The orchestrator should merge README-verlauf.md into the root README.md once A1b-R1 is resolved. Align it with the final tracker rules and with the copy behaviour (A1b-R5)."
+  },
+  {
+   "id": "T1",
+   "severity": "minor",
+   "title": "JobTracker ignores a different job id that the printer echoes: a later job with the same name is taken for ours, so the record gets the wrong outcome",
+   "evidence": "JobTracker.kt:56-57 `concerns = sameId(record, status) || (sameName(record, status) && now >= record.sentAt - CLOCK_MS && now <= plausibleUntil(record))`. next() (lines 63-88) only uses the id to accept a report, never to reject one. Failing probe ReviewStoreProbeTest.aDifferentEchoedIdUnderTheSameNameIsTakenForTheJob in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-review/probetree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/ReviewStoreProbeTest.kt (log /tmp/claude-0/s/909065034985/scratchpad/work/A1b-review-probe1.log). Steps: JobHistory(root) with a fake clock; recordSent(JobDetails(\"Halter\", 1, JobEstimate(timeSeconds = 3600)), JobPrinter(\"p1\",\"W\",\"O1D\",\"S1\"), printFile, \"Halter.gcode.3mf\", jobId \"4711\"); onStatus(\"S1\", StatusParser.parse(FakePrinter.report(\"RUNNING\",\"Halter\",\"4711\",0))) gives PRINTING (matched by id). Clock +3 h; onStatus(report(\"FINISH\",\"Halter\",\"9999\",0)). Result: outcome=FINISHED. Expected: PRINTING, or UNKNOWN once the grace period is over, because the printer has already shown that it echoes our id and now reports a different job. The report's open issue says this kind of mix-up happens only 'when the printer does not echo our id'. That is not what the code does. Real case: our job ends while the app is away, and the user prints the same file again from the printer's screen or another app within sentAt + 2x estimate + 24 h. The history then shows the other print's result.",
+   "suggestion": "Once a record has been matched by id (store a flag such as seenById in JobRecord, or compare against the id seen while PRINTING), treat a report with a different non-zero, non-'0' id as another job. In next() that means the not-concerned branch (UNKNOWN after GRACE_MS), not the name match. This rule is safe even if real printers turn out not to echo ids. Add the probe as a JobTrackerTest case and correct the open-issue text."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "No test covers the job page without 3D data ('Keine 3D-Daten' with its ⓘ), without a print file, or with a printer model that does not fit",
+   "evidence": "The spec (A1b Part 1.3) requires 'without a snapshot the thumbnail plus one short line with ⓘ', and Part 3 requires that every ⓘ opens a non-empty box in German and English. grep over app/src/test finds job_no_scene only in HistoryJourneyTest.kt:131 (assertFalse that the line is absent). Nothing uses job_no_print_file or job_dropped. Nothing opens the job page with a model mismatch (the send_other_model warning and the disabled 'Erneut senden' in HistoryScreen.kt:420-433) or SendAgain with a missing entry. InfoAudit (screens 33-36) reaches the job page only with a snapshot and a print file, so the box of job_no_scene_info is never opened in either language. My journey probe ReviewHistoryProbeJourneyTest (same probe tree, passed) shows these states work today: 'job-no-scene: 4 info buttons [Info: Keine 3D-Daten, Info: Ausgang, Info: Druckdatei, Info: 3D-Daten]'. The oldest of 6 jobs shows job_no_print_file and a disabled 'Erneut senden'. Screenshots: /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-review/shots-probe/reviewhistoryprobe-07-job-no-scene.png and reviewprobe-06..09. Today nothing would catch a regression in any of these states.",
+   "suggestion": "Add an AuditScreen (German and English) for a job without a snapshot and without a print file. Either send 6 jobs so that the 5-file limit drops the oldest file, or delete scene.bin and restart JobHistory the way my probe does. Add a journey or look test for the model-mismatch state (active printer of another model: warning shown, button disabled) and for Screen.SendAgain of a removed job (job_no_print_file line)."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "The snapshot file is not synced to storage before its job folder is renamed: after a power loss the job can claim '3D-Daten: Gespeichert' for a broken file",
+   "evidence": "JobSnapshot.kt:192-199 `fun write(file: File, ...) { file.outputStream().use { write(it, source) } ... }` has no fd.sync(). The record and the thumbnail go through JobStore.writeAtomically, which calls out.fd.sync() (JobStore.kt:262). JobStore.complete then writes job.json and renames .new-<id> to <id>, and entryOf() takes scene.bin as kept whenever the file exists. With delayed allocation (ext4/f2fs), a power cut shortly after recording can leave a durable job.json next to an empty or short scene.bin. The page then says 'Gespeichert' and shows no 'Keine 3D-Daten' line, while JobSnapshot.read() (CRC/length checks) returns null for step A2a's 3D view. The spec asks for robustness against crashes while writing.",
+   "suggestion": "Write the snapshot through a FileOutputStream and call fd.sync() before the folder is renamed (as writeAtomically does). In addition, or instead, have JobStore.read()/entryOf() treat a snapshot that is shorter than the header or has the wrong magic as missing, so the page says 'Keine 3D-Daten'."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "load() deletes the whole folder of any job whose record it cannot read, print file and snapshot included; the spec says to skip such records",
+   "evidence": "JobStore.kt:79-82 `val entry = read(child); if (entry == null) deleteTree(child) else found.add(entry)`. JobRecord.parse returns null for any format other than 1 (JobRecord.kt:173) and for an unknown outcome. Failing probe ReviewStoreProbeTest.aRecordOfALaterVersionIsDeletedWithItsPrintFile: add a job with a print file and a snapshot, replace \"format\":1 with \"format\":2 in its job.json, then call JobStore(root).load(). Output: 'probe later version: loaded=0 folder exists=false', so the print file and snapshot are gone. Spec A1b Part 1.1: 'against corrupt or half-written records (skip, never crash the tab)'. Realistic triggers are rare: a downgrade with adb install -d, or a record damaged on storage. Damage from the app's own writes is already prevented by the atomic writes.",
+   "suggestion": "Remove only real crash leftovers (.new-*, .gone-*, *.part, and folders without any job.json). Skip a folder whose job.json exists but cannot be read, or whose format is newer, and leave it on disk. Optionally move it aside, and keep it out of the limit counts."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "Open jobs expire only at app start: a job on a printer that is not the active one stays 'Druckt'/'Gesendet' for as long as the app process lives",
+   "evidence": "JobTracker.expired() has one caller, JobHistory.kt:134 (in init, after store.load()). follow() runs only on onStatus for the serial that reports, and PrinterRepository is connected only to the active printer. Example: a job is sent to printer 1, the user switches the active printer to printer 2 (or printer 1 is never reachable again). Job 1 keeps its 'Druckt' chip in the list and on its page past sentAt + 2x estimate + 24 h, until the process is restarted. The spec says the outcome is 'unknown' when the app was not connected.",
+   "suggestion": "Apply JobTracker.expired() also while the app runs, for example on the history thread whenever a status of any printer arrives, in publish(), or when the Verlauf tab or a job page is shown. Alternatively compute the shown outcome as expired at display time. Add a JobHistoryTest that advances the clock past plausibleUntil without restarting."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Checked: correct. JobTracker now treats both 0x0300400C (TASK_CANCELLED) and 0x0500400E (PRINT_CANCELLED) as a cancel. It reads them from print_error in every report of the followed job, and from the hms list only in a FAILED report, because that list can still hold the previous job's cancel. JobRecord now stores cancelSeen, so the cancel is remembered until the job closes. A FAILED report gives: CANCELLED if a cancel was seen or the app stopped the job shortly before; FAILED if the printer names another error code, or if the app saw this job printing on the current connection and then fail. A FAILED with print_error 0 that is first seen after (re)connecting gives UNKNOWN. If the cancel code arrives within 60 s after FAILED/UNKNOWN, the job becomes CANCELLED. FINISH is taken over after a reconnect, because a finished job is unambiguous; job_outcome_info and history_info (DE+EN) and the README text say so now. Tests: JobTrackerTest.theTwoCodesOfACancelAreKnownWhereverThePrinterNamesThem, aJobCancelledAtThePrinterIsCancelledWhenTheCancelIsSeen (cancel code before and after FAILED), anEndThatTheAppDidNotSeeHappenIsTakenOverOnlyWhereItIsClear (reconnect with FAILED/0 and with FINISH); JobHistoryTest.aJobIsFailedOrCancelledOnlyWhereTheAppSawItOrThePrinterSaysSo; HistoryJourneyTest: FakePrinter.cancelAtPrinter(0x0500400E) then print_error back to 0, and the job is and stays CANCELLED. Mutation checks: with only one code known, or with FAILED/0 after reconnect recorded as FAILED, these tests fail."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "JobSnapshot.write(file) now flushes and calls fd.sync(), and deletes a half-written file. job.json stores snapshotBytes. JobStore keeps scene.bin only if looksWhole(file, snapshotBytes) holds: right size, smallest size, 'SLSN' magic and version 1. Otherwise the page shows 'Keine 3D-Daten'. read(file) returns null on OutOfMemoryError as well as on IOException. Writer and reader both check that every index is below the vertex count and that each part's (firstIndex, indexCount) lies inside the index array. Tests: JobSnapshotTest.aMeshThatNamesMoreThanItHasIsNeitherWrittenNorRead and whetherAFileIsAWholeSnapshotIsKnownWithoutReadingIt; JobStoreTest.aSnapshotThatIsNotTheOneThatWasWrittenIsNone and aSnapshotThatFailsLeavesTheJobWithoutOne (now also covers a half file with no exception). Mutation checks: reader without the range check, and store without the size check, are both caught. The fsync and the OutOfMemoryError path cannot be forced in a host test."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "New look test ui/HistoryLookTest.kt in five classes: DE 411x891, EN, 360x640 font 2.0, 640x360 sideways font 2.0, split 411x420 font 1.3. Each runs ScreenChecks (hidden explanations, nothing cut, every ⓘ opens) on: the list, the day titles (today, yesterday, a date), the end of the list, the clear question, and job pages for a whole job, a job without a snapshot (its ⓘ is opened), a job whose files were dropped (no print file, 'Erneut senden' disabled), a job for another model (warning, disabled) and a job with no printer. Also the delete question, send again (kept, dropped, gone) and the empty list. Both info audits gained 8 screens: clear-plate-question, reset-question, filament-sync-question, calibration-choice, job-without-3d, job-without-print-file, job-other-model and send-again-other-model. Each audit now has 44 screens and opens 66 boxes in both German and English, including job_no_scene_info, option_auto_info, send_flow_calibration_info, clear_plate_info, reset_process_info and filament_sync_info. New unit test ui/HistoryRulesTest covers dayOf/byDay (today, yesterday, other day, change of year, leap day, DST), modelFits and isShortMessage. The new look test found a real fault: at 360 dp with font 2.0 the empty history split the word 'Druckaufträge'. The EmptyState title now uses the existing WholeWords auto size (Common.kt)."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "PrinterRepository.stopPrint now marks a job only when there is a session. JobHistory.onStopRequested(serial, status, online) ignores the stop when the link is not online or the last status is not printing. It marks only the open job that JobTracker.current says the printer is running, and it takes the time when the call is made. A mark makes a later FAILED into CANCELLED only within STOP_MS (10 min), so a stop that never arrived cannot relabel a failure much later. Tests: JobHistoryTest.aStopCountsOnlyForTheJobThatThePrinterWorksOnWhileItIsConnected and JobTrackerTest.aStopFromTheAppCountsOnlyIfTheJobEndsSoonAfter; a mutation without the online check is caught. Remaining limit (see open issues): PrinterSession.stopPrint does not report whether the publish succeeded, and printerlink is not this step's file."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "JobStore now takes injectable link and copy functions. The KDoc says that Android does not let apps make hard links, so on a phone this copies, and that a failed copy leaves no file behind. The print file is now secured when sending starts: JobHistory.prepare runs on the history thread while the upload runs. On Accepted, recordSent only completes the job (thumbnail, snapshot, record, rename); a start that fails calls discard. A snapshot hard-linked from the earlier job is deleted before a new one is written, so the old one is never overwritten. Tests: JobStoreTest.whereNoLinkCanBeMadeTheFilesAreCopied (link forced to fail, nlink == 1), aCopyThatFailsHalfwayLeavesNoFileAndTheJobGoesOnWithoutIt, theSnapshotOfAJobSentAgainIsNotWrittenOver (mutation-checked) and theEarlierJobMayGoWhileTheJobThatRepeatsItIsSent; JobHistoryTest.thePrintFileIsSecuredWhileTheJobIsSentAndDroppedIfItIsNotStarted. The README text was corrected. Whether link() is really denied on a device could not be checked here (no device)."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "Checked: correct (remoteFileName is not idempotent). SendJob now holds the raw jobName: outcome.jobName for the plate on screen, record.name for send again. fileName = PrintJob.remoteFileName(jobName) is derived once, for display only. SendScreen passes job.jobName, and PrinterRepository.send sanitizes it once; that same name is uploaded and recorded. Test: HistoryRulesTest.theFileOnThePrinterIsNamedOnceAndAlikeWhenTheJobIsSentAgain uses 'A'x59+'_B', cut at '_'. It checks that displayed and uploaded names are equal, that sanitizing twice would differ, and that send again gives the stored file name. printerlink was not changed."
+     },
+     {
+      "id": "R7",
+      "status": "deferred",
+      "note": "The root README.md is not among this step's files (app/** only), so it was not changed. I updated the prepared German text /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md to the final rules: both cancel codes, unknown only where not seen, FINISH taken over, the id rule, expiry while the app runs, the stop rule, unreadable records kept, fsync and the size check, the print file secured while sending, and a copy (not a hard link) on phones. The orchestrator should merge it into README.md."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Checked: correct. JobRecord now stores idSeen. JobTracker.otherId is true once the printer has reported the job by our id and now reports a different usable id (not empty, not '0'). concerns() then rejects a name match, so next() takes the not-concerned branch (UNKNOWN after the 5-minute grace). Tests: the reviewer's probe as JobTrackerTest.aPrinterThatEchoesTheIdTellsAnotherJobOfTheSameNameApart, and JobHistoryTest.anotherJobOfTheSameNameIsNotTakenForOneThatThePrinterReportedByItsNumber. A mutation without otherId fails both."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Covered by the R3 work. HistoryLookTest (DE, EN, three small sizes) checks: a job without 3D data ('Keine 3D-Daten' plus its ⓘ, box opened); a job without its print file (job_no_print_file, 'Erneut senden' disabled); a model mismatch with a printer of known model (send_other_model warning, disabled); and send again for a dropped or removed job (job_no_print_file). For the last case the AppRoot wiring moved into a new SendAgainScreen(entry, ...) composable, which the test draws with entry null. The audits (DE+EN) reach job-without-3d, job-without-print-file and job-other-model. For a printer set up by address the model is unknown, so the page allows sending, and the audit checks the send screen's warning that names the printer's product."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Same cause as R2. scene.bin is fsynced before the record is written and the folder renamed. The record stores snapshotBytes, and entryOf treats a snapshot of the wrong size, too short, or with the wrong magic or version as missing ('Keine 3D-Daten'). Tests: JobStoreTest.aSnapshotThatIsNotTheOneThatWasWrittenIsNone and JobSnapshotTest.whetherAFileIsAWholeSnapshotIsKnownWithoutReadingIt."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Checked: correct. load() now removes only crash leftovers: .new-* not being staged, .gone-*, *.part, and folders without a regular job.json. A folder whose job.json cannot be read (broken, or a newer format) is skipped and left on disk with its print file and snapshot. It is not counted against the limits; 'Verlauf leeren' removes it. Test: JobStoreTest.brokenRecordsAreSkippedAndLeftWhileWhatACrashLeftIsRemoved, including a format-2 record. A mutation that deletes such folders is caught."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "Checked: correct. JobHistory now expires open jobs at load, on every status from any printer (using the time the status arrived), and by a timer. The timer is set to the earliest plausibleUntil of the open jobs and rescheduled on every publish (minimum wait 1 s). Tests: JobHistoryTest.anOpenJobThatCannotBeRunningAnymoreIsUnknownWhileTheAppRuns (a report of another printer) and anOpenJobBecomesUnknownInTimeWithoutAnyReport (timer only, no restart). A mutation without the expiry on status is caught."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobTracker.kt (both cancel codes, reportsCancel, otherId/idSeen, live/UNKNOWN rule, cancel within 60 s after FAILED, STOP_MS)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobRecord.kt (stopRequestedAt, idSeen, cancelSeen, snapshotBytes; still format 1)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobHistory.kt (PendingJob prepare/recordSent/discard, onLinkLost, live tracking, stop rule, expiry on status and by timer, time taken at the call)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobStore.kt (injectable link/copy, unreadable records kept, snapshot size check, begin with earlier job, hard-linked snapshot not overwritten)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/history/JobSnapshot.kt (fsync, looksWhole, range checks in writer/reader, OOM -> null)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/PrinterRepository.kt (onLinkLost, stop marking only with a live session, print file secured at send start, discard if not started)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SendJob.kt (raw jobName, fileName derived once)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SendScreen.kt (sends job.jobName; new SendAgainScreen)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AppRoot.kt (Screen.SendAgain uses SendAgainScreen)",
+     "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Common.kt (EmptyState title uses WholeWords auto size: no word split at large fonts)",
+     "/home/user/Slicy/.work/apptree/app/src/main/res/values/strings_a1b.xml (history_info, job_outcome_info rewritten; still 37 strings)",
+     "/home/user/Slicy/.work/apptree/app/src/main/res/values-de/strings_a1b.xml (same in German)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobTrackerTest.kt (14 tests)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobHistoryTest.kt (14 tests)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobStoreTest.kt (21 tests)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/core/history/JobSnapshotTest.kt (8 tests)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/HistoryRulesTest.kt (new, 5 tests)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/HistoryLookTest.kt (new, 5 classes: DE, EN, small font 2.0, sideways font 2.0, split screen font 1.3)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/InfoAuditJourneyTest.kt (8 new audit screens, 44 in total)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/HistoryJourneyTest.kt (cancel at the printer with 0x0500400E)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/FakePrinter.kt (report(..., hms), cancelAtPrinter(code))",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Screens.kt (prepareToReadPictures: works around a Robolectric native race)",
+     "/home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Journey.kt (calls prepareToReadPictures before the app starts)",
+     "/tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md (scratch: README text brought in line with the final rules)",
+     "/tmp/claude-0/s/909065034985/scratchpad/agents/A1b/strings.md (scratch: regenerated, counts unchanged: 340 + 37, none unused, no German missing)"
+    ],
+    "commands_run": [
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh $T A1b-fix2-unit1 :app:testDebugUnitTest <std args> --tests '*JobStoreTest*' --tests '*JobHistoryTest*' --tests '*JobSnapshotTest*' --tests '*JobTrackerTest*' --tests '*HistoryRulesTest*'",
+      "result": "FAILED: 62 tests, 3 failed. Two JobHistoryTest failures came from reading the clock on the history thread instead of at the call; fixed in JobHistory (onStatus and onStopRequested take the time at the call). One JobSnapshotTest case expected something impossible: a half-cut file can only be detected when the expected size is known. The test was corrected to check that case with the size only."
+     },
+     {
+      "command": "same (A1b-fix2-unit2)",
+      "result": "GRADLE OK: JobHistoryTest 14, JobSnapshotTest 8, JobStoreTest 21, JobTrackerTest 14, HistoryRulesTest 5 = 62 tests, 0 failures"
+     },
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh $T A1b-fix2-look1 ... --tests '*HistoryLookTest*'",
+      "result": "FAILED: 2 failed, 3 test JVMs aborted with exit 134 ('F JniConstants: Class not found: java/nio/FloatBuffer'). The two failures: 'Gestern' had scrolled out of view on small screens; the test now checks each day title by scrolling to it, with jobs placed on fixed days. The aborts are a race in Robolectric's native runtime (nativeruntime-dist-compat 1.0.20), found by disassembling it: each JniConstants accessor writes the JNIEnv to the global g_init_env before pthread_once, and InitializeConstants reads that global before each FindClass. Android 16's BitmapFactory.decodeFile goes to decodeFileDescriptor, then nativeIsSeekable, then AFileDescriptor_getFd, so several first-time thumbnail decodes on IO threads use each other's JNIEnv. Fixed on the test side: Screens.prepareToReadPictures() reads one file on one thread first, in Journey.launch and HistoryLook.start. A phone is not affected."
+     },
+     {
+      "command": "same (A1b-fix2-look2)",
+      "result": "FAILED: 5 tests, 1 failed. A real UI fault: at 360x640 with font 2.0 the empty history's title split 'Druckaufträge' mid-word. Fixed: the EmptyState title uses WholeWords auto size (Common.kt). The aborts did not recur."
+     },
+     {
+      "command": "same (A1b-fix2-look3)",
+      "result": "GRADLE OK: 5/5 HistoryLookTest classes; screenshots checked"
+     },
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh $T A1b-fix2-journeys1 ... --tests '*HistoryJourneyTest*' --tests '*InfoAuditJourneyTest*'",
+      "result": "FAILED: 3 tests, 2 failed. HistoryJourneyTest passed (including the cancel at the printer). Both audits expected an other-model warning on the job page, but the stand-in printer was set up by address, so its model is unknown and the page allows sending. The audit now checks that and then the send screen's warning naming the printer's product (send-again-other-model)."
+     },
+     {
+      "command": "same with --tests '*InfoAuditJourneyTest*' (A1b-fix2-journeys2)",
+      "result": "GRADLE OK: both audits passed, 44 screens and 66 info boxes each, 193 (DE) / 184 (EN) engine texts. Opened boxes include job_no_scene_info, option_auto_info, send_flow_calibration_info, clear_plate_info, reset_process_info and filament_sync_info."
+     },
+     {
+      "command": "Mutation check A1b-fix2-mutants1: 9 mutations applied at once to JobStore/JobTracker/JobHistory/JobSnapshot (from backups), history unit tests run, sources restored and compared with cmp",
+      "result": "As intended: 57 tests, 12 failed. Every mutation was caught: no scene.delete before writing; one cancel code only; FAILED/0 after reconnect recorded as FAILED; no otherId; unreadable records deleted; no expiry on status; stop counted while offline; reader without range check; snapshot without size check. All four files restored and identical to the backups."
+     },
+     {
+      "command": "same look run after adding SendAgainScreen and the send-again states (A1b-fix2-look4)",
+      "result": "GRADLE OK: 5/5 HistoryLookTest classes (send-again, send-again-dropped and send-again-gone in all five configurations)"
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/run-full3.sh 1 3 (each run: SLICY_GL_RIG=required gw2.sh $T A1b-fix2-fullN :app:testDebugUnitTest --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/e1 -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=.../A1b/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain; test results removed before each run)",
+      "result": "Three complete runs in a row, all green. Run 1: 286 tests in 67 classes, 0 failures, 0 errors, 0 skipped, 579 s. Run 2: 286/67, 0/0/0, 623 s. Run 3: 286/67, 0/0/0, 589 s. That is 257 before plus 29 new: 24 history unit tests and 5 look classes. The 127 GL rig tests ran each time. Both audits reported 44 screens and 66 boxes in every run. XML is in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/runs/fix2-full1..3, counts in runs/fix2-summary.txt. An earlier start of these runs was stopped by me after about 1 minute to add SendAgainScreen; it produced no result."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh $T A1b-fix2-lint1 :app:assembleDebug :app:lintDebug --console=plain",
+      "result": "GRADLE OK: lint-results-debug.txt shows 0 errors, 0 warnings, 15 hints (dependency versions, informational)"
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 $T/scripts/check-android-api.py $T/app/build/outputs/apk/debug/app-debug.apk",
+      "result": "1296 classes checked against Android API 28: 803 different uses of the platform, all of them exist there; exit 0"
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/audit/table.py",
+      "result": "strings.md regenerated: values/strings.xml 340, strings_a1b.xml 37; none unused, no German missing"
+     },
+     {
+      "command": "git -C $T rev-parse --short HEAD; git status (gl/, assets, jniLibs)",
+      "result": "HEAD still bbb8175, nothing committed. Only app/ files changed; gl/, engine-resources and jniLibs untouched."
+     }
+    ],
+    "open_issues": [
+     "R7: the root README.md is outside this step's files. The prepared text /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md, which now matches the final rules, still has to be merged by the orchestrator.",
+     "Not checked on a device: whether link() in the app's private storage is denied (SELinux). The code and texts assume that a phone copies the print file. The copy now runs at upload start, off the send result path; the copy branch is tested on the host by forcing the link to fail.",
+     "The stop marking cannot see whether the publish reached the printer, because PrinterSession.stopPrint ignores the publish result and printerlink is not this step's file. This is limited by the online and printing checks and by STOP_MS (10 min).",
+     "If the user starts a new job within the few seconds in which the printer still shows the previous job's cancel code in print_error, the new job is marked cancelSeen. If it later fails, it would show 'Abgebrochen'. The printer resets the code within seconds.",
+     "A cancel at the printer whose code arrives more than 60 s after the FAILED report, or not at all, on a connection where the app saw the job printing, is recorded as FAILED.",
+     "On the job page, a printer set up by address (model unknown) does not get the other-model warning. The send screen warns using the printer's product name (the audit covers this).",
+     "Robolectric nativeruntime 1.0.20 race (shared JNIEnv in JniConstants): tests that read pictures from files on several threads at once must call Screens.prepareToReadPictures() first. Journey and HistoryLook do. A future look test that shows thumbnails needs the same call.",
+     "Not forceable on the host and not tested: fsync durability of scene.bin and record, and the OutOfMemoryError branch of JobSnapshot.read(file).",
+     "Still true from the first round: outcomeAt is when the app saw the outcome; NoAnswer starts are not recorded; the 'Heute/Gestern' titles are computed when the history changes."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "JobTracker.kt:48-63 now knows TASK_CANCELLED 0x0300400C and PRINT_CANCELLED 0x0500400E. It compares them by module and number, the same short-code mapping bambuddy uses. reportsCancel (70-72) reads print_error in every report of the followed job and reads the hms list in FAILED reports. JobRecord.cancelSeen remembers a cancel until the job closes (line 133). In next(), lines 138-146 turn a FAILED report into CANCELLED (cancel seen, or the app's own stop within STOP_MS), into FAILED (the job's own error code, or the end was seen live), and otherwise into UNKNOWN. reconsidered() (158-163) makes FAILED/UNKNOWN into CANCELLED when the cancel arrives within ECHO_MS = 60 s. job_outcome_info and history_info (EN+DE) now promise 'unknown' only for a fail or cancel the app did not see, and say that FINISH is taken over; README-verlauf.md says the same. My probe: after a reconnect the printer shows FAILED with print_error 0 -> UNKNOWN, still UNKNOWN 2 min later. These tests passed in all 3 of my complete runs: theTwoCodesOfACancelAreKnownWhereverThePrinterNamesThem, aJobCancelledAtThePrinterIsCancelledWhenTheCancelIsSeen, anEndThatTheAppDidNotSeeHappenIsTakenOverOnlyWhereItIsClear, JobHistoryTest.aJobIsFailedOrCancelledOnlyWhereTheAppSawItOrThePrinterSaysSo, and the HistoryJourneyTest cancelAtPrinter(0x0500400E) case, where print_error goes back to 0 and the job stays CANCELLED. Each of these mutations, applied one at a time, made tests fail: one code only (4 failures), FAILED/0 after a reconnect recorded as FAILED (2), no reconsider (3). One rule the fix added has a precedence problem: see V1."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "JobSnapshot.write(file) flushes and calls out.fd.sync() (JobSnapshot.kt:207) and deletes a half-written file. checkMesh (216) runs in both the writer and the reader: every index must be below the vertex count, and each part's (firstIndex, indexCount) must lie inside the index array. read(file) returns null on OutOfMemoryError (336) and on IOException. job.json stores snapshotBytes (JobStore.kt:175), and entryOf keeps scene.bin only if JobSnapshot.looksWhole(file, snapshotBytes) holds (JobStore.kt:128: size, smallest size, magic, version). These tests passed: JobSnapshotTest.aMeshThatNamesMoreThanItHasIsNeitherWrittenNorRead and whetherAFileIsAWholeSnapshotIsKnownWithoutReadingIt; JobStoreTest.aSnapshotThatIsNotTheOneThatWasWrittenIsNone and aSnapshotThatFailsLeavesTheJobWithoutOne. The mutations 'reader without range check' and 'no size check' were each caught. As the engineer says, fsync durability and the OutOfMemoryError branch cannot be forced in a host test."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "The new HistoryLookTest has 5 classes: DE 411x891, EN, 360x640 font 2.0, 640x360 sideways font 2.0, split screen 411x420 font 1.3. Each runs ScreenChecks (nothing cut, hidden explanations, every ⓘ opens) over: the list; the day titles today, yesterday and a date; the clear and delete questions; job pages for a whole job, a job without a snapshot, a job whose files were dropped, another printer model, and no printer; send again (kept, dropped, gone); and the empty list. All 5 passed in each of my 3 complete runs. In every run both audits reported '44 screens, 66 info boxes opened' (DE 193, EN 184 engine texts). The opened boxes include option_auto_info and send_flow_calibration_info (calibration-choice), clear_plate_info, reset_process_info, filament_sync_info and job_no_scene_info. HistoryRulesTest covers dayOf/byDay (today, yesterday, another day, change of year), modelFits and isShortMessage. The empty-history title now uses WholeWords (Common.kt:350); screenshot look-small-font20-history-empty shows 'Druckaufträge' whole."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "PrinterRepository.stopPrint (358) returns when there is no session and passes online = linkState is Online. JobHistory.onStopRequested (279) ignores the stop when offline or when the last report is not printing. It marks only the open job that JobTracker.current names, with the time of the call. stoppedByApp counts the mark only within STOP_MS = 10 min (JobTracker.kt:107-108). aStopCountsOnlyForTheJobThatThePrinterWorksOnWhileItIsConnected and aStopFromTheAppCountsOnlyIfTheJobEndsSoonAfter passed; the mutation 'stop counted while offline' was caught. Probe: a stop, then the app away for 20 min, then FAILED/0 after a reconnect -> UNKNOWN, as the STOP_MS rule intends. Still open and disclosed, because printerlink is outside app/**: PrinterSession.stopPrint does not report whether the publish reached the printer. The online and printing checks and STOP_MS limit the effect."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "JobStore takes injectable link and copy functions (JobStore.kt:57-58). linkOrCopy (271-275) deletes the target and copies through writeAtomically when the link fails. The KDoc and the README text now say that phones copy. The print file is now secured when sending starts: PrinterRepository.send calls history.prepare (PrinterRepository.kt:396) on the history thread while the upload runs. recordSent only completes the job (429), and a start that fails calls discard (451). These tests passed: whereNoLinkCanBeMadeTheFilesAreCopied, aCopyThatFailsHalfwayLeavesNoFileAndTheJobGoesOnWithoutIt, theSnapshotOfAJobSentAgainIsNotWrittenOver, theEarlierJobMayGoWhileTheJobThatRepeatsItIsSent, and JobHistoryTest.thePrintFileIsSecuredWhileTheJobIsSentAndDroppedIfItIsNotStarted. The mutation 'no delete before a new snapshot' was caught. EngineRepository deletes the output before it writes the next one (lines 556-557), so a hard-linked history file is never overwritten. Not checked: whether link() is denied on a real device (no device here). Both outcomes are handled."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "SendJob now holds the raw jobName: outcome.jobName for the plate and record.name for send again (SendJob.kt:16, 50, 74). fileName = PrintJob.remoteFileName(jobName) is derived once, for display (SendJob.kt:40). SendScreen passes job.jobName, PrinterRepository.send sanitizes it once (PrinterRepository.kt:390), and that same name is uploaded and recorded (429). HistoryRulesTest.theFileOnThePrinterIsNamedOnceAndAlikeWhenTheJobIsSentAgain, with 'A'x59+'_B', passed. printerlink is unchanged."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "The deferral is accepted because its reason holds. The root README.md is outside this step's files (app/** only), and git status shows no README change. The prepared German text /tmp/claude-0/s/909065034985/scratchpad/agents/A1b/README-verlauf.md matches the final code: both cancel codes; unknown only where the end was not seen; FINISH taken over; the id rule; expiry while the app runs; the stop rule; unreadable records kept; fsync and the size check; the file secured while sending; a copy on phones. The orchestrator still has to merge it into README.md, and adjust it if V1 or V2 change the rules."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "JobRecord now stores idSeen. JobTracker.otherId (85-89) and concerns() (102-104) reject a name match once the printer has reported the job by its id and now reports another usable id. next() then takes the not-concerned branch (UNKNOWN after GRACE_MS). The reviewer's probe is now JobTrackerTest.aPrinterThatEchoesTheIdTellsAnotherJobOfTheSameNameApart; JobHistoryTest.anotherJobOfTheSameNameIsNotTakenForOneThatThePrinterReportedByItsNumber was added too. Both passed. The mutation 'no otherId' makes both fail."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "HistoryLookTest draws these states in all 5 configurations: a job without a snapshot (the 'Keine 3D-Daten' line, with its ⓘ opened); a job whose files were dropped (job_no_print_file, 'Erneut senden' disabled); another printer model (send_other_model warning, button disabled); and SendAgainScreen for a removed job (entry null -> job_no_print_file). Both audits (DE and EN) open job_no_scene_info and reach job-without-print-file, job-other-model and send-again-other-model. All passed in my 3 complete runs. I checked the screenshots look-sideways-font20-job-no-scene and look-split-font13-job-other-model."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "This is the same change as R2. scene.bin is fsynced before the record is written and the folder renamed. The record stores snapshotBytes, and entryOf treats a snapshot that has the wrong size, is too short, or has the wrong magic or version as missing, so the page shows 'Keine 3D-Daten' (JobStore.kt:128, 175). JobStoreTest.aSnapshotThatIsNotTheOneThatWasWrittenIsNone and JobSnapshotTest.whetherAFileIsAWholeSnapshotIsKnownWithoutReadingIt passed, and the mutation without the size check was caught."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "JobStore.load (87-107) now removes only crash leftovers: .new-* folders not being staged, .gone-*, *.part, and folders without a regular job.json. A folder whose job.json is unreadable or of a newer format is skipped and left on disk. It does not count against the limits, and clear() removes it (216-217). JobStoreTest.brokenRecordsAreSkippedAndLeftWhileWhatACrashLeftIsRemoved, which includes a format-2 record, passed. The mutation 'unreadable records deleted' was caught."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "JobHistory now expires open jobs at three points: at load; on every status from any printer (onStatus, JobHistory.kt:242-250, using the time the status arrived); and by a timer set to the earliest plausibleUntil (scheduleExpiry 171-179, MIN_WAIT_MS 1 s, rescheduled on every publish). anOpenJobThatCannotBeRunningAnymoreIsUnknownWhileTheAppRuns and anOpenJobBecomesUnknownInTimeWithoutAnyReport passed. The mutations 'no expiry on status' and 'no timer' were each caught. This expiry has a side effect: see V2."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "V1",
+      "severity": "minor",
+      "title": "The job's own error code loses to a cancel code that the tracker itself says may be left over, so a failed print can be recorded as 'Abgebrochen'",
+      "evidence": "Added by the R1 fix. JobTracker.kt:65-72 reportsCancel reads the hms list in any FAILED report. Its own comment (66-68) says the list 'may still hold the cancel of the job before while the next one prints'. In next() (138-146), `seen.cancelSeen || stoppedByApp` is checked before `status.printError != 0L`. So a FAILED report that carries the job's own code together with a cancel entry in hms gives CANCELLED. reconsidered() (158-163) relabels a FAILED that the app saw live, with its own code, the same way within ECHO_MS. The class KDoc (21-24) promises 'failed if the printer reports another error code'. My probe, temporary and run in a scratch copy: VerifyProbeTest, 5 tests passed; source /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/probes/VerifyProbeTest.kt.txt, output /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/probes/TEST-io.github.madtreasures.slicy.core.history.VerifyProbeTest.xml. Results: (1) RUNNING with a cancel entry in hms, then FAILED with print_error 0x07008001 and the same entry -> [PRINTING, CANCELLED]. (2) A FAILED with its own code 0x07008001, then within 60 s a FAILED report that has the cancel entry in hms -> [PRINTING, FAILED, CANCELLED]. (3) The printer echoes the id while print_error still holds the previous job's 0x0300400C at PREPARE; the job later reports FAILED with 0x07008001 -> CANCELLED. The engineer lists case 3 as an open issue, but not that even the job's own error code then does not keep it FAILED. No test covers a non-cancel print_error together with a cancel in hms. Not verified: whether real printers keep the cancel entry in hms into the next job; the code's own comment assumes they may. Counter-case: a print that an error paused and the user then cancelled may carry both codes, and CANCELLED is right there.",
+      "suggestion": "Make the precedence explicit and test it. Count an hms cancel entry only if it was not already in the list while the job was reported busy, and treat a cancel seen in busy reports as left over. Likewise ignore a print_error cancel code that is already present before the job is seen RUNNING. In reconsidered(), do not relabel a FAILED whose report carried its own non-cancel print_error (store that code in the record), or relabel only on a print_error cancel code. Correct the KDoc to match. Add JobTrackerTest cases: (a) FAILED with its own code plus a left-over hms cancel -> FAILED; (b) a live FAILED with its own code, then a FAILED with a left-over hms cancel -> stays FAILED; (c) an error pause, then a cancel at the printer -> CANCELLED."
+     },
+     {
+      "id": "V2",
+      "severity": "minor",
+      "title": "Expiry closes a job while the printer still reports it by its id: the history shows 'Unbekannt' and stays so after the job finishes",
+      "evidence": "onStatus (JobHistory.kt:242-250) runs expire(now) before follow(). JobTracker.expired (165-167) closes every open job past plausibleUntil (sentAt + 2x estimate + 24 h) without looking at the report in hand. Yet concerns() (102-104) accepts a report by id as being about the job at any time, and a closed outcome is final apart from reconsidered() (line 124). The T5 fix makes this happen on every status and by a timer while the app is connected. Before, it happened only when the app started. Probe (same file as V1): a 10-minute job, printer echoing id 77; RUNNING -> PRINTING; PAUSE -> PRINTING; clock moved past plausibleUntil while the printer still reports PAUSE with id 77 -> 'late=UNKNOWN dashboardStillShowsIt=true afterFinish=UNKNOWN'. So the dashboard (JobTracker.current) still shows the running job while its history entry says 'Unbekannt', and the normal FINISH afterwards is lost. This is rare: a print must run or stand paused more than about a day beyond twice its estimate, for example a filament-runout pause over a weekend.",
+      "suggestion": "Do not expire the newest job of a printer while that printer's last report is busy (PREPARE/RUNNING/PAUSE) and names the job by its id. Either skip such jobs in expire() using lastStatus, or store a lastSeenAt in the record and let plausibleUntil be at least lastSeenAt + GRACE_MS. Add a JobHistoryTest: id-echoing printer, PAUSE past plausibleUntil, then FINISH -> FINISHED."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/run-full.sh 1 1 (= SLICY_GL_RIG=required gw2.sh $T A1b-verify-full1 :app:testDebugUnitTest --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/e1 -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=.../A1b-verify/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain; test results removed before each run)",
+      "result": "exit 0 in 612 s: 286 tests in 67 classes, 0 failures, 0 errors, 0 skipped. Both audits: 44 screens, 66 info boxes (DE 193, EN 184 engine texts)."
+     },
+     {
+      "command": "run-full.sh 2 2 (A1b-verify-full2)",
+      "result": "exit 0 in 639 s: 286 tests in 67 classes, 0/0/0. Audits 44/66 in DE and EN."
+     },
+     {
+      "command": "run-full.sh 3 3 (A1b-verify-full3)",
+      "result": "exit 0 in 494 s: 286 tests in 67 classes, 0/0/0. Audits 44/66 in DE and EN. HistoryLookTest 5/5. Counts are in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/runs/summary.txt, XML in runs/full1..3."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh $T A1b-verify-lint :app:assembleDebug :app:lintDebug --console=plain",
+      "result": "GRADLE OK, BUILD SUCCESSFUL in 5 s. The tasks were up to date from the engineer's build of the same sources (the app/src sha256 is unchanged). lint-results-debug.txt: 0 errors, 0 warnings, 15 hints."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 $T/scripts/check-android-api.py $T/app/build/outputs/apk/debug/app-debug.apk",
+      "result": "1296 classes checked against Android API 28: 803 different uses of the platform, all of them exist there; exit 0."
+     },
+     {
+      "command": "Probes in a scratch copy of the tree (tar copy without .git/build), temporary VerifyProbeTest in core/history: gw2.sh <copy> A1b-verify-probe1 and A1b-verify-probe2 :app:testDebugUnitTest --tests '*VerifyProbeTest*' <std args>",
+      "result": "GRADLE OK, 5 tests passed. Output: reconnect FAILED/0 -> UNKNOWN, also 2 min later (R1 ok); stop, then the app away 20 min -> UNKNOWN (STOP_MS rule); a left-over hms cancel plus the job's own error code -> CANCELLED (V1); a live FAILED with its own code, then a left-over hms cancel within 60 s -> CANCELLED (V1); a left-over print_error cancel at start -> CANCELLED (V1); a job reported by id past plausibleUntil -> UNKNOWN, still shown on the dashboard, UNKNOWN after FINISH (V2). Source and XML kept in /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/probes/. The scratch copy was then deleted."
+     },
+     {
+      "command": "11 mutations, one at a time, in the scratch copy (mutants/mutate.py), each followed by the history unit tests (62 tests)",
+      "result": "All caught: one cancel code 4 failed; FAILED/0 after reconnect = FAILED 2; no otherId 2; unreadable records deleted 1; no expiry on status 1; stop counted while offline 1; no size check 1; reader without range check 1; no delete before a new snapshot 1; no reconsider 3; no timer 1. Sources restored and checked with sha256sum -c (results in A1b-verify/mutants/results.txt)."
+     },
+     {
+      "command": "Code reading: JobTracker, JobHistory, JobStore, JobSnapshot, JobRecord, PrinterRepository, SendJob, SendScreen, AppRoot, HistoryScreen, Common, strings_a1b.xml (EN/DE), the new and changed tests, README-verlauf.md; plus the screenshots (audit 39/40/42, look sideways and split, empty history, history journey)",
+      "result": "Matches the engineer's resolutions except for the V1 and V2 rule gaps. The texts match the final rules."
+     },
+     {
+      "command": "python3 -I reads of the research copies (bambuddy bambu_mqtt.py, ha-bambulab models.py and mock data)",
+      "result": "Both 0300_400C and 0500_400E are treated as cancel echoes in print_error and hms, with the same short-code mapping. print_error resets to 0 after a few seconds. The H2C mock is FAILED with print_error 0. This supports the R1 rules."
+     },
+     {
+      "command": "find app/src -type f | sha256sum compared with src-sha-at-start.txt; git status --porcelain compared with status-at-start.txt; git rev-parse HEAD",
+      "result": "app/src unchanged, git status unchanged, HEAD bbb8175. No probe file is left in the tree."
+     }
+    ],
+    "verdict": "PASS with two new minor findings. All 12 findings were checked in the tree. R1-R6 and T1-T5 are resolved with tests, and every one of the 11 matching mutations made those tests fail. R7 is correctly deferred: the root README.md is outside app/**, and the prepared README-verlauf.md matches the final code, so the orchestrator must merge it. The complete app suite was green in 3 runs in a row (286 tests in 67 classes, 0 failures, 0 errors, 0 skipped each; both audits 44 screens and 66 boxes in DE and EN). The debug APK builds, lint shows 0 errors and 0 warnings, and the API-28 check passes. I left the tree unchanged. The fixes introduced two minor rule gaps in the tracker. V1: a cancel code that may be left over outranks the job's own error code, so a failure can show as 'Abgebrochen'. V2: expiry closes a job that the printer still reports by its id, so a print paused for a long time ends as 'Unbekannt'. Neither blocks the step; fix them in a follow-up, or document them as limits in README-verlauf.md."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "The job's own error code loses to a cancel code that the tracker itself says may be left over, so a failed print can be recorded as 'Abgebrochen'",
+     "evidence": "Added by the R1 fix. JobTracker.kt:65-72 reportsCancel reads the hms list in any FAILED report. Its own comment (66-68) says the list 'may still hold the cancel of the job before while the next one prints'. In next() (138-146), `seen.cancelSeen || stoppedByApp` is checked before `status.printError != 0L`. So a FAILED report that carries the job's own code together with a cancel entry in hms gives CANCELLED. reconsidered() (158-163) relabels a FAILED that the app saw live, with its own code, the same way within ECHO_MS. The class KDoc (21-24) promises 'failed if the printer reports another error code'. My probe, temporary and run in a scratch copy: VerifyProbeTest, 5 tests passed; source /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/probes/VerifyProbeTest.kt.txt, output /tmp/claude-0/s/909065034985/scratchpad/agents/A1b-verify/probes/TEST-io.github.madtreasures.slicy.core.history.VerifyProbeTest.xml. Results: (1) RUNNING with a cancel entry in hms, then FAILED with print_error 0x07008001 and the same entry -> [PRINTING, CANCELLED]. (2) A FAILED with its own code 0x07008001, then within 60 s a FAILED report that has the cancel entry in hms -> [PRINTING, FAILED, CANCELLED]. (3) The printer echoes the id while print_error still holds the previous job's 0x0300400C at PREPARE; the job later reports FAILED with 0x07008001 -> CANCELLED. The engineer lists case 3 as an open issue, but not that even the job's own error code then does not keep it FAILED. No test covers a non-cancel print_error together with a cancel in hms. Not verified: whether real printers keep the cancel entry in hms into the next job; the code's own comment assumes they may. Counter-case: a print that an error paused and the user then cancelled may carry both codes, and CANCELLED is right there.",
+     "suggestion": "Make the precedence explicit and test it. Count an hms cancel entry only if it was not already in the list while the job was reported busy, and treat a cancel seen in busy reports as left over. Likewise ignore a print_error cancel code that is already present before the job is seen RUNNING. In reconsidered(), do not relabel a FAILED whose report carried its own non-cancel print_error (store that code in the record), or relabel only on a print_error cancel code. Correct the KDoc to match. Add JobTrackerTest cases: (a) FAILED with its own code plus a left-over hms cancel -> FAILED; (b) a live FAILED with its own code, then a FAILED with a left-over hms cancel -> stays FAILED; (c) an error pause, then a cancel at the printer -> CANCELLED."
+    },
+    {
+     "id": "V1-2",
+     "severity": "minor",
+     "title": "Expiry closes a job while the printer still reports it by its id: the history shows 'Unbekannt' and stays so after the job finishes",
+     "evidence": "onStatus (JobHistory.kt:242-250) runs expire(now) before follow(). JobTracker.expired (165-167) closes every open job past plausibleUntil (sentAt + 2x estimate + 24 h) without looking at the report in hand. Yet concerns() (102-104) accepts a report by id as being about the job at any time, and a closed outcome is final apart from reconsidered() (line 124). The T5 fix makes this happen on every status and by a timer while the app is connected. Before, it happened only when the app started. Probe (same file as V1): a 10-minute job, printer echoing id 77; RUNNING -> PRINTING; PAUSE -> PRINTING; clock moved past plausibleUntil while the printer still reports PAUSE with id 77 -> 'late=UNKNOWN dashboardStillShowsIt=true afterFinish=UNKNOWN'. So the dashboard (JobTracker.current) still shows the running job while its history entry says 'Unbekannt', and the normal FINISH afterwards is lost. This is rare: a print must run or stand paused more than about a day beyond twice its estimate, for example a filament-runout pause over a weekend.",
+     "suggestion": "Do not expire the newest job of a printer while that printer's last report is busy (PREPARE/RUNNING/PAUSE) and names the job by its id. Either skip such jobs in expire() using lastStatus, or store a lastSeenAt in the record and let plausibleUntil be at least lastSeenAt + GRACE_MS. Add a JobHistoryTest: id-echoing printer, PAUSE past plausibleUntil, then FINISH -> FINISHED."
+    }
+   ]
+  }
+ ]
+}

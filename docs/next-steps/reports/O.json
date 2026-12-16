@@ -1,0 +1,566 @@
+{
+ "step": "O",
+ "impl": {
+  "summary": "Step O is done. `native/scripts/build-occt.sh host|android` builds OCCT 7.6.0 (tag V7_6_0, commit 80ffc5f84dae96de6ed093d3e5d2466a9e368b27, checked after cloning) with Bambu Studio's `deps/OCCT/0001-OCCT-fix.patch` plus one patch of our own, as static, position independent libraries: exactly the 26 toolkits upstream libslic3r links, without X11, OpenGL/EGL, FreeType, fontconfig, Tcl/Tk, TBB, FreeImage, VTK, FFmpeg, RapidJSON.\n\nBoth prefixes exist: `/home/user/Slicy/native/.work/host/occt` (gcc 13.3.0, x86_64) and `/home/user/Slicy/native/.work/android/arm64-v8a/occt` (NDK 28.2.13676358, API 28, c++_static). Each holds 26 `lib/libTK*.a` (183,379,982 / 182,660,060 bytes), 6380 headers in `include/opencascade`, the CMake package in `lib/cmake/opencascade` and the two licence texts in `share/doc/opencascade`.\n\nWith the final script both targets were rebuilt from nothing (new clone, commit check, both patches, configure, 4155 build steps, install, checks). Not re-run: the compilations themselves, all 4129 per target were answered by ccache; the real compilations were the first builds (17m50s host, 21m58s Android). The rebuilt prefixes are byte-identical to the ones the proofs were made with.\n\nA scratch program that reads STEP the way STEP.cpp does gives byte-identical output natively and as a static ARM executable under qemu-aarch64-static on the four generated sample files (12, 1188, 12 and 12+456 triangles). A shared library linked like libslicy.so with the reader needs only liblog, libm, libdl, libc and imports no socket, name service or host name function. That required our patch: OCCT's `OSD_Host.cxx` called gethostbyname (reachable from every STEP reader through the STEP writer) and gethostname.\n\nThe reader adds about 17.3 MB to a stripped, --gc-sections linked arm64 library (7.15 MB gzipped). Upstream's STEP.cpp itself compiles unchanged against these headers with the engine's compile settings on both platforms, and all 74 OCCT symbols it refers to are defined in the libraries.\n\nNothing was committed, no tracked file was changed, nothing ran on a real device.",
+  "files_changed": [
+   "/home/user/Slicy/native/scripts/build-occt.sh (new, executable, 12857 bytes, sha256 bcef8928b65d93fc9366e36e741617c0a439de3e503d96ced9b3cba160bab206)",
+   "/home/user/Slicy/native/scripts/occt/01-no-host-lookup.patch (new, our only patch: src/OSD/OSD_Host.cxx without gethostbyname and gethostname; sha256 dd6deaaa17fd49feaf67fee0cfb2ccb277ab6539e069c138fd062bae994c8568)",
+   "/home/user/Slicy/native/scripts/occt/README.md (new: which patches are applied in which order, what the patch does and why)",
+   "/home/user/Slicy/native/tests/data/step/README.md (new: contents of the sample files, expected reading results, how to make them again)",
+   "/home/user/Slicy/native/tests/data/step/make-samples.cpp (new: generator of the sample files, uses OCCT's STEPCAFControl_Writer)",
+   "/home/user/Slicy/native/tests/data/step/box.step (new, generated, 15332 bytes, sha256 7753d953b2bb5ad12daa813f1658d6dc4d0c2d254e873e20f69c3bf72898f7ec)",
+   "/home/user/Slicy/native/tests/data/step/cylinder-hole.step (new, generated, 9267 bytes, sha256 cb6f49bc324f7838a13696ecfb79ee0b7f0dddeb07dd9ef52007fa249eb6abb4)",
+   "/home/user/Slicy/native/tests/data/step/box-inch.step (new, generated, 15705 bytes, unit inch, sha256 43ef7d14d989fbd8c124438aed26eb463ca2ffa27a01ae8db9f088d353ef945f)",
+   "/home/user/Slicy/native/tests/data/step/assembly-colors.step (new, generated, 23415 bytes, sha256 db27eea8d9382d5279cb754ef3f67c237c47f0307104aec190531e3716af6dfc)",
+   "Git-ignored, made by the script, not part of the repository: /home/user/Slicy/native/.work/src/OCCT (patched sources, 345 MB), /home/user/Slicy/native/.work/host/occt (210 MB), /home/user/Slicy/native/.work/host/build/occt plus occt.*.log and occt.undefined.txt beside it (390 MB), /home/user/Slicy/native/.work/android/arm64-v8a/occt (210 MB), /home/user/Slicy/native/.work/android/arm64-v8a/build/occt plus occt.*.log and occt.undefined.txt (399 MB)",
+   "Scratch, not in the repository: /tmp/claude-0/s/909065034985/scratchpad/agents/O/ (proof/ with step_proof.cpp and CMakeLists.txt, proof-build-host/, proof-build-android/, sizes/, tools/closure.py, tools/mapsize.py, logs/, trace/, ap203/, e2e/, regen/, stepcpp/, branches/, stress/, unicode/)",
+   "Not touched: every tracked file. `git status --short -uall native/scripts native/tests` lists exactly the nine untracked files above. ccache got entries (0.8 of 5.0 GiB). ~/.cmake does not exist."
+  ],
+  "commands_run": [
+   {
+    "command": "cd /home/user/Slicy && JOBS=2 bash native/scripts/build-occt.sh host   (first full compilation, nothing in the cache; script and own patch were in an earlier state)",
+    "result": "exit 0, real 17m50s, 4155 build steps, 5 gcc warnings (array-bounds, maybe-uninitialized). Log: /tmp/claude-0/s/909065034985/scratchpad/agents/O/logs/host-run1.log"
+   },
+   {
+    "command": "cd /home/user/Slicy && JOBS=2 bash native/scripts/build-occt.sh android   (first full compilation)",
+    "result": "exit 0, real 21m58s (user 37m29s), 41 clang warnings (unused-but-set, bitwise-instead-of-logical, 2 unknown directives in a skipped block). Log: .../agents/O/logs/android-run1.log"
+   },
+   {
+    "command": "Final clean run, host: moved native/.work/src/OCCT and both prefixes aside, removed both build directories and their logs, then `JOBS=2 bash native/scripts/build-occt.sh host` with the final script",
+    "result": "exit 0, real 31.2 s. Output: Cloning OCCT V7_6_0; git notice 'src/Font/Font_FTFont.cxx has type 100755, expected 100644'; Applied: 0001-OCCT-fix.patch; Applied: 01-no-host-lookup.patch; Configuring; Building (4155 steps); Installing; Done; usage text. HEAD of the clone = 80ffc5f84dae96de6ed093d3e5d2466a9e368b27; `git status --porcelain` there shows the four patched files (CMakeLists.txt, src/Font/Font_FTFont.cxx, src/StdPrs/StdPrs_BRepFont.cxx, src/OSD/OSD_Host.cxx). ccache: cacheable calls 21377 -> 25506, hits 8276 -> 12405, misses unchanged at 13101, so all 4129 compilations came from the cache. Log: .../agents/O/logs/host-run3.log"
+   },
+   {
+    "command": "Final clean run, Android: `JOBS=2 bash native/scripts/build-occt.sh android` (sources from the clone just made)",
+    "result": "exit 0, real 24.1 s; ccache calls 25506 -> 29635, hits 12405 -> 16534, misses unchanged: again 4129 of 4129 from the cache. Log: .../agents/O/logs/android-run3.log"
+   },
+   {
+    "command": "diff -rq native/.work/host/occt native/.work/host/occt.previous; diff -rq native/.work/android/arm64-v8a/occt native/.work/android/arm64-v8a/occt.previous; sha256sum -c of all 52 archives against the list taken before the rerun",
+    "result": "No difference, exit 0, for both prefixes; all 52 archives byte-identical. The proof binaries (linked before this rerun) therefore match the libraries the final script produces. The .previous copies were removed afterwards."
+   },
+   {
+    "command": "Before the clone: `find . -maxdepth 1 -name '*:*'` in native/.work/src and in the repository root. Then the guard in the script: mkdir 'native/.work/src/x:y'; bash native/scripts/build-occt.sh host",
+    "result": "Both finds printed nothing. Guard test: exit 1, 'error: /home/user/Slicy/native/.work/src has an entry with a colon in its name. Remove it before cloning.', nothing cloned; the test directory was removed again."
+   },
+   {
+    "command": "Error branches of the script with scratch work directories (SLICY_WORK_DIR=... bash native/scripts/build-occt.sh host), and earlier in the real work directory after changing the patch",
+    "result": "No Bambu sources: exit 1 'The Bambu Studio sources are missing. Run native/scripts/fetch-sources.sh first.' Changed Bambu patch: exit 1 '... is not the patch this script was made for.' src/OCCT not a checkout: exit 1. Checkout at another commit: exit 1 '... is at revision c4af4e9..., expected 80ffc5f84dae96de6ed093d3e5d2466a9e368b27 (V7_6_0)'. Patch changed after patching: exit 1 '... has changes other than the current patches. Remove the directory and run this script again.' Nothing was built or changed in any of these cases."
+   },
+   {
+    "command": "bash native/scripts/build-occt.sh host; bash native/scripts/build-occt.sh android; the same without argument, with `android armeabi-v7a`, with `host extra`; bash -n native/scripts/build-occt.sh",
+    "result": "Both targets: 'OCCT is already built.' plus the usage text, exit 0, 0.02 s. No argument: usage, exit 1. armeabi-v7a: 'Unsupported ABI: armeabi-v7a (supported: arm64-v8a, x86_64)', exit 1. Extra argument: usage, exit 1. bash -n: ok. shellcheck is not installed and was not run."
+   },
+   {
+    "command": "Network check of the script, tried with its own lines (34 lines cut out of the script with sed) on the Android libraries, once with an object planted into a copy of libTKernel.a that refers to connect and gethostname, once untouched",
+    "result": "Planted: 'error: network functions are referred to:' with both references listed, exit 1. Untouched: passes, exit 0. In the real runs the check found nothing in 167,968 (host) and 168,904 (Android) undefined-symbol lines."
+   },
+   {
+    "command": "awk over native/.work/{host,android/arm64-v8a}/build/occt.undefined.txt for names of EGL/GL, X11, FreeType (FT_), fontconfig (Fc), Tcl_/Tk_, namespace tbb, FreeImage, FFmpeg (av_, avcodec_, avformat_, sws_), vtk, rapidjson",
+    "result": "0 matches each in both lists. (A plain search for the letters 'tbb' hits 2 lines, the mangled name of AIS_Shape::setMaterial(..., bool, bool); there is no symbol of namespace tbb.)"
+   },
+   {
+    "command": "python3 -I .../agents/O/tools/closure.py over the 26 archives of each prefix plus the system libraries (run before the final rerun; libraries byte-identical since)",
+    "result": "Android: 81,911 symbols defined, 322 needed from outside, all found: libc.so 132, libm.so 28, libdl.so 4 (dlclose dlerror dlopen dlsym), liblog.so 1 (__android_log_write), libc++_static.a 109, libc++abi.a 32, compiler-rt builtins 13, libunwind.a 1, crtbegin_so.o 2; none network-like; exit 0. Host: 103,443 defined, 318 needed: libc.so.6 151, libm.so.6 30, libstdc++.so.6 133, libgcc_s.so.1 1, libc_nonshared.a 1, linker-made 2; none network-like; exit 0."
+   },
+   {
+    "command": "Proof (scratch): cmake + ninja of .../agents/O/proof with -DOpenCASCADE_DIR=<prefix>/lib/cmake/opencascade, once with the host compiler, once with the NDK toolchain file (arm64-v8a, android-28, c++_static); targets step_proof (Android: -static), libstepproof.so (linked with -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--no-undefined) and baselines without OCCT",
+    "result": "Both configure and build with exit 0. find_package(OpenCASCADE REQUIRED) works with only OpenCASCADE_DIR given, also under the NDK toolchain. Consumer code is C++17: 3 std::iterator deprecation warnings from NCollection_StlIterator.hxx with gcc 13, none with NDK clang. The static Android executable needed `dl` added (otherwise undefined dlopen, dlsym, dlerror) and a stand-in for __android_log_write."
+   },
+   {
+    "command": "cd /home/user/Slicy/native/tests/data/step && .../proof-build-host/step_proof box.step cylinder-hole.step box-inch.step assembly-colors.step; qemu-aarch64-static .../proof-build-android/step_proof <same files>; cmp of the two outputs (repeated after the final rerun)",
+    "result": "Both exit 0, stderr empty, stdout byte-identical (1971 bytes, 30 lines); qemu run 3.2 s. box.step: 1 solid 'Box', 6 faces, 24 nodes, 12 triangles, area 2200.000, volume 6000.000. cylinder-hole.step: 1 solid, 4 faces, 1192 nodes, 1188 triangles, area 2286.880, volume 5277.128. box-inch.step: 12 triangles, volume 16387.063, bounds 0 0 0 .. 25.400 50.800 12.700 (inches converted). assembly-colors.step: 'Base' (#FF0000, 12 triangles, volume 6000.000) and 'Pin' (#0000FF, 3 faces, 462 nodes, 456 triangles, volume 602.886) of object 'Bracket', bounds 0 0 0 .. 40 30 17. Meshing again and meshing every solid in a thread of its own give the same counts. Outputs: .../agents/O/logs/final-host.out and final-arm.out"
+   },
+   {
+    "command": "Further reader runs (scratch, before the final rerun): a 12-solid stress file on host and under qemu; the four samples in all 24 orders; name probes (raw UTF-8, \\X2\\...\\X0\\, \\X4\\0001F600\\X0\\, raw 4-byte UTF-8, raw Latin-1)",
+    "result": "Stress file: 334,592 triangles, identical on host and arm64/qemu. All 24 orders give the per-file results of the single runs (no state leaks from the inch file). All name probes come out as correct UTF-8, 4-byte sequences included."
+   },
+   {
+    "command": "llvm-readelf -d and llvm-nm -D on .../proof-build-android/libstepproof.so; the script's network list applied to its imports; comparison with app/src/main/jniLibs/arm64-v8a/libslicy.so",
+    "result": "NEEDED: liblog.so, libm.so, libdl.so, libc.so. Exported: step_proof_main only. 172 imports (libc 145, libm 23, libdl 4: dl_iterate_phdr dlerror dlopen dlsym); 0 match the network list; no poll/select/ioctl/system/popen/exec/fork. libslicy.so as built by the parallel step has 287 imports, 0 network-like. Imports the STEP reader adds to those: __strncpy_chk access asinh chmod cosh dlerror exp2 fcntl fdopen feclearexcept fedisableexcept feenableexcept fegetexcept getpagesize getpwuid getuid log10 modf opendir perror sinh strcasecmp times timezone vprintf vsprintf. Host libstepproof.so: NEEDED libstdc++.so.6, libm.so.6, libgcc_s.so.1, libc.so.6; 255 imports, none network-like."
+   },
+   {
+    "command": "llvm-nm on the static Android executables step_proof and step_proof_baseline (no OCCT)",
+    "result": "Both contain bind, connect, listen, recvfrom (and __connect, __socket): they are part of the NDK's static libc and are in the baseline without OCCT just the same. Nothing of OCCT refers to them."
+   },
+   {
+    "command": "System call traces of the reader on the four samples: strace -f -e trace=network on the host (earlier), qemu-aarch64-static -strace on the static ARM program",
+    "result": "Host: 0 network system calls. ARM: 24,943 traced lines, 0 calls of the socket family. Files opened: the four STEP files, /sys/devices/system/cpu/{present,possible} (host: online), and failed attempts (ENOENT) to open XSTEP.us and SHAPE.us in the current directory, which are optional OCCT message files."
+   },
+   {
+    "command": "Scratch probe .../agents/O/ap203/ap203_probe.cpp: calls the patched OSD_Host functions and writes a box with schema AP203, the only path that calls OSD_Host::InternetAddress(); host under strace, static ARM under qemu -strace",
+    "result": "Both exit 0, print HostName \"localhost\" InternetAddress \"\", and write the file with ORGANIZATION('IP','Unspecified','') and PERSON('IP,root','','root',...). Host trace: 2 x socket(AF_UNIX) + connect('/var/run/nscd/socket') = ENOENT, made by glibc's getpwuid (OSD_Process::UserName), a local lookup inside the C library, only on this writer path. ARM (bionic) trace: only getuid, no socket call."
+   },
+   {
+    "command": "strip (--strip-unneeded) of the proof binaries; sizes; gzip -9; llvm-readelf -S; .../agents/O/tools/mapsize.py on the linker maps",
+    "result": "Android arm64: libstepproof.so 17,328,376 bytes against 5,112 without OCCT; gzip -9 7,153,903; static executable 16,756,600 against 436,072. Host x86_64: libstepproof.so 20,323,696 against 14,440; executable 20,326,168 against 14,464. Android sections: .text 10,374,940, .rodata 2,237,568, .eh_frame 1,570,304, .gcc_except_table 1,377,504, .rela.dyn 921,696."
+   },
+   {
+    "command": "Size experiment (scratch copy of the script, separate build and prefix directories under native/.work, removed afterwards): OCCT for Android with -DCMAKE_C_FLAGS_RELEASE='-Oz -DNDEBUG' -DCMAKE_CXX_FLAGS_RELEASE='-Oz -DNDEBUG'",
+    "result": "Build exit 0 in 23m11s. Stripped libstepproof.so 14,289,552 bytes instead of 17,328,376 (3,038,824 less, 17.5 %), gzip -9 5,998,497, .text 7,054,892. Output identical to the -O3 build on samples and stress file. Under qemu the stress file took 95.9 / 93.1 s instead of 76.0 / 74.1 s (about 1.3 times the CPU time) on a loaded machine. Not adopted in the script."
+   },
+   {
+    "command": "The command of native/tests/data/step/README.md (c++ -std=c++17 -O1 -I$P/include/opencascade make-samples.cpp ... -lTKXDESTEP ... -lTKernel -pthread -ldl), then make-samples <scratch dir>, cmp with the repository files",
+    "result": "Compiles with exit 0 (1 std::iterator deprecation warning from an OCCT header), runs with exit 0. box.step, cylinder-hole.step, box-inch.step byte-identical to the repository's. assembly-colors.step came out in the other of its two forms (sha256 0701be55...): 6 lines differ, the same lines apart from entity numbers, and the reader output for both forms is identical."
+   },
+   {
+    "command": "Upstream's native/.work/src/BambuStudio/src/libslic3r/Format/STEP.cpp compiled to an object in scratch with the DEFINES, INCLUDES and FLAGS the engine builds use for libslic3r (read from native/.work/build/{host,android-arm64-v8a}/build.ninja), without the precompiled header, plus -USLICY_HEADLESS and -I<prefix>/include/opencascade; undefined symbols compared with the symbols the 26 libraries define",
+    "result": "Host (g++ 13.3): exit 0, 0 errors, 0 warnings; object defines Slic3r::Step::load(), mesh(), ...; 239 undefined symbols, 74 of them defined by the OCCT libraries, none of the other 165 is an OCCT name. Android (NDK clang): exit 0, 0 errors, 4 warnings (-Wtautological-constant-out-of-range-compare in upstream's GBK detection, see open issues); 221 undefined, 74 defined by the OCCT libraries, none of the other 147 is an OCCT name. The engine was not linked with it; that is the integration step."
+   },
+   {
+    "command": "cd /home/user/Slicy && git status --short -uall native/scripts native/tests; git diff --stat bb990ff2957d5122ccd215e23fcac37bf16e6c70 -- native/scripts",
+    "result": "Nine untracked files, the ones listed under files_changed. The only tracked change under native/scripts since the step's base is native/scripts/bundle-resources.py, which is not mine (snapshot commit 1fef190 of the parallel step)."
+   }
+  ],
+  "unverified": [
+   "Nothing ran on an Android device or emulator. The ARM results come from static executables run with qemu user-mode emulation against the NDK's static C library. The Android libstepproof.so was linked and inspected with readelf/nm but never loaded.",
+   "The proof binaries were not linked again after the final clean run. This rests on the comparison that shows the rebuilt libraries to be byte-identical to the ones they were linked with.",
+   "The final clean run did not compile anything anew: all 4129 compiler calls per target came from ccache. The last real compilation of every file was in the first builds (and of OSD_Host.cxx in the rebuild after the patch was extended).",
+   "Script paths never run: Android ABI x86_64 (accepted like in the other scripts), SLICY_ANDROID_API other than 28, OCCT_URL pointing to a mirror, a machine without ccache.",
+   "Only STEP files written by OCCT itself were read (the four samples, a 12-solid stress file, name probes). No file from a CAD program, no large assembly, no file with surfaces instead of solids, no GBK encoded file.",
+   "The engine itself was not built or linked with OCCT. STEP.cpp was only compiled to an object in scratch and its symbols compared; whether libslic3r as a whole links and how big libslicy.so then is, is open. The 17.3 MB are measured on a program that makes the same OCCT calls, not on libslicy.so.",
+   "Speed on a phone is unknown. The timings are from the PC and from qemu on a loaded machine. The -Oz variant was measured only that way.",
+   "That the glibc lookup seen in the AP203 writer probe (nscd socket attempt by getpwuid) cannot happen on a phone is shown only for the NDK's static C library under qemu, not for a device's libc.so. It concerns the STEP writer, which STEP.cpp does not use.",
+   "The licence entries are what the files in the source tree say. They are not a legal assessment of what static linking of LGPL code into the app requires."
+  ],
+  "open_issues": [
+   "Size: the STEP reader adds about 17.3 MB to a stripped arm64 library (libslicy.so is 15,953,808 bytes now; the 1.0.0 APK of 40,479,175 bytes stores it uncompressed). gzip -9 of the added part is 7.15 MB. Building OCCT with -Oz would save about 3.0 MB at about 1.3 times the meshing CPU time under qemu; not adopted, a decision for the integration step.",
+   "The sample files are 9 to 23 KB each (63,719 bytes together), not 'a few KB': OCCT's writer with default settings writes the surface curves. I kept the defaults so that the files look like real exports.",
+   "assembly-colors.step does not come out byte-identical every time: OCCT writes the two colour blocks in an order that depends on memory addresses, so the generator gives one of two forms (6 lines differ, both read the same). The README and the generator say so; the other three files are reproducible byte for byte.",
+   "Step::load() of upstream's STEP.cpp runs the OCCT calls in a boost::thread whose function has a try/catch only around the UTF-8 scan. OCCT's Standard_Failure is not derived from std::exception; one escaping from ReadFile/Transfer/getNamedSolids would terminate the process. Not seen with the sample files; the integration should catch it.",
+   "Upstream's GBK detection (StepPreProcessor::isGBK) compares char with constants above 127; with -fsigned-char, which the engine uses, clang reports these comparisons as always true or always false (4 warnings). This is upstream behaviour, the same on desktop x86; files in GBK encoding were not tried.",
+   "The Android package file says `set (OpenCASCADE_WITH_GLES2 ON)` although -DUSE_GLES2=OFF is passed: OCCT's CMakeLists.txt (line 415) forces the variable on Android. It is a label only: no HAVE_GLES2 definition is in the build and no EGL/GLES symbol is referred to (checked).",
+   "OCCT_URL has to be an address or an absolute directory: the script changes into native/.work/src for the clone (so that the check for names with a colon looks at the directory git works in). Stated in the script's header.",
+   "If native/scripts/occt/ held no *.patch file at all, the script would stop at `cat` with an unhelpful message. Not a case in the repository.",
+   "THIRD_PARTY_NOTICES.md and the root README.md (build steps, about 1.6 GB more disk, about 20 minutes per target at two jobs) need entries for OCCT. They are not files of this step and were not touched.",
+   "The STEP writer, which is linked together with the reader but not used by STEP.cpp, would put the login name (getpwuid) and the local time into an AP203 file. Only relevant if the engine ever exports STEP."
+  ],
+  "notes_for_next": [
+   "How to build: run native/scripts/fetch-sources.sh first (the script reads Bambu's patch from native/.work/src/BambuStudio/deps/OCCT/0001-OCCT-fix.patch and stops if its sha256 is not 19612fa2f76f549ee03699a46963bc81956cd6d8278cd93ad8822729638e22b7), then `native/scripts/build-occt.sh host` and `native/scripts/build-occt.sh android`. JOBS defaults to 2; ccache is used if present. A finished build is recognised by <prefix>/.built (commit, sha256 of all patches, compiler or NDK, recipe number) and only the usage text is printed. Change RECIPE in the script when build options change.",
+   "Prefixes: /home/user/Slicy/native/.work/host/occt and /home/user/Slicy/native/.work/android/arm64-v8a/occt, separate from the deps prefix that build-android-deps.sh owns (the script removes and reinstalls its prefix). Layout: include/opencascade, lib/libTK*.a, lib/cmake/opencascade, share/doc/opencascade, bin/env.sh (installed by OCCT, unused).",
+   "CMake: pass -DOpenCASCADE_DIR=<prefix>/lib/cmake/opencascade (an absolute path also works under the NDK toolchain without changing CMAKE_FIND_ROOT_PATH), then find_package(OpenCASCADE REQUIRED) and target_include_directories(<target> PUBLIC ${OpenCASCADE_INCLUDE_DIR}). Upstream's libslic3r/CMakeLists.txt (lines 734 to 801 of the patched file, inside `if (NOT SLICY_HEADLESS)`) does exactly that; if OpenCASCADE_DIR is unset it looks for <prefix>/lib/cmake/occt, which this install does not have, so OpenCASCADE_DIR must be given.",
+   "Link order (each library before those it depends on; the same list and order as upstream's OCCT_LIBS): TKXDESTEP TKSTEP TKSTEP209 TKSTEPAttr TKSTEPBase TKXCAF TKXSBase TKVCAF TKCAF TKLCAF TKCDF TKV3d TKService TKMesh TKBO TKPrim TKHLR TKShHealing TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel. System libraries: host `Threads::Threads ${CMAKE_DL_LIBS}` (-pthread -ldl), Android `log`. The imported targets of the package carry no dependencies and no include directories, and OpenCASCADE_LIBRARIES is not in link order, so use this list.",
+   "A static Android executable (slicy_cli) additionally needs `dl` (dlopen, dlsym, dlerror are referred to; the compiler driver adds libdl only to dynamic links) and the existing stand-in for __android_log_write.",
+   "The package file adds OCC_CONVERT_SIGNALS to the COMPILE_DEFINITIONS of the directory that calls find_package (Release). It only affects the OCC_CATCH_SIGNALS macro, which STEP.cpp does not use. OCCT itself is compiled with -std=c++0x, -O3, -DNo_Exception, -DOCCT_NO_PLUGINS; consumers in C++17 work.",
+   "Pinned source: https://github.com/Open-Cascade-SAS/OCCT, tag V7_6_0, commit 80ffc5f84dae96de6ed093d3e5d2466a9e368b27, cloned with GIT_LFS_SKIP_SMUDGE=1 and --depth 1 into native/.work/src/OCCT; the script refuses another commit, a checkout with foreign changes, and a clone beside a name containing a colon.",
+   "Patches: (1) Bambu's deps/OCCT/0001-OCCT-fix.patch, used from the Bambu sources, not copied (touches CMakeLists.txt, src/Font/Font_FTFont.cxx, src/StdPrs/StdPrs_BRepFont.cxx). (2) native/scripts/occt/01-no-host-lookup.patch: OSD_Host::InternetAddress() returns an empty string instead of calling gethostbyname, OSD_Host::HostName() returns \"localhost\" instead of calling gethostname. Without it every program that reads STEP with OCCT imports gethostbyname, because reader and writer both hang on STEPControl_Controller. Differences to Bambu's own recipe (deps/OCCT/OCCT.cmake): theirs builds the whole DataExchange module with FreeType from the release archive; this one builds only the 26 toolkits, without FreeType.",
+   "After every build the script checks that the built libraries are exactly the 26 of the list and that no object in them refers to a socket, name service, interface or host name function; it stops otherwise. The engine's rule 'no socket functions' therefore keeps holding with OCCT linked, as far as OCCT is concerned.",
+   "Licence: OCCT is under the GNU LGPL version 2.1 with the Open CASCADE exception version 1.0. The files in the root of the source tree are LICENSE_LGPL_21.txt (26,434 bytes, sha256 e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c) and OCCT_LGPL_EXCEPTION.txt (663 bytes, sha256 04580a884ea6cea294402649ff7b5cbb167d47462d1340a4ed33e550db10a81b). Bambu's patch removes their installation, so the script copies both into <prefix>/share/doc/opencascade/. The exception allows distributing object code that incorporates material from OCCT headers under terms of one's choice, 'provided that you give prominent notice in supporting documentation to this code that it makes use of or is based on facilities provided by the Open CASCADE Technology software'. Source headers: Copyright OPEN CASCADE SAS (older ones also Matra Datavision).",
+   "Other notices inside the code that gets linked: src/BRepMesh/delabella.cpp and .pxx (MIT, Copyright (C) 2018 GUMIX - Marcin Sokalski), src/Standard/Standard_Strtod.cxx (David M. Gay, Copyright (c) 1991, 2000, 2001 by Lucent Technologies; the notice has to be kept in documentation), src/StepFile/step.tab.cxx and .hxx (Bison output, GPL 3 or later with the Bison exception), src/StepFile/FlexLexer.h (BSD, Regents of the University of California), src/NCollection/NCollection_UtfIterator.lxx (portions Copyright (c) 2001-2004 Unicode, Inc.), src/Message (original implementation copyright RINA S.p.A.). Not linked into the reader: src/Font/Font_DejavuSans_Latin_woff.pxx, src/ExprIntrp parser.",
+   "Enabling the import: the headless patch currently leaves out Format/STEP.cpp and shows stub classes in Format/STEP.hpp under SLICY_HEADLESS (only STEP.hpp, Thread.cpp, Log.cpp, ColorSpaceConvert.cpp and libslic3r's CMakeLists.txt react to that macro). STEP.cpp compiled unchanged with -USLICY_HEADLESS on both platforms. Shape/TextShape.cpp cannot be enabled with this build (it needs OCCT's font code with FreeType); Format/svg.cpp was not looked at.",
+   "What STEP.cpp does with OCCT, for the wrapper: Interface_Static::SetCVal(\"xstep.cascade.unit\", \"MM\"), STEPCAFControl_Reader with SetNameMode(true), default deflections 0.003 and 0.5, BRepMesh_IncrementalMesh(solid, linear, false, angular, true) inside tbb::parallel_for; it does not read colours. Interface_Static parameters are process-wide, so do not read two files at the same time. OCCT is built without TBB and uses its own thread pool for parallel meshing. StepPreProcessor::preprocess writes temporary_dir()/temp.step for files it takes for GBK, so the temporary directory must be set and writable.",
+   "At run time OCCT needs no resource files and no environment variables. It tries to open XSTEP.us and SHAPE.us in the current directory and carries on when they are missing. Names arrive as UTF-8 and may contain 4-byte sequences (the JNI code converts with NewString, which copes).",
+   "Expected results for tests of the import (native/tests/data/step/README.md): box.step 1 solid 'Box', 12 triangles, volume 6000.000, bounds 0 0 0 .. 20 30 10; cylinder-hole.step 'CylinderWithHole', 1188 triangles, volume 5277.128; box-inch.step 'InchBox', 12 triangles, volume 16387.063, bounds 0 0 0 .. 25.4 50.8 12.7 (shows that inches are converted); assembly-colors.step solids 'Base' and 'Pin' of object 'Bracket', 12 + 456 triangles, volumes 6000.000 + 602.886, bounds 0 0 0 .. 40 30 17. The counts were the same on x86_64 and arm64.",
+   "Library sizes, Android arm64-v8a (bytes): TKXDESTEP 2,088,694; TKSTEP 12,256,160; TKSTEP209 3,281,494; TKSTEPAttr 9,866,472; TKSTEPBase 14,901,982; TKXCAF 3,619,472; TKXSBase 12,650,434; TKVCAF 717,294; TKCAF 2,461,026; TKLCAF 4,568,056; TKCDF 1,306,648; TKV3d 13,374,630; TKService 4,376,456; TKMesh 4,029,534; TKBO 11,454,576; TKPrim 1,383,630; TKHLR 3,817,256; TKShHealing 10,366,186; TKTopAlgo 10,950,020; TKGeomAlgo 17,281,866; TKBRep 4,744,706; TKGeomBase 13,714,378; TKG3d 4,143,326; TKG2d 1,508,748; TKMath 8,148,478; TKernel 5,648,538; total 182,660,060.",
+   "Library sizes, host x86_64 (bytes): TKXDESTEP 1,905,784; TKSTEP 11,280,582; TKSTEP209 3,158,956; TKSTEPAttr 9,401,758; TKSTEPBase 14,306,540; TKXCAF 3,447,724; TKXSBase 12,404,526; TKVCAF 682,706; TKCAF 2,494,720; TKLCAF 4,125,744; TKCDF 1,311,958; TKV3d 13,843,210; TKService 4,488,454; TKMesh 4,033,124; TKBO 12,182,610; TKPrim 1,421,810; TKHLR 3,924,124; TKShHealing 9,895,326; TKTopAlgo 11,178,612; TKGeomAlgo 19,467,904; TKBRep 4,376,616; TKGeomBase 14,403,358; TKG3d 4,246,954; TKG2d 1,483,338; TKMath 8,231,872; TKernel 5,681,672; total 183,379,982.",
+   "What the linker keeps of each toolkit in the Android proof library (bytes): TKGeomBase 2,309,558; TKSTEP 1,427,374; TKGeomAlgo 1,383,471; TKShHealing 1,334,100; TKernel 1,137,986; TKSTEPBase 1,074,124; TKV3d 833,838; TKSTEPAttr 766,250; TKTopAlgo 710,323; TKXSBase 681,365; TKMath 624,919; TKMesh 505,267; TKHLR 499,782; TKG3d 468,646; TKXCAF 334,448; TKSTEP209 266,724; TKXDESTEP 232,612; TKBRep 223,745; TKLCAF 170,512; TKService 150,998; TKG2d 117,801; TKCDF 103,198; TKCAF 101,079; TKVCAF 79,813; TKBO 3,636; TKPrim nothing. About 0.39 MB of the 17.3 MB are C++ runtime parts libslicy.so already has. The visualisation toolkits that XCAF drags in account for about 1.56 MB.",
+   "Linking the reader adds 26 libc/libm/libdl imports to those libslicy.so has (list under commands_run), among them getpwuid, getuid, chmod, access, opendir and the fe*except functions; all exist at API 28 (the static and shared proof links with android-28 succeeded). The .rela.dyn section of the proof library is 921,696 bytes; packing relocations might save part of it, not measured.",
+   "Costs: a first build takes about 18 minutes (host) and 22 minutes (Android) with two jobs; disk use is 345 MB sources plus about 600 MB per target (prefix 210 MB, build directory about 400 MB, which may be deleted after the build).",
+   "Decisions taken: toolkits are selected by switching every OCCT module off and naming TKXDESTEP and TKMesh in BUILD_ADDITIONAL_TOOLKITS, which makes OCCT's build add the dependencies and yields upstream's 26; own prefixes instead of the deps prefix; CMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON so that ~/.cmake is not written; -ffunction-sections -fdata-sections on the host too so that --gc-sections works there as with the NDK; our patch lives in native/scripts/occt/ as the step demanded; the sample files are written through an XCAF document and STEPCAFControl_Writer with the unit parameter set before the writer is created (in OCCT 7.6 the writer reads write.step.unit when it is constructed; setting it later gave a wrong inch file, which the proof run caught)."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "minor",
+   "title": "The printed Android link line leaves out `dl`, which the engine's static `slicy_cli` will need",
+   "evidence": "native/scripts/build-occt.sh:103-105: `# libdl is linked by the compiler driver, except into static executables` / `SYSTEM_LIBS=\"-llog\"` / `SYSTEM_LIBS_CMAKE=\"log\"`. The final run printed `target_link_libraries(<target> ... TKernel log)` (agents/O/logs/android-run3.log). native/CMakeLists.txt:174-178 links `slicy_cli` with `-static` on Android. In NDK 28.2, `dlopen`/`dlsym`/`dlerror`/`dlclose` are defined only in sysroot/usr/lib/aarch64-linux-android/libdl.a, not in libc.a (checked with llvm-nm). The OCCT archives refer to all four: they are in the 322 external symbols I computed. The report itself says the static proof executable only linked after `dl` was added. So following the printed instructions gives an undefined-symbol link error for `slicy_cli` in the integration step.",
+   "suggestion": "For Android, print `log ${CMAKE_DL_LIBS}` (CMake's Platform/Android.cmake includes Platform/Linux, so CMAKE_DL_LIBS is `dl`) and `-llog -ldl` for the plain link line. Or add a printed line: `static executables (slicy_cli): also link dl`."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "The checks run after the prefix has been replaced, so a failed check leaves an unchecked package that CMake will still find",
+   "evidence": "build-occt.sh:262 `rm -rf \"$PREFIX\"` and :263 `cmake --install` run first. Only then come the library-list check (exit at :277) and the network check (exits at :287/:290/:296). `.built` is written only at :299. Neither find_package(OpenCASCADE) nor the engine's CMake looks at `.built`. Nothing else in the repository checks the engine's imports: grep for socket/gethostby/getaddrinfo in scripts/, native/scripts/ and engine/src finds only this script and its patch. If the network check ever fails (after an OCCT upgrade, a new patch or a reverted patch), the next engine build would link libraries that call network functions. That breaks a rule BRIEF section 2 calls non-negotiable.",
+   "suggestion": "Run both checks on the build tree's archives ($BUILD/lib/occt/libTK*.a; all 26 are there) before `rm -rf \"$PREFIX\"`. Alternatively, install into \"$PREFIX.new\" (the package is relocatable), check there, then rename. At least `rm -rf \"$PREFIX\"` in every failure branch."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "`No_Exception` removes OCCT's range checks while the engine runs in the app's own process; the trade-off is not documented",
+   "evidence": "The Android and host build.ninja FLAGS contain `-DNo_Exception`. This comes from OCCT's default BUILD_RELEASE_DISABLE_EXCEPTIONS=ON (OCCT CMakeLists.txt:89-91, adm/cmake/occt_defs_flags.cmake:158-160), which turns `Standard_OutOfRange_Raise_if` and its siblings into nothing (src/Standard/Standard_OutOfRange.hxx:41-43). The engine is loaded into the app process: NativeEngine.kt:12 `System.loadLibrary(\"slicy\")`, and AndroidManifest.xml has no `android:process`. A malformed user STEP file that would raise a catchable Standard_Failure in a checked build can instead read out of bounds and kill the whole app. Upstream's desktop build does the same, so this matches the 'same OCCT' requirement. The report lists the flag but not this consequence.",
+   "suggestion": "Decide this in the integration step (E4). To check: read truncated or corrupted STEP files with the proof program linked against both variants (`-DBUILD_RELEASE_DISABLE_EXCEPTIONS=OFF` plus a RECIPE bump), and measure size and speed. Whatever is chosen, E4 must catch Standard_Failure and `...` around ReadFile, Transfer, getNamedSolids and the meshing (the report already notes the unprotected boost::thread)."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "The patched source tree is not checked again once the patch stamp matches",
+   "evidence": "build-occt.sh:189-202: `git status --porcelain` runs only when `.git/slicy-patches` differs from PATCH_KEY. With a matching stamp, a reverted patch (`git checkout .`) or a local edit in native/.work/src/OCCT is built without notice. KEY (line 132), and so `.built`, does not change, so later runs report 'already built'. fetch-sources.sh:34-41, the model the step was told to follow, checks every patch with `git apply --reverse --check` on each run. The network part would still be caught by the nm check whenever a rebuild happens; other reverted changes would not.",
+   "suggestion": "On every run that gets past the `.built` shortcut, check each patch with `git -C \"$SRC\" apply --reverse --check \"$patch\"`. Optionally also store `git -C \"$SRC\" diff | sha256sum` with the stamp and compare it each run."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "The network blocklist misses some network-capable names",
+   "evidence": "build-occt.sh:282-285 does not cover, for example, `gethostid` (glibc falls back to gethostname plus gethostbyname_r when /etc/hostid is missing), glibc's resolver entry points `__res_*` (the anchored `res_.*` pattern does not match them), `getaddrinfo_a`, `rcmd*`, `rexec*`, `rresvport*` or `ether_*`. None of these is referred to today: I checked both occt.undefined.txt files; the host list has only `__syslog_chk`, a local log call from Message_PrinterSystemLog. So this weakens the guard for future OCCT versions or patches; it is not a current leak.",
+   "suggestion": "Use an allow-list instead: compute the archives' external symbols (undefined minus defined across the 26 archives; 322 on Android today, all libc/libm/libdl/liblog/C++ runtime/compiler builtins). Fail on any name that is not in a checked-in expected list or not provided by those runtimes. At minimum, add the names above."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "No sample covers the risky name handling (non-ASCII names) or the open-shell path",
+   "evidence": "All names in native/tests/data/step are ASCII (Box, CylinderWithHole, InchBox, Bracket/Base/Pin; README.md table). Upstream STEP.cpp has its own conversion code: `step_extended_name_to_utf8` (STEP.cpp:53-80, with isUtf8/decode_path), and getNamedSolids replaces names that are not UTF-8 with numbers (STEP.cpp:363-366). The report says the `\\X2\\`, `\\X4\\`, raw UTF-8 and Latin-1 name probes ran only in scratch (agents/O/unicode/), so E4 has no repository data for this path. The user is German-speaking, so names with umlauts are likely, and the JNI string conversion depends on this path.",
+   "suggestion": "Add one small generated sample with a non-ASCII part name, for example 'Würfel' (OCCT writes it as \\X2\\00FC\\X0\\), and put the expected UTF-8 name in README.md. Optionally add a file with only an open shell to exercise `unclosed_shells`. Both can come from make-samples.cpp."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "`host` and `android` runs share the checkout and patch stamp without a lock",
+   "evidence": "build-occt.sh:164-202 clone into and patch the shared $WORK/src/OCCT and write `.git/slicy-patches` without locking. If both targets are started in parallel on a fresh tree, one of them fails at the clone ('exists but is not a git checkout' or git's 'destination path already exists') or at the patch step (`git apply` fails, or 'has changes other than the current patches. Remove the directory and run this script again.'). Following that last message would delete the sources the other run is compiling.",
+   "suggestion": "Wrap the source preparation (clone, commit check, patching) in `flock \"$WORK/src/.occt.lock\"`, or say in the script header that only one target may build at a time."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "Malformed or crafted STEP files crash the OCCT 7.6 reader with SIGSEGV or a stack overflow. The hand-over mentions only Standard_Failure, and there is no negative test data",
+   "evidence": "Reproducer 1: take native/tests/data/step/box.step and change line 22 from `#12 = CARTESIAN_POINT('',(0.,0.,0.));` to `#12 = DIRECTION('',(0.,0.,0.));`. Copy: /tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/bad/wrongtype.step. My reader works like STEP.cpp (/tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/proof/step_probe.cpp: xstep.cascade.unit MM, STEPCAFControl_Reader with SetNameMode, ReadFile, Transfer). It exits with 139 (SIGSEGV) on the host and as a static arm64 executable under qemu-aarch64-static ('qemu: uncaught target signal 11'). Both were re-run today. gdb backtrace: StepGeom_CartesianPoint::NbCoordinates <- StepToGeom::MakeCartesianPoint <- StepToGeom::MakeAxis2Placement <- STEPControl_ActorRead::TransferEntity <- ... <- STEPCAFControl_Reader::Transfer. This is a null handle: after the type mismatch, ReadEntity left the location empty.\n\nMutation fuzzing (/tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/fuzz.py replaces one #N reference with a reference to an entity of another type). Crash rates: box.step 25/150 and 52/300, assembly-colors.step 63/300, cylinder-hole.step 60/200. All 25 box crashers also crash on arm64. No run ended with an escaping Standard_Failure. 175 crashing files are kept in /tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/fuzz/.\n\nOCCT's own model check after ReadFile (WS()->ModelCheckList(), probe /tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/check/checklist.cpp) flags 168 of the 175 crashers, but not all of them. Example: mut-2-23.step is assembly-colors.step with line 528 `#450 = DEFINITIONAL_REPRESENTATION('',(#451),#455);` changed to `(#382)`, where #382 is a FACE_BOUND. It reports 0 fails and still crashes with SIGSEGV. The 4 samples and all my extra files report 0 fails.\n\nStack overflow: /tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/bad/deep-parens-8000.step is 16,437 bytes. It contains the first 10 lines of box.step, then `#1 = CARTESIAN_POINT('',` followed by 8000 '(' and 8000 ')' and `);`, then ENDSEC/END-ISO-10303-21. With a 1 MiB stack (qemu-aarch64-static -s 1048576) arm64 crashes with SIGSEGV in the StepData_UndefinedEntity::ReadRecord recursion. assembly-colors.step runs fine with the same stack. On the host, 20,000 levels (40 KB) crash with `ulimit -s 1024`. Bionic's default pthread stack, which the boost::thread in Step::load uses, is about 1 MiB.\n\nThe report says only: 'OCCT's Standard_Failure ... one escaping from ReadFile/Transfer/getNamedSolids would terminate the process ... the integration should catch it'. A try/catch cannot catch a SIGSEGV. OSD::SetSignal is not called by Bambu Studio and is unsuitable in an ART process, because ART itself uses SIGSEGV for implicit null checks and for detecting stack overflow. The engine runs inside the app process (libslicy.so via JNI), so once the import is wired in, one damaged or hostile shared .step file kills the app.",
+   "suggestion": "Document in native/scripts/occt/README.md or native/tests/data/step/README.md that OCCT 7.6 crashes the process on malformed input and that a try/catch cannot contain this.\n\nTell the integration step to run the STEP import outside the app's main process, for example in a Service with android:process=\":stepimport\" and android:isolatedProcess=\"true\" (no network permission, no access to app data). It receives the file as a ParcelFileDescriptor and returns the triangles through a pipe or shared memory. A dead helper process is then reported as 'file could not be read'.\n\nInside that process, run Step::load in a thread with an explicit large stack, e.g. boost::thread::attributes::set_stack_size of at least 16 MiB.\n\nOptionally reject files whose ModelCheckList has fails before Transfer, as a cheap first filter only.\n\nAdd negative test data under native/tests/data/step/bad/: wrongtype.step and mut-2-23.step (one-line diffs above) and deep-parens-8000.step (recipe above). Expected outcome: the import reports an error and the test process survives. On the host, run each import in a child process."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "The script's network guard misses fortified and glibc-aliased names (__recv_chk, __recvfrom_chk, __gethostname_chk, __res_*)",
+   "evidence": "native/scripts/build-occt.sh:282-292 matches `awk -v re=\"^($NETWORK)\\$\" '$NF ~ re'` against `nm -A --undefined-only`, and the names are anchored exactly. Both prefixes are fortified builds:\n- host occt.undefined.txt refers to __fgets_chk __fprintf_chk __longjmp_chk __memcpy_chk __printf_chk __read_chk __syslog_chk ...\n- Android refers to __memcpy_chk __read_chk __strlen_chk __umask_chk __write_chk ...\n\nProbe /tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/fortify/net2.cxx calls `gethostname(name, n); recv(s, buf, n, 0); recvfrom(s, buf, n, 0, nullptr, nullptr)` with a runtime n.\n- The host's g++ -O3 yields `U __gethostname_chk`, `U __recv_chk`, `U __recvfrom_chk`. The script's filter matches none of them.\n- NDK clang with -D_FORTIFY_SOURCE=2 yields `U __recvfrom_chk` (missed) and `U gethostname` (caught).\n\nglibc also maps res_init and res_query to __res_*, which `res_.*` anchored at ^ misses. Today the libraries refer to no such symbol (checked), so nothing leaks now. But an OCCT update or a new patch that brings network code back in fortified form would pass the guard silently.",
+   "suggestion": "Normalise each name before matching, e.g. in awk: `n=$NF; sub(/^__/,\"\",n); sub(/_chk$/,\"\",n); if (n ~ re) print`. Alternatively match `^(__)?(...)(_chk)?$`.\n\nAlso add gethostent, sethostent, getnetent, getservent, getprotoent, herror, hstrerror, rcmd and rexec to the list.\n\nAdd a self-test that plants an object like rr/fortify/net2.cxx into a copy of an archive, the same way the implementer tested plain names."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "The printed link instructions are incomplete: the static Android CLI needs dl and no liblog, and 'Without CMake' leaves out -DOCC_CONVERT_SIGNALS",
+   "evidence": "build-occt.sh:103-105: `# libdl is linked by the compiler driver, except into static executables` / `SYSTEM_LIBS=\"-llog\"` / `SYSTEM_LIBS_CMAKE=\"log\"`. These are printed at :145 and :151. native/CMakeLists.txt builds slicy_cli as a static executable on Android and uses src/cli/android_log_stub.c instead of liblog.\n- My static arm64 link of the reader without -ldl fails with undefined dlopen, dlsym and dlerror.\n- The NDK has no static liblog, so `log` cannot be used there.\n\nThe report's notes_for_next mention this, but the script output does not, although the step requires the script to print how to link.\n\n'Without CMake' (:149-151) leaves out -DOCC_CONVERT_SIGNALS. All 4129 OCCT compile lines in both build.ninja files carry it, and OpenCASCADECompileDefinitionsAndFlags-release.cmake:14 adds it to every CMake consumer. In Standard_ErrorHandler.hxx:196-212, `#if ! defined(OCC_CONVERT_SIGNALS)` replaces the constructor, the destructor, RegisterCallback and UnregisterCallback of Standard_ErrorHandler::Callback (base of Standard_Mutex) with inline no-ops. A consumer compiled without the macro therefore has different definitions from the library: an ODR mismatch, with no observed effect while OSD::SetSignal is not called. The report's claim 'It only affects the OCC_CATCH_SIGNALS macro' is inaccurate.",
+   "suggestion": "For Android, print `log ${CMAKE_DL_LIBS}` / `-llog -ldl`, plus one line for static executables: 'add dl; replace log with the engine's android_log_stub.c'.\n\nAdd `-DOCC_CONVERT_SIGNALS` to the 'Without CMake' compile flags.\n\nCorrect the note on what OCC_CONVERT_SIGNALS affects."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "The meshes on x86_64 and arm64 are not identical; only the counts, volumes and bounds are",
+   "evidence": "native/tests/data/step/README.md:16-19 says OCCT 'gives the same on x86-64 Linux and in its build for 64 bit ARM Android', and the report says 'byte-identical output'. Both are true only of the printed summary.\n\nI dumped the float triangles of each solid (STEP_PROBE_DUMP, host vs qemu arm64; /tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/dump-h and dump-a):\n- Box and Base are identical.\n- The vertex sets are bit-identical (594, 8 and 230 distinct vertices).\n- The triangle connectivity differs: cylinder-hole 138 of 1188 triangles exist on one platform only, box-inch 4 of 12, Pin 246 of 456.\n\nEach platform is deterministic: 5 repeated runs and the per-solid thread mode give the same result. The likely cause is FMA contraction or tie-breaking in BRepMesh on arm64.",
+   "suggestion": "Add one sentence to the README: tests must compare triangle and solid counts, volume and bounds with a tolerance. They must not compare triangle lists, hashes or golden 3MF/G-code from a STEP import across platforms, unless each platform has its own golden files."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "The sample files are 9-23 KB, not 'a few KB each' (disclosed, but easy to fix)",
+   "evidence": "box.step 15,332, cylinder-hole.step 9,267, box-inch.step 15,705 and assembly-colors.step 23,415 bytes (63,719 together); the step text says 'a few KB each'. The report discloses this.\n\nWith Interface_Static::SetCVal(\"write.surfacecurve.mode\", 0) added to the generator (/tmp/claude-0/s/909065034985/scratchpad/agents/O-review/rr/proof/make_samples_nopcurve.cpp), the same four files are 6,805, 4,934, 7,186 and 12,725 bytes. Reading them gives identical counts, volumes and bounds, and the ReadFile model check reports 0 fails.",
+   "suggestion": "Either set write.surfacecurve.mode=0 in native/tests/data/step/make-samples.cpp and regenerate the samples (expected values stay the same), or let the orchestrator accept the larger files explicitly."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Confirmed. The NDK has dlopen/dlsym/dlerror/dlclose only in libdl.a, not in libc.a, and has no liblog.a. slicy_cli is linked with -static and uses src/cli/android_log_stub.c. On Android the script now prints `log ${CMAKE_DL_LIBS}` and `-llog -ldl`. It adds a note for static executables: leave out log, keep dl, and use the engine's stand-in for __android_log_write (native/src/cli/android_log_stub.c). The same is in occt/README.md, section Linking."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Confirmed. The checks now run on the archives in the build directory ($BUILD/lib/occt), before anything is installed. A failed check prints 'Nothing was installed; <prefix> was left as it was.' and exits 1. Only then is the prefix replaced. After installing, the script checks that the prefix holds exactly the 26 checked archives, byte for byte; on any install failure it removes the prefix. My first attempt staged the installation with DESTDIR and broke the CMake package: OCCT's install(CODE) writes by absolute path, so OpenCASCADECompileDefinitionsAndFlags-release.cmake was missing and the target files kept `lib\\${OCCT_INSTALL_BIN_LETTER}`. Comparing the new prefixes with the previous ones caught this, and I dropped that approach. Path tests: a planted unlisted import (D1) and a planted network name (D2) each exit 1, and the prefix fingerprint stays unchanged, .built included."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "Confirmed: -DNo_Exception comes from OCCT's default BUILD_RELEASE_DISABLE_EXCEPTIONS=ON, the same as in Bambu's build. I measured instead of only documenting. I built OCCT for the PC with the checks on (28 min) and linked the proof program against it. Samples give identical output. All 126 crashing mutants and both bad files still crash with SIGSEGV (128/128), and the 36000-level file still crashes with a 4 MiB stack. The cost is +2.07 MB on the stripped reader (22,404,496 vs 20,336,016 bytes; +0.86 MB gzip) and about 12 % more CPU time on a 12-solid file. Decision: keep upstream's setting, because process isolation (T1) is needed either way. Comment in build-occt.sh; data and reasons in occt/README.md, section 'Range checks are compiled out'. Measured on x86-64 only."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "Confirmed. The stamp .git/slicy-patches now holds the patch key plus a hash of `git status --porcelain -z --untracked-files=all` and the content of every changed or untracked file. Every run that gets past the .built shortcut compares it and refuses a tree that differs. Tests: an edited OSD_Host.cxx (C1), our patch reverted with git apply -R (C2) and an added file (C3) each exit 1 with 'is not as the patches left it'. After restoring, each run passes."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "Confirmed: the old guard did not catch gethostid, __res_*, getaddrinfo_a, rcmd/rexec/rresvport or ether_*. New native/scripts/occt/check-symbols.sh: a wider blocklist (sockets, resolver, host/net/serv/proto/rpc databases, interfaces, remote execution, RPC, system/popen/fork/exec) compared after stripping leading underscores, _chk suffixes and symbol versions. On Android there is also an allow-list, native/scripts/occt/android-imports.txt: the 194 C names OCCT needs from outside today, each reviewed, plus the 128 mangled names from the C++ runtime. Any unlisted name fails the build. The PC has no allow-list because its C library differs between distributions (documented)."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "Added names-utf8.step (assembly 'Gehäuse' with 'Würfel', 'Stift Ø3 – 2 €' and 'Smiley 😀') and names-escaped.step (the same names as \\X\\, \\X2\\ and \\X4\\ escapes). Correction to the finding: OCCT 7.6 writes raw UTF-8, not \\X2\\, so the escaped file is derived from the first by text substitution. Also added open-shell.step for the unclosed_shells path. OCCT decodes both name files to identical UTF-16. The README lists the expected names. New finding: upstream STEP.cpp turns them into '1', '2', '3' and 'Smiley ��' on Linux and Android, because isUtf8() rejects every two-byte sequence and code units are widened one at a time. The cause is documented for the integration step."
+     },
+     {
+      "id": "R7",
+      "status": "fixed",
+      "note": "Confirmed. A flock on <build>.lock now covers each target's build directory and prefix, and a flock on native/.work/src/OCCT.lock covers clone, commit check and patching. Without flock the script runs unlocked. The error messages now say to remove the sources only once no other run builds from them. Tested: in all three parallel from-nothing runs the Android run printed 'Waiting for another run of this script (the OCCT sources)' while the PC run cloned, then went on. Two simultaneous PC runs (test B): one rebuilt, the other waited and then reported 'already built'."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Confirmed on PC and arm64 (qemu): the reviewer's wrong-type file crashes with SIGSEGV, and gdb puts the crash in STEPCAFControl_Reader::Transfer (StepGeom_CartesianPoint::NbCoordinates on an empty handle). My own run: 480 mutants, 126 SIGSEGV on both platforms, 4 of them with no fail in ModelCheckList, no exception reaching the caller. Correction to the finding: STEP.cpp reads in a 4 MiB thread (Slic3r::create_thread, Thread.hpp:53), not the 1 MiB bionic default. With 4 MiB, 32000 levels crash on arm64 and 36000 on the PC. Added bad/wrong-type.step, bad/unchecked-reference.step (passes the model check, crashes in MakeCurve2d) and bad/deep-nesting.sh (200000 levels by default; crashes even with a 24 MiB stack), all made by make-samples.cpp or the script. Documented in both READMEs: try/catch and OSD::SetSignal cannot contain this; the import has to run in its own crashable process (android:process plus isolatedProcess, file passed as ParcelFileDescriptor, OCCT's ReadStream, which I checked works from a pipe); a larger stack and the model check are only partial measures; catch Standard_Failure anyway; tests read each bad file in a child process. Building the isolation itself is integration work in app/ and engine/, which this step may not touch (listed under open issues)."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Confirmed with probe objects: the old filter missed __recv_chk, __recvfrom_chk, __gethostname_chk and __res_init on the PC, and __recvfrom_chk with the NDK. Names are now normalised before matching, and the list includes gethostent, sethostent, getnetent, getservent, getprotoent, herror, hstrerror, rcmd and rexec. New native/scripts/occt/test-check-symbols.sh runs before each check, with the build's own compiler, ar and nm. It compiles planted fortified network calls and requires every reference to be reported: on the PC __gethostname_chk __recv_chk __recvfrom_chk __res_init connect getaddrinfo gethostid popen socket system; on Android __recvfrom_chk connect getaddrinfo gethostname popen res_init socket system. A harmless object must pass, an unlisted import must be reported, and an empty archive must be an error. It passed in every build."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Confirmed. Standard_ErrorHandler.hxx:196-212 swaps in inline no-ops for Standard_ErrorHandler::Callback (the base of Standard_Mutex) when OCC_CONVERT_SIGNALS is not defined. The 'Without CMake' line now has -DOCC_CONVERT_SIGNALS. The script and occt/README.md explain the macro and that find_package adds it in Release builds only. The README for the samples uses it in its compile command. The dl and static-executable lines are as in R1. The earlier claim 'only affects OCC_CATCH_SIGNALS' does not appear in any file."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Confirmed with the final binaries: the vertex sets are bit-identical on both platforms, but the triangles differ (cylinder-hole 138/1188, Pin 246/456, box-inch 4/12, names pin 142/280, smiley 184/396; Box, Base, Würfel and the open shell are identical). Each platform is deterministic. tests/data/step/README.md now says that only counts, volumes, areas and bounds agree, to be compared with a tolerance. Triangle lists, mesh hashes, 3MF or G-code from a STEP import need reference files per platform."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "make-samples.cpp now sets write.surfacecurve.mode per file. box.step is 6,805 bytes, box-inch.step 7,186 and assembly-colors.step 12,725 (were 15,332, 15,705 and 23,415). cylinder-hole.step deliberately keeps its pcurves (9,267 bytes, unchanged) to cover the pcurve reading path, which holds the crash that the model check misses. The expected values are unchanged; the new files are 6.4 to 15.6 KB. All files except assembly-colors.step come out byte-identical when generated again."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/native/scripts/build-occt.sh (modified against snapshot 2872666): checks on build-tree archives before install, then a direct install and byte comparison with the checked archives (the prefix is removed if the install fails); flock locks for target and sources; tree-state stamp; printed link hints with dl, a static-executable note and -DOCC_CONVERT_SIGNALS; No_Exception comment; KEY includes a hash of the check scripts",
+     "/home/user/Slicy/native/scripts/occt/check-symbols.sh (new): blocklist of network and process-starting functions with name normalisation, plus an optional allow-list of imports; writes occt.undefined.txt and occt.imports.txt",
+     "/home/user/Slicy/native/scripts/occt/test-check-symbols.sh (new): self-test of the check on planted fortified and renamed network calls, a harmless object, the import list and an empty archive",
+     "/home/user/Slicy/native/scripts/occt/android-imports.txt (new): the 194 reviewed C names the arm64 libraries need from outside",
+     "/home/user/Slicy/native/scripts/occt/README.md (rewritten): patches, checks of every build, linking (OCC_CONVERT_SIGNALS, dl, static executables), No_Exception measurements, crashes on damaged files with the process-isolation hand-over, names",
+     "/home/user/Slicy/native/tests/data/step/README.md (rewritten): sample table, expected results, cross-platform comparison rules, names (OCCT correct, STEP.cpp wrong), damaged files with expected test outcome, regeneration command",
+     "/home/user/Slicy/native/tests/data/step/make-samples.cpp (extended): edge-curve mode per file, names-utf8, names-escaped, open-shell, damaged copies in bad/",
+     "/home/user/Slicy/native/tests/data/step/box.step, box-inch.step, assembly-colors.step (regenerated without pcurves: 6,805 / 7,186 / 12,725 bytes)",
+     "/home/user/Slicy/native/tests/data/step/names-utf8.step, names-escaped.step, open-shell.step (new)",
+     "/home/user/Slicy/native/tests/data/step/bad/wrong-type.step, bad/unchecked-reference.step, bad/deep-nesting.sh (new)",
+     "Git-ignored, rebuilt by the script: /home/user/Slicy/native/.work/src/OCCT (new clone, plus OCCT.lock beside it), /home/user/Slicy/native/.work/host/occt and /home/user/Slicy/native/.work/android/arm64-v8a/occt (identical to the pre-review prefixes except .built), their build/occt directories with occt.*.log, occt.undefined.txt, occt.imports.txt and occt.lock",
+     "Unchanged: native/scripts/occt/01-no-host-lookup.patch, native/tests/data/step/cylinder-hole.step. Not mine, left alone: native/scripts/bundle-resources.py",
+     "Scratch only: /tmp/claude-0/s/909065034985/scratchpad/agents/O/ (final2/ full-run logs, pathtests/, final3/ proof outputs, exc/ range-check experiment, fuzz/, deep4/, stream/)"
+    ],
+    "commands_run": [
+     {
+      "command": "Parallel from-nothing rebuild, attempt 1 (scratch driver final2/run.sh: prefixes and sources moved aside, build directories removed, then host and android with JOBS=1 at the same time)",
+      "result": "Spoilt by my own mistake: I edited build-occt.sh while it ran, and the PC run stopped with a syntax error at line 366 after its build step (nothing was installed or removed). The Android run completed with exit 0. Both were redone."
+     },
+     {
+      "command": "Parallel from-nothing rebuild, attempt 2 (final2/run2.sh) with the staged DESTDIR installation",
+      "result": "Both exit 0, but `diff -rq` against the pre-review prefixes showed OpenCASCADECompileDefinitionsAndFlags-release.cmake missing and `lib\\${OCCT_INSTALL_BIN_LETTER}` left in the *Targets-release.cmake files. Cause: OCCT's install(CODE) uses absolute paths and ignores DESTDIR. I replaced the staging with checks on the build-tree archives followed by a direct install."
+     },
+     {
+      "command": "Parallel from-nothing rebuild, attempt 3 with the final script (final2/run3.sh): rm -rf both prefixes, native/.work/src/OCCT and both build/occt*, then `JOBS=1 bash native/scripts/build-occt.sh host` and `... android` started 1 s apart",
+      "result": "PC exit 0 in 83.9 s, Android exit 0 in 104.0 s. Fresh clone at 80ffc5f8..., both patches applied. Android waited for the source lock while the PC run cloned. Check self-tests ok on both toolchains. 'No network functions; 318 names' (PC) and 322 (Android); the 194 Android C names equal the list exactly. ccache: 8258 more hits, misses unchanged, so nothing was compiled anew. `diff -rq` against the pre-review prefixes: only .built differs, for both targets."
+     },
+     {
+      "command": "Scratch path tests pathtests/run.sh (A: rerun both; B: two PC runs at once after removing .built; C1-C3: edited file, reverted patch, added file; D1: Android with getpwuid removed from a scratch copy of the import list; D2: PC with fopen added to a scratch copy of the blocklist)",
+      "result": "A: both 'OCCT is already built.' exit 0. B: one run reinstalled; the other printed 'Waiting for another run of this script (host ...)' and then 'already built'; both exit 0. C1, C2 and C3: exit 1 'is not as the patches left it'; after restoring, exit 0. D1: exit 1 listing getpwuid and 'Nothing was installed'; prefix fingerprint unchanged, .built included; the real script then reported 'already built'. D2: exit 1 with the fopen references; prefix unchanged; the real script reported 'already built'. Side effect: OCCT's bin/env.sh (unused) gets THIRDPARTY_DIR=\"\" instead of the source path when the build directory is configured a second time."
+     },
+     {
+      "command": "bash -n on the three scripts; dash -n and dash run of bad/deep-nesting.sh; build-occt.sh with no argument, `host extra`, `android armeabi-v7a`, `android arm64-v8a extra`",
+      "result": "All syntax checks pass. deep-nesting.sh writes 400,303 bytes by default and exits 2 on 'abc'. The build script prints its usage with exit 1 and rejects armeabi-v7a as an unsupported ABI."
+     },
+     {
+      "command": "Fresh cmake configure and build of the scratch proof project against the final prefixes (proof-build-host3; proof-build-android3 with the NDK toolchain, arm64-v8a, android-28, c++_static)",
+      "result": "find_package(OpenCASCADE) works from OpenCASCADE_DIR, and OCC_CONVERT_SIGNALS appears on 5 compile lines. Both builds exit 0; the only warnings are 3 OCCT std::iterator deprecations with gcc."
+     },
+     {
+      "command": "step_proof on the 7 samples on the PC and with qemu-aarch64-static (static arm64), plus STEP_PROOF_DUMP triangle dumps compared with tools/compare_dumps.py",
+      "result": "Both exit 0 with empty stderr. Output byte-identical between platforms (4612 bytes) and identical to the output before the rebuild; values as in the README table. Dumps: vertices identical, triangles differ as stated in T4."
+     },
+     {
+      "command": "Damaged files: step_proof on bad/wrong-type.step and bad/unchecked-reference.step on both platforms; gdb backtraces; deep-nesting.sh with 24000-40000 levels at 4 MiB of stack, and 200000 levels at 8 and 32 MiB; fuzz/checklist (ModelCheckList) on all files",
+      "result": "Both bad files give exit 139 (SIGSEGV) on the PC and on arm64. gdb: StepGeom_CartesianPoint::NbCoordinates and StepToGeom::MakeCurve2d, both inside STEPCAFControl_Reader::Transfer. Nesting at 4 MiB: PC 24000-32000 levels 'not readable', 36000 and above SIGSEGV; arm64 28000 'not readable', 32000 and above SIGSEGV. 200000 levels: SIGSEGV with 8 MiB, 'not readable' with 32 MiB. Model check: wrong-type 1 fail; unchecked-reference and all 7 samples 0 fails."
+     },
+     {
+      "command": "python3 -I fuzz2.py (seed 7, 120 one-reference mutants each of box, cylinder-hole, assembly-colors, names-utf8) on the PC; the 126 crashers again under qemu-aarch64-static",
+      "result": "326 + 1 = 327 ok, 126 SIGSEGV (the same files as the first run), 27 clean failures (3 'not readable', 24 read without triangles), no exception reaching the caller. ModelCheckList found fails for 122 of the crashers and none for 4, all four pcurve mutations. On arm64 all 126 crashed (exit 139)."
+     },
+     {
+      "command": "Range-check experiment (scratch exc/run-build.sh): OCCT for the PC with -DBUILD_RELEASE_DISABLE_EXCEPTIONS=OFF, proof linked against it",
+      "result": "Build exit 0 in 28m18s with 0 No_Exception in build.ninja. Samples: same output. 126 crashers + 2 bad files: 128/128 SIGSEGV; 36000 levels at 4 MiB: SIGSEGV. Stripped libstepproof.so 22,404,496 bytes vs 20,336,016 (gzip -9: 9,181,649 vs 8,324,459). 12-solid stress file, user CPU time: 14.89/14.88/15.57 s vs 13.06/14.04/13.21 s, same output."
+     },
+     {
+      "command": "README command for make-samples (c++ -std=c++17 -O1 -DOCC_CONVERT_SIGNALS ... -pthread -ldl), a -Wall -Wextra syntax check, then two generator runs into scratch and cmp with the repository",
+      "result": "Compiles with exit 0; 0 warnings from make-samples.cpp itself, 1 OCCT deprecation. Both runs exit 0. All 9 .step files are byte-identical to the repository's, except assembly-colors.step in run 2, which came out in its other form (6 lines on each side differ) and reads identically."
+     },
+     {
+      "command": "llvm-readelf -d on the arm64 proof library libstepproof.so; check-symbols.sh with an `llvm-nm -D` wrapper over its dynamic imports; llvm-strip",
+      "result": "NEEDED: liblog.so, libm.so, libdl.so, libc.so. Network check exit 0 over 172 imports. Stripped size 17,332,200 bytes."
+     },
+     {
+      "command": "Scratch stream.cpp: STEPCAFControl_Reader::ChangeReader().ReadStream(\"stdin\", std::cin) fed by `cat file |`",
+      "result": "assembly-colors, names-utf8 and box-inch each give status 1 (RetDone), transferred, 1 free shape. So reading from a descriptor or pipe works in OCCT 7.6."
+     },
+     {
+      "command": "git status --short -uall native/scripts native/tests; git diff --stat 2872666 for the step's files",
+      "result": "Modified: build-occt.sh, occt/README.md, step/README.md, make-samples.cpp, box.step, box-inch.step, assembly-colors.step. New: check-symbols.sh, test-check-symbols.sh, android-imports.txt, names-utf8.step, names-escaped.step, open-shell.step, bad/wrong-type.step, bad/unchecked-reference.step, bad/deep-nesting.sh. bundle-resources.py is modified by the parallel step and was not touched. Nothing committed."
+     }
+    ],
+    "open_issues": [
+     "The app is not protected against damaged STEP files until the integration step does the following: run the import in its own crashable process (android:process plus android:isolatedProcess, file as ParcelFileDescriptor, OCCT ReadStream), catch Standard_Failure and ... around ReadFile, Transfer, getNamedSolids and meshing, and test the bad/ files in child processes. That work is in app/ and engine/, which this step may not touch.",
+     "Upstream STEP.cpp (Bambu 02.09.02.65) turns non-ASCII part names into numbers or U+FFFD ('Würfel' becomes '2', 'Smiley 😀' becomes 'Smiley ��'). The fix belongs in native/patches when the import is enabled; the cause and expected names are in native/tests/data/step/README.md.",
+     "android-imports.txt was made for arm64-v8a. An x86_64 Android build may stop at unlisted names (a safe failure) and would need those names reviewed. On the PC there is only the blocklist, no allow-list.",
+     "The final full runs compiled nothing anew: all 8258 compilations came from ccache. The last real compilation of this configuration was the implementer's first builds. The range-check experiment was a real compile, but of a different configuration and for the PC only.",
+     "Nothing ran on an Android device. The arm64 results come from static executables under qemu-aarch64-static; the shared proof library was only inspected. The range-check size and speed numbers are x86-64 only.",
+     "Fuzzing used only OCCT-written samples and one kind of mutation (a reference pointing to an entity of the wrong type). Files from real CAD programs, truncated files and GBK files are untested.",
+     "OCCT's unused bin/env.sh differs in its THIRDPARTY_DIR line depending on whether the build directory was configured once or several times. This is OCCT behaviour; libraries, headers and the CMake package are unaffected.",
+     "Still open from the implementation report: OCCT entries in THIRD_PARTY_NOTICES.md and the root README (not this step's files). The reader adds about 17.3 MB to the stripped arm64 library."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "native/scripts/build-occt.sh:121-123 now sets SYSTEM_LIBS=\"-llog -ldl\", SYSTEM_LIBS_CMAKE=\"log \\${CMAKE_DL_LIBS}\" and a STATIC_NOTE: leave out log, keep dl, use native/src/cli/android_log_stub.c. The script prints these at :171-182, and occt/README.md (section Linking) says the same. `build-occt.sh android` printed `target_link_libraries(<target> ... TKernel log ${CMAKE_DL_LIBS})`, `-llog -ldl` and the static note. In a scratch NDK CMake consumer (arm64-v8a, android-28, c++_static), CMAKE_DL_LIBS=[dl]. A shared library linked with `log ${CMAKE_DL_LIBS}` and --no-undefined, and its NEEDED entries are liblog, libdl, libm and libc. A -static executable built with the stub plus ${CMAKE_DL_LIBS} linked, and under qemu it printed the same output as the PC. The same executable without dl failed with undefined dlopen, dlsym and dlerror. In NDK 28.2, dlopen, dlsym, dlerror and dlclose are only in libdl.a (none in libc.a), and there is no liblog.a."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "build-occt.sh:331-358 now runs every check on \"$BUILD/lib/occt\" before anything is installed: the library list must equal LINK_ORDER, then test-check-symbols.sh, then check-symbols.sh. A failure calls not_installed, which prints 'Nothing was installed; $PREFIX was left as it was.' and exits 1. Only after that come rm -rf and cmake --install (:372-373), then a check that the library names match and that each installed archive is identical (cmp) to the checked one. failed_install removes the prefix (:367-380), and .built is written last. Test on the real work dir with a scratch copy of the script (fopen added to the blocklist, getpwuid removed from a copy of the import list): host and android each exited 1 with the expected names and 'Nothing was installed'. Prefix fingerprints did not change (host 594543a4ef07d7fd, android ad2b09efcb422701, 6435 entries each, .built included). The real script then reported 'OCCT is already built.' for both. I read the failing-install and cmp branches but did not run them."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "There is a comment at build-occt.sh:292-293, and occt/README.md section 'Range checks are compiled out' gives the consequence, the measurements and the decision: keep upstream's BUILD_RELEASE_DISABLE_EXCEPTIONS=ON, because process isolation is needed in any case. The engineer's experiment records exist in scratch (agents/O/exc): 0 No_Exception in build.ninja, 28m17s build, 128/128 crashers still exit 139, 22,404,496 vs 20,336,016 bytes. My own timing of the probe linked against both builds, on the 12-solid file over 7 alternating runs: 4.42 s vs 4.67 s mean (+6 %, noisy), identical output. That supports the direction of 'about 12 %' but not the exact figure. The trade-off is now documented and decided, which is what the finding asked for."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "tree_state() (build-occt.sh:240) hashes `git status --porcelain=v1 -z --untracked-files=all --no-renames` and the content of the listed files. Every run that gets past .built compares the result with line 2 of the stamp (:263-265). I tested in a scratch work dir (SLICY_WORK_DIR, local clone, stand-in cmake). An untouched tree passes. Each of these was refused with 'is not as the patches left it' or 'has changes other than the current patches': an edited file, our patch reverted with git apply -R, an added untracked file, a deleted tracked file, chmod +x, an edit inside a patched file, a stamp from another patch set, and the old one-line stamp. After each restore the run passed again. A file in a git-ignored path is not detected; that is harmless because it is not built."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "check-symbols.sh:61-63 normalises each name (strips @version, leading underscores and _chk[0-9]*), and its blocklist is much wider. A planted glibc object with 35 network and process names was reported in full, exit 1. Among them: __res_ninit, accept4, dn_expand, endhostent, ether_hostton, ether_ntoa, execvp, fork, getaddrinfo_a, getdomainname, gethostent, gethostid, getifaddrs, getnameinfo, getnetent, getprotoent, getservent, herror, hstrerror, if_nametoindex, inet_pton, posix_spawn, rcmd, res_nquery, rexec, rresvport, sethostent and socketpair. Only __stack_chk_fail was ignored, which is correct. The Android allow-list android-imports.txt has 194 names and equals the C imports of the real archives exactly. With getpwuid removed from a copy of the list, the check failed with exit 1. Resolved for C names. Mangled C++ names are still exempt from the allow-list (new finding N1)."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "The step added names-utf8.step (raw UTF-8), names-escaped.step (\\X\\, \\X2\\ and \\X4\\ escapes) and open-shell.step; step/README.md lists the expected names. My probe read both name files to the same UTF-16 on the PC and on arm64 under qemu: Gehäuse with U+00E4, Würfel with U+00FC, 'Stift Ø3 – 2 €' with U+00D8, U+2013 and U+20AC, and 'Smiley ' followed by the surrogate pair D83D DE00. open-shell.step gives OpenBox with 10 triangles and area 1200.000, reported as an unclosed shell. A faithful copy of STEP.cpp's name code turned the names into '1', '2', '3' and 'Smiley ' plus two U+FFFD, as the README says. The engineer's correction that OCCT 7.6 writes raw UTF-8 matches the generated file."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "wait_for() (build-occt.sh:196-198) tries flock -n and then waits with a blocking flock. fd 9 locks \"$BUILD.lock\" and fd 8 locks \"$WORK/src/OCCT.lock\"; fd 8 is released after patching. In a scratch work dir: in a fresh parallel host+android run, android printed 'Waiting for another run of this script (the OCCT sources) ...' and then went on. With two host runs at once, the second printed 'Waiting for another run of this script (host c++ ...)'. In the real from-nothing parallel rebuild, android waited for the source lock while host cloned, and both exited 0."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "Resolved within this step's scope. bad/wrong-type.step and bad/unchecked-reference.step are one-line diffs of box.step and cylinder-hole.step, made by make-samples.cpp. With my STEP.cpp-like probe (4 MiB thread), both exit 139 (SIGSEGV) on the PC and on arm64 under qemu. ModelCheckList reports 1 fail for wrong-type and 0 for unchecked-reference. gdb puts the crashes in StepGeom_CartesianPoint::NbCoordinates and in Standard_Transient::IsKind <- StepToGeom::MakeCurve2d, both inside Transfer. deep-nesting.sh at 4 MiB of stack: 28000 levels give an error without a crash on both platforms; 32000 crash on arm64; 36000 crash on both. 200000 levels (400,303 bytes) crash with 8 and 24 MiB and give a clean error with 32 MiB. gdb shows the crash in the StepData_UndefinedEntity::ReadRecord recursion under ReadFile. All 126 of the engineer's fuzz crashers exit 139 with my probe, and exactly 4 of them have 0 model-check fails. The 4 MiB stack is confirmed at Thread.hpp:53. ReadStream from a pipe works (my probe). Both READMEs now say that try/catch and OSD::SetSignal cannot contain these crashes, and they give the isolation hand-over. Not a defect of this step, but the orchestrator must act: brief/steps/E4-step.md:40-42 still asks only for catching Standard_Failure, and A6-step-import.md:56 asks that 'a broken STEP file gives the short error line and no crash'. That cannot be met inside the app process. The isolation requirement has to be added to those steps."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "Names are normalised as described under R5. The NETWORK list now includes gethostent, sethostent, getnetent, getservent, getprotoent, herror, hstrerror, rcmd and rexec. I ran test-check-symbols.sh directly. On the host it exited 0 and reported __gethostname_chk __recv_chk __recvfrom_chk __res_init connect getaddrinfo gethostid popen socket system. On Android (clang --target=aarch64-linux-android28, llvm-ar, llvm-nm) it exited 0 and reported __recvfrom_chk connect getaddrinfo gethostname popen res_init socket system. In both, the harmless object passed and the empty archive was an error. The builds' occt.check-test.log files show the same four ok lines for both targets."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "The 'Without CMake' compile line now has -DOCC_CONVERT_SIGNALS (build-occt.sh:178), with the explanation at :174 and the note that find_package adds it in Release builds only. I confirmed Standard_ErrorHandler.hxx:196-212. The CMake package adds $<$<CONFIG:Release>:OCC_CONVERT_SIGNALS>, which I saw in my NDK consumer's directory COMPILE_DEFINITIONS. The dl and static-executable lines are covered under R1. The inaccurate 'only affects OCC_CATCH_SIGNALS' text no longer appears anywhere (grep)."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "step/README.md now says that only counts, volumes, areas and bounds agree, to be compared with a tolerance. Triangle lists, mesh hashes, 3MF or G-code from a STEP import need reference files per platform. My triangle dumps, PC vs arm64 under qemu: vertices are bit-identical. Triangles present on one platform only: cylinder-hole 138/1188, Pin 246/456, box-inch 4/12, the pin in the names files 142/280, the smiley 184/396. Box, Base, Würfel and the open shell are identical. The printed summary output is byte-identical on both platforms."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "make-samples.cpp sets write.surfacecurve.mode per file. Sizes: box 6805, box-inch 7186, assembly-colors 12725, cylinder-hole 9267, names-utf8 15517, names-escaped 15626, open-shell 6381 bytes. cylinder-hole keeps its 12 PCURVE entities on purpose, for the pcurve path where unchecked-reference crashes. My probe gives the expected values unchanged. I built make-samples with the README command (exit 0) and ran it three times. In run 1 all 9 .step files were identical to the repository. In runs 2 and 3, assembly-colors.step came out with its colours in the other order (6 lines differ) and reads identically, as the README and the engineer say. The files are larger than 'a few KB' for a stated reason, which I accept."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "minor",
+      "title": "The Android allow-list skips every mangled C++ name, so a C++ dependency that does networking passes the check",
+      "evidence": "native/scripts/occt/check-symbols.sh:74: `UNLISTED=\"$(grep -v '^_Z' \"$REPORT.imports.txt\" | comm -23 - ...)\"`. The blocklist only matches C names. Today all 128 mangled imports are std::, __cxxabiv1 or operator new/delete, but nothing enforces that. Test: I compiled an object with the NDK that refers to `_ZN4asio6detail10socket_ops7connectEiPKvmRNSt3__110error_codeE` and `_ZN3tbb6detail2r17executeERNS0_2d112task_arenaERNS2_13delegate_baseE`. I added it to a scratch copy of the real Android libTKernel.a and ran the check on it, the other 25 real archives and the real android-imports.txt. check-symbols.sh exited 0: both names appear among the 324 imports, but nothing failed. An OCCT built with USE_TBB (the engine already links TBB) or against a C++ library that wraps sockets would therefore pass. Nothing else in the repository checks libslicy.so's imports for network names. build-occt.sh:19-22 ('may need nothing from outside that native/scripts/occt/android-imports.txt does not list') and the resolution note ('Any unlisted name fails the build') overstate the check.",
+      "suggestion": "Accept a `_Z` import only if it demangles (llvm-cxxfilt from the NDK) to std::, __cxxabiv1::, operator new/delete, or the typeinfo, vtable or VTT of such names. Alternatively, add the 128 mangled names to android-imports.txt, or to a second list, and compare them too. Correct the header comment."
+     },
+     {
+      "id": "N2",
+      "severity": "minor",
+      "title": "occt/README.md says STEP.cpp writes temp.step for GBK files, but that code is never called",
+      "evidence": "native/scripts/occt/README.md:133-135: '`STEP.cpp` reads by path (`isUtf8File()`, `ReadFile()`, and for GBK files it writes `temp.step` into the temporary directory)'. In Bambu Studio 02.09.02.65 (native/.work/src/BambuStudio and the pristine /home/user/bambulab/bambustudio), StepPreProcessor::preprocess (STEP.cpp:221-262) is the only code that writes temp.step. Its only caller is commented out (STEP.cpp:437-448), and a grep of src/ finds StepPreProcessor only in STEP.hpp and STEP.cpp. In the code that runs, Step::load calls isUtf8File(m_path) and then ReadFile(m_path) (STEP.cpp:649 and 668). A non-UTF-8 file is either read as it is or reported through m_utf8Fn. The sentence would lead the integration step to plan around a temporary-file write and a GBK conversion that do not exist.",
+      "suggestion": "Replace the clause with: 'STEP.cpp reads by path (isUtf8File() and ReadFile()); StepPreProcessor::preprocess (GBK to temp.step) is not called.'"
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "Scratch probe vprobe (STEP.cpp-style reader: 4 MiB thread, xstep.cascade.unit MM, SetNameMode, BRepMesh 0.003/0.5, a copy of STEP.cpp's name code) on the 7 samples, on the PC and as a static arm64 executable under qemu-aarch64-static",
+      "result": "Both exit 0 with empty stderr, and stdout is byte-identical between platforms. Values match step/README.md (e.g. Box 12 triangles, volume 6000.000; CylinderWithHole 1188 / 5277.128; InchBox 12 / 16387.063; Pin 456 / 602.886; names files 12+280+396 triangles, volumes 1000.000+70.594+28.256; OpenBox 10 triangles, area 1200.000, unclosed shell). The UTF-16 of the names is identical for names-utf8 and names-escaped."
+     },
+     {
+      "command": "--dump triangle dumps on PC and arm64, compared with scratch cmpdump.py (python3 -I)",
+      "result": "Vertices bit-identical. Triangles present on one platform only: cylinder-hole 138/1188, Pin 246/456, box-inch 4/12, names pin 142/280, smiley 184/396. Box, Base, Würfel and the open shell are identical."
+     },
+     {
+      "command": "Probe on bad/wrong-type.step and bad/unchecked-reference.step (PC and qemu, run from scratch copies), with --check (ModelCheckList), plus gdb on the PC",
+      "result": "Exit 139 on both platforms for both files. Model check: 1 fail and 0 fails. gdb crash sites: StepGeom_CartesianPoint::NbCoordinates <- StepToGeom::MakeCartesianPoint <- MakeAxis2Placement <- STEPControl_ActorRead::TransferEntity, and Standard_Transient::IsKind <- StepToGeom::MakeCurve2d <- StepToTopoDS_TranslateEdge::MakePCurve, both inside Transfer."
+     },
+     {
+      "command": "dash bad/deep-nesting.sh with 24000-40000 and 200000 levels; probe with --stack 4/8/24/32 MiB on PC and qemu; gdb on 36000 levels; `dash deep-nesting.sh abc`",
+      "result": "At 4 MiB: 28000 levels give an error without a crash on both; 32000: PC error, arm64 SIGSEGV; 36000: SIGSEGV on both. 200000 levels (400,303 bytes): SIGSEGV with 8 and 24 MiB, clean error with 32 MiB. gdb: StepData_UndefinedEntity::ReadRecord recursion under StepFile_Read <- XSControl_Reader::ReadFile. 'abc' gives exit 2."
+     },
+     {
+      "command": "Probe with --check on the engineer's 126 kept fuzz crashers (agents/O/fuzz/m2)",
+      "result": "All 126 exit 139 on the PC. Exactly 4 report 0 model-check fails (cylinder-hole-7-0, -25, -75, -102)."
+     },
+     {
+      "command": "make-samples.cpp compiled with the README command (c++ -std=c++17 -O1 -DOCC_CONVERT_SIGNALS ... -pthread -ldl) and run three times into scratch; cmp with the repository",
+      "result": "Compile exit 0 (one OCCT deprecation warning). All runs exit 0. Run 1: all 9 .step files identical. Runs 2 and 3: assembly-colors.step in its other colour order (6 lines), which reads identically."
+     },
+     {
+      "command": "native/scripts/occt/test-check-symbols.sh with the host tools (nm ar cc) and with the NDK tools (llvm-nm, llvm-ar, clang --target=aarch64-linux-android28)",
+      "result": "Both exit 0 with all four cases ok. Planted names reported on the host: __gethostname_chk __recv_chk __recvfrom_chk __res_init connect getaddrinfo gethostid popen socket system. On Android: __recvfrom_chk connect getaddrinfo gethostname popen res_init socket system."
+     },
+     {
+      "command": "check-symbols.sh on the real build-tree archives; on a planted 35-name glibc object; on a copy of the import list without getpwuid; with nm=/bin/false; on a missing archive; on a copy of the Android libTKernel.a with planted mangled asio/tbb references",
+      "result": "Real archives: host exit 0 with 318 imports, Android exit 0 with 322 (194 C names equal to the list, 128 mangled names, all std/__cxxabiv1/operator new and delete). Planted object: exit 1, all 35 reported. Without getpwuid: exit 1. nm failure and missing archive: exit 2. Mangled asio/tbb references: exit 0, the gap reported as N1."
+     },
+     {
+      "command": "bash native/scripts/build-occt.sh host / android (already built); with no argument, `host extra`, `android arm64-v8a extra`, `bogus`, `android armeabi-v7a`; bash -n on the 3 scripts and dash -n on deep-nesting.sh",
+      "result": "'OCCT is already built.' with exit 0 for both. The printed instructions include `log ${CMAKE_DL_LIBS}`, `-llog -ldl`, the static note and -DOCC_CONVERT_SIGNALS. Wrong arguments print the usage with exit 1; armeabi-v7a gives 'Unsupported ABI' with exit 1. All syntax checks ok. shellcheck is not installed."
+     },
+     {
+      "command": "Scratch NDK CMake consumer (find_package(OpenCASCADE) from the Android prefix; shared library plus a -static executable with android_log_stub.c)",
+      "result": "CMAKE_DL_LIBS=[dl]; COMPILE_DEFINITIONS=[$<$<CONFIG:Release>:OCC_CONVERT_SIGNALS>]. Both targets build. Without dl the static executable fails with undefined dlerror, dlopen and dlsym. Under qemu the static executable prints the same as the PC. The shared library has 242 dynamic imports and none of them is a network name."
+     },
+     {
+      "command": "Flow tests in a scratch work dir (SLICY_WORK_DIR, OCCT_URL=local clone, stand-in cmake): parallel fresh host+android, two host runs at once, 8 tamper cases of the patched tree",
+      "result": "Lock waits were printed as described under R7. Every tamper case was refused, and every restore passed. The stamp was identical to the real one. The scratch work dir was removed afterwards."
+     },
+     {
+      "command": "R2 failure paths on the real work dir with a scratch copy of the script (fopen added to the blocklist, getpwuid removed from the import list)",
+      "result": "host exit 1, android exit 1, 'Nothing was installed'. Prefix fingerprints unchanged. The real script then reported 'already built' for both."
+     },
+     {
+      "command": "Complete from-nothing rebuild in the real work dir: sources, prefixes and build directories set aside, then `JOBS=1 bash native/scripts/build-occt.sh host` and `... android` started 1 s apart (clone from GitHub); afterwards the saved state put back",
+      "result": "host exit 0 after 52 s, android exit 0 after 71 s; android waited for the source lock while host cloned. 'No network functions' with 318 and 322 names. The clone is at 80ffc5f8 with the same 4 patched files and an identical stamp. All 26+26 archives are identical to the earlier build tree. The android prefix is identical, .built included. The host prefix differs only in bin/env.sh THIRDPARTY_DIR (a documented OCCT behaviour on reconfigure). ccache: +8258 hits, misses unchanged, so no OCCT file was compiled anew in this run. Afterwards the saved sources, prefixes and build directories were put back, and the fingerprints match. The occt.*.log, occt.imports.txt and occt.undefined.txt files beside the build directories are from this run, as every run rewrites them."
+     },
+     {
+      "command": "Timing: probe linked against the normal build vs the engineer's range-checked build (exc/), 12-solid stress file, 7 alternating runs",
+      "result": "4.42 s vs 4.67 s mean (+6 %, noisy), identical output md5."
+     },
+     {
+      "command": "Scratch stream probe: STEPCAFControl_Reader::ChangeReader().ReadStream(\"stdin\", std::cin) fed through a pipe",
+      "result": "assembly-colors: status RetDone, transferred, 2 solids. names-utf8: 3 solids. box-inch: 1 solid."
+     },
+     {
+      "command": "grep for StepPreProcessor, preprocess( and temp.step in native/.work/src/BambuStudio/src and the pristine bambustudio",
+      "result": "preprocess() is defined at STEP.cpp:221 and has no caller (only commented-out code at 437-448). The live path is isUtf8File(m_path) at :649 and ReadFile(m_path) at :668. This is N2."
+     },
+     {
+      "command": "Final state: git status --short -uall; look for set-aside copies and probe processes; build-occt.sh host/android",
+      "result": "git status is empty (the step's files are in snapshot bccd6b7). No *.verify-saved directories and no probe processes of mine are left. Both targets report 'OCCT is already built.' My probes are only in scratch (agents/O/verify)."
+     }
+    ],
+    "verdict": "All 12 findings (R1-R7, T1-T5) are resolved within this step's scope. I checked each one in the code and with tests of my own, not from the engineer's claims. A complete from-nothing rebuild of both targets (host and android, started in parallel) passed. It produced the same archives and prefixes as before, apart from the documented bin/env.sh line on the PC. All compilations in that rebuild came from ccache. The proof reader gives byte-identical summaries on the PC and on arm64, and the damaged files crash as documented. I found 2 new minor issues. N1: the Android allow-list skips every mangled C++ name, so a C++ dependency with network code would pass. N2: occt/README.md wrongly says STEP.cpp writes temp.step for GBK files. One thing outside this step needs the orchestrator: the process-isolation requirement from T1 must be added to E4 and A6. E4-step.md:40-42 asks only for catching Standard_Failure, and A6-step-import.md:56 asks for 'no crash' on broken STEP files, which cannot be met inside the app process. The tree is unchanged, and the git-ignored OCCT state has been put back to the engineer's prefixes and sources."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "The Android allow-list skips every mangled C++ name, so a C++ dependency that does networking passes the check",
+     "evidence": "native/scripts/occt/check-symbols.sh:74: `UNLISTED=\"$(grep -v '^_Z' \"$REPORT.imports.txt\" | comm -23 - ...)\"`. The blocklist only matches C names. Today all 128 mangled imports are std::, __cxxabiv1 or operator new/delete, but nothing enforces that. Test: I compiled an object with the NDK that refers to `_ZN4asio6detail10socket_ops7connectEiPKvmRNSt3__110error_codeE` and `_ZN3tbb6detail2r17executeERNS0_2d112task_arenaERNS2_13delegate_baseE`. I added it to a scratch copy of the real Android libTKernel.a and ran the check on it, the other 25 real archives and the real android-imports.txt. check-symbols.sh exited 0: both names appear among the 324 imports, but nothing failed. An OCCT built with USE_TBB (the engine already links TBB) or against a C++ library that wraps sockets would therefore pass. Nothing else in the repository checks libslicy.so's imports for network names. build-occt.sh:19-22 ('may need nothing from outside that native/scripts/occt/android-imports.txt does not list') and the resolution note ('Any unlisted name fails the build') overstate the check.",
+     "suggestion": "Accept a `_Z` import only if it demangles (llvm-cxxfilt from the NDK) to std::, __cxxabiv1::, operator new/delete, or the typeinfo, vtable or VTT of such names. Alternatively, add the 128 mangled names to android-imports.txt, or to a second list, and compare them too. Correct the header comment."
+    },
+    {
+     "id": "V1-2",
+     "severity": "minor",
+     "title": "occt/README.md says STEP.cpp writes temp.step for GBK files, but that code is never called",
+     "evidence": "native/scripts/occt/README.md:133-135: '`STEP.cpp` reads by path (`isUtf8File()`, `ReadFile()`, and for GBK files it writes `temp.step` into the temporary directory)'. In Bambu Studio 02.09.02.65 (native/.work/src/BambuStudio and the pristine /home/user/bambulab/bambustudio), StepPreProcessor::preprocess (STEP.cpp:221-262) is the only code that writes temp.step. Its only caller is commented out (STEP.cpp:437-448), and a grep of src/ finds StepPreProcessor only in STEP.hpp and STEP.cpp. In the code that runs, Step::load calls isUtf8File(m_path) and then ReadFile(m_path) (STEP.cpp:649 and 668). A non-UTF-8 file is either read as it is or reported through m_utf8Fn. The sentence would lead the integration step to plan around a temporary-file write and a GBK conversion that do not exist.",
+     "suggestion": "Replace the clause with: 'STEP.cpp reads by path (isUtf8File() and ReadFile()); StepPreProcessor::preprocess (GBK to temp.step) is not called.'"
+    }
+   ]
+  }
+ ]
+}

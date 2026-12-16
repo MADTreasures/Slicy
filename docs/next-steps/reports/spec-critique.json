@@ -1,0 +1,425 @@
+{
+ "coverage": {
+  "findings": [
+   {
+    "severity": "critical",
+    "specs": [
+     "A3-models",
+     "N2-camera",
+     "E2-plates"
+    ],
+    "problem": "No step builds the nozzle mapping that printers with a hotend rack need. These are the H2C (O1C2/O1C), H3C (N10) and P3C (N11). N1 left it out; its report says \"no nozzle_mapping ... whether a job starts without it is unknown\". The facade does not expose the data: native/src sets only plate->filament_change_sequence and has no nozzle grouping. N2 covers only the camera. A3 item 6 keeps sending enabled and only adds a warning line. Upstream never sends to these printers without the mapping. SelectMachineDialog::CheckErrorSyncNozzleMappingResultV1 (SelectMachine.cpp 7344-7392) and ...V0 (7419-7475) return false (\"The printer is calculating nozzle mapping\") until the printer has answered `get_auto_nozzle_mapping`. That request is built in DevNozzleMappingCtrl::CtrlGetAutoNozzleMappingV0/V1 (DevMappingNozzle.cpp 84-290) and the answer is parsed by ParseAutoNozzleMapping (296). Lines 3795-3800 then put `nozzle_mapping` into the print command. The request needs per-plate slice data that the facade does not expose: used_logic_nozzles, nozzles_by_filament, filament_change_sequence and support_dynamic_nozzle_map, all from libslic3r's nozzle_group_result (written into the 3MF in bbs_3mf.cpp 9213/9606).",
+    "consequence": "\"Unterstütze weitere Druckermodelle\" is very likely broken for 3 of the 16 models: the printer refuses the job or uses the wrong hotends. The plan ships this knowingly as a warning line, so the limit is not \"vollständig aufgehoben\".",
+    "fix": "E2, new requirement: \"For each sliced plate, expose the nozzle grouping in the slice summary JSON and in Kotlin: support_dynamic_nozzle_map, used_logic_nozzles [{group_id, extruder, diameter, volume_type}], nozzles_by_filament, filament_change_sequence. Write it into the .gcode.3mf as upstream does. Test on H2C, H3C and P3C.\" N2, new part (or a step N3 in NET): \"PrinterSession.requestNozzleMapping() builds the get_auto_nozzle_mapping request exactly like CtrlGetAutoNozzleMappingV0/V1 (V1 when the plate supports a dynamic map). It matches the answer by sequence_id and parses result, errno, reason and mapping like ParseAutoNozzleMapping. startCommand gains nozzleMapping, only for rack printers; the H2D bytes stay unchanged. Tests with constructed answers, including fail.\" A3 item 6, replace the rack sentence: \"On rack printers, request the mapping when the send screen has a plate and a spool mapping, and again after every change. Keep Senden disabled while waiting. Show waiting or failure as one line with ⓘ and Retry. Put the mapping into the start command. Journey with the stand-in answering the request.\""
+   },
+   {
+    "severity": "critical",
+    "specs": [
+     "E2-plates",
+     "A4-plates"
+    ],
+    "problem": "Version 1.0.0 imports a multi-plate project either as one chosen plate or as \"Alle Platten\", which puts all objects together on the single plate. Sources: README 1.0.0 (\"oder alle zusammen auf eine\"), engine_scene.cpp import_pending with plate = 0, A1a inventory row C4. E2 item 6 redefines plate = 0 as \"creates the plates\", and A4 item 5 reuses the label \"Alle Platten\" for that. No option keeps the 1.0.0 result.",
+    "consequence": "An existing function disappears, and the same label quietly does something else. This goes against \"behalte sämtliche bestehenden Funktionen bei\", and a final check against the 1.0.0 inventory would have to report the function as lost.",
+    "fix": "E2 item 6, add: \"Keep the 1.0.0 behaviour as an explicit option, e.g. merge_plates: true together with plate = 0: all objects of all plates onto the current plate, placed as 1.0.0 did. plate = 0 without it creates the plates.\" A4 item 5: \"The dialog offers 'Alle Platten' (as separate plates; default), 'Alle auf eine Platte' (as in 1.0.0) and 'Platte n'.\" Keep test (d) and add one journey for 'Alle auf eine Platte'."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A1b-history",
+     "A2-dashboard-live",
+     "A3-models",
+     "A4-plates",
+     "A7-foreign-jobs"
+    ],
+    "problem": "Two parts are built apart and no spec joins them after the merge. In APP, A1b builds the history record, the 3D job snapshot and \"Erneut senden\", and A2 matches the running job to a record. Both work without plates and with the 1.0.0 send path. In APP2, A4 builds plates and A3 builds sending per printer family, at the same time. Concrete gaps: (1) A1b snapshots \"the sliced scene\" that EngineRepository holds, which is the current plate. A4 lets the user send any sliced plate, and E2 keeps only one plate's tool paths in memory. (2) A plate that is started later from the printer's own screen has no snapshot. (3) \"Erneut senden\" must use the plate stored in the record, the capabilities overload of startCommand, and a model check by model id (E1 SliceResult.printerModel). (4) A2 never compares the plate the status reports (N1 plateIndex, or gcode_file plate_<n>) with the record.",
+    "consequence": "After the merge the live 3D hero can show plate 1's objects while plate 2 prints. The history can show the wrong thumbnail and estimates. \"Erneut senden\" can start the wrong plate or send an H2D-style command to an A1 or P1S. These are broken combinations of requested functions, and no test covers them.",
+    "fix": "Either add this to A7's spec and start A7 only after APP2 is merged into APP, or write an integration step A8: \"The record and snapshot describe the plate that was sent: plate number, that plate's objects and instances, layer heights from that plate's tool paths (E2 per-plate call), Metadata/plate_<n>.png and that plate's estimates. Snapshot every sliced plate of the sent file, so that a plate started later from the printer can be shown. The hero matches record plus plate from the status, and otherwise falls back to A7's download. Erneut senden goes through the A3/A4 send flow: capabilities overload, stored plate preselected, model check against the record's model id. Journeys: send plate 2 of a two-plate job, then Verlauf shows plate 2 and the hero shows plate 2 growing; send again to a stand-in that announces a P1S, then the start command has the P1 fields and Metadata/plate_2.gcode.\""
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A1b-history",
+     "A2-dashboard-live",
+     "A3-models",
+     "A4-plates",
+     "A5-paint",
+     "A6-step-import",
+     "A7-foreign-jobs"
+    ],
+    "problem": "Only A1b builds the proof for the ⓘ rule, and only in the APP tree. The proof has three parts: the strings.md role table, a journey that fails when an explanation string is visible, and a test that every ⓘ opens German and English text. APP2 was branched before A1b, so the new screens of A3-A6 are in neither list: model choice, rack settings, the 'Profil umstellen' line, the plate strip, plate menu and move dialog, the paint tool bar and its help, the STEP import dialog and error line. A2 and A7 are not told to extend the lists, although A1b builds them for exactly that. A1b Part 3 also edits the Workspace, Send, Settings and Printer screens, which A3-A6 rewrite at the same time.",
+    "consequence": "\"Verschiebe sämtliche Erklärungen und Bedienungshinweise hinter ⓘ\" is proven only for the screens that existed when A1b ran. Inline help added by A2-A7 would ship unnoticed. A1b's audit edits will collide with APP2's edits of the same files at merge time.",
+    "fix": "A2 and A7, Tests: \"Extend A1b's list of explanation strings and its list of screens/journeys with every screen and state you add; both A1b tests must cover them.\" A3-A6, Strings: \"Classify every string you add (label / value / state / short warning / explanation behind ⓘ) in agents/<step>/strings.md, for the audit after the merge.\" A1b Part 3: \"In Workspace.kt, SendScreen.kt, SettingsScreens.kt and PrinterScreens.kt change only string resources and the ⓘ wiring; list any further fixes for the audit after the merge.\" Final step: \"After merging APP2, merge the string tables, add the A3-A6 screens to A1b's data-driven tests and run them.\""
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A2-dashboard-live",
+     "A3-models"
+    ],
+    "problem": "Both steps change the dashboard's live values in A1a's ui/Dashboard.kt and ui/DashboardModel.kt, in different trees. A3 item 7 (APP2) adds one or two nozzle temperatures, the chamber temperature only where there is a sensor, part/aux/chamber fans, AMS kinds and storage per family. A2 item 4 (APP) wires and checks temperatures, fan and filament live. A1a shows '–' for the fan today, so both steps will implement the fan mapping.",
+    "consequence": "The same logic is built twice and the dashboard model will conflict at merge time. Whichever side loses at the merge loses either its per-family rules or its live wiring and tests.",
+    "fix": "Move A3 item 7 into A2 (APP has N1 before A2 runs): \"A2 item 4: values for every family (text of A3 item 7), unit-tested with MOCK-A1, P1PNOAMS, X1CMULTIAMS, H2C, P2S, X2D and H2D through StatusParser.\" A3 then only changes its own screens (printer settings, send screen). If the item has to stay in A3: \"Put the per-family mapping into a new pure file ui/DashboardStats.kt with tests, and do not edit Dashboard.kt or DashboardModel.kt; A2 uses it after the merge.\""
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A3-models",
+     "A6-step-import",
+     "E4-step"
+    ],
+    "problem": "No spec updates the existing texts that still state the 1.0.0 limits. Names are those of 1.0.0; A1a renamed several to *_info. (1) H2D only: about_summary (\"STL- und 3MF-Dateien … für den Bambu Lab H2D\"), about_engine_text (\"Profilen … für den H2D\"), empty_text (\"für den H2D\"), about_disclaimer_text (names only the H2D). (2) Two nozzles: machine_nozzle_hint (\"gilt für beide Düsen\"), send_nozzle_offset_hint (\"seinen beiden Düsen\"). (3) USB stick: printer_help_text step 4, printer_no_storage, printer_bad_storage, send_note, send_failed_storage, send_failed_not_signed, send_failed_no_answer. (4) Format lists: empty_title (\"STL- oder 3MF-Datei öffnen\"), error_file_type (\"keine STL-, 3MF- oder OBJ-Datei\"), error_file_sliced. A3 names only SUPPORTED_MODEL and form_other_model; A6 speaks only of new strings. THIRD_PARTY_NOTICES.md says \"profiles for the Bambu Lab H2D\".",
+    "consequence": "Owners of X1, P1, A1 or A2L printers (microSD storage) are told to insert a USB stick when storage is missing or full. About and the empty Dateien screen still say the app is for the H2D and for STL/3MF. The app keeps stating the limits that were lifted.",
+    "fix": "A3, new item: \"Sweep values/ and values-de/ strings.xml for H2D, USB, beide/zwei Düsen and links/rechts. Make each text model-neutral or per family: storage from the capabilities ('USB-Stick' vs 'microSD-Karte'), printer help per family including the printer's LAN live view switch for the camera. List every changed string with old and new text in the report.\" A6, Strings: \"Update empty_title, error_file_type, error_file_sliced and about_summary to name STEP, and OBJ wherever formats are listed.\" E4: \"In THIRD_PARTY_NOTICES also change 'profiles for the Bambu Lab H2D' to all printers of the bundle.\""
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "final step (no spec yet)",
+     "E4-step"
+    ],
+    "problem": "The last step (merge, final review, README/notices, 2.0.0, signed APK) has no spec, but several things can only happen there. README: (1) 'Grenzen' still lists the lifted limits. (2) 'Was die App kann' lacks camera, live view, plates, painting, STEP, history and all printers. (3) 'Den Drucker vorbereiten' assumes a USB stick and lacks the LAN live view switch. (4) 'Datenschutz' names only ports 8883/990; the camera adds 322 (RTSPS) and 6000 (JPEG over TLS). (5) 'Stand der Prüfung' speaks only of the H2D. (6) 'Selbst bauen' and 'Tests' lack OCCT (E4 is told not to edit them) and the new switches. Beyond the README: THIRD_PARTY_NOTICES lacks A1a's font; A1a's inventory must be re-walked on the merged tree, because A3-A6 change import, send and settings; the APP/APP2 conflicts (Dashboard, SendScreen, PrinterRepository, strings.xml, journeys) need an owner; the whole suites must run with the final libraries; the APK needs its checks. Also undecided: how to treat the 1.0.0 limits that the request does not name (laser and cutting module, cutting and modifier tools, moving axes and setting temperatures by hand, memory/time).",
+    "consequence": "Without a written checklist the delivered README can still list lifted limits or give an incomplete privacy statement (camera ports), and functions changed in APP2 are never re-checked against 1.0.0.",
+    "fix": "Write steps/F-final.md now. (1) README: 'Grenzen' keeps only what the request does not name (laser and cutting module, cutting/modifier tools, axes and temperatures by hand, memory/time) plus honest new limits. Record in BRIEF that \"die zuvor genannten Einschränkungen\" means the limits behind the bullets, because of \"ausschliesslich die genannten Punkte\". 'Datenschutz' with ports 322 and 6000, to the configured printer only. Also update 'Was die App kann', 'Den Drucker vorbereiten' (USB vs microSD, LAN live view), 'Stand der Prüfung', 'Selbst bauen' (OCCT order from E4's report) and 'Tests'. (2) THIRD_PARTY_NOTICES: the font, the OCCT parts, the profiles of all printers. (3) Re-walk every row of A1a's inventory on the merged tree, each verified by a test or a screenshot. (4) Merge order and conflict files with an owner; the whole :printerlink, :engine and :app suites plus lint and the API check on the merged tree. (5) APK: permissions as in 1.0.0, no network or analytics dependencies, libslicy.so imports no socket functions, versionCode 2 / 2.0.0. (6) Tell the user the deliberate changes: always dark, Drucker as start tab, the history keeps files on the phone."
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A3-models",
+     "A5-paint",
+     "A7-foreign-jobs",
+     "final step (no spec yet)"
+    ],
+    "problem": "No 'Done means' checks \"Die App soll übersichtlich und einfach zu bedienen sein\". Meanwhile the queued steps add controls: rack hotend settings, nozzle kinds, plate menus, a paint tool bar with up to eight tools per kind plus options, and an optional setting in A7.",
+    "consequence": "Each new function can be correct and the app can still become cluttered; nothing in the plan would notice.",
+    "fix": "Final review: \"Walk the main tasks from a cold start and count taps: open a file, slice, send in at most 5 after the picker; switch printer at most 2; camera 1; paint a face at most 4; add a plate 1. At most one primary (cyan) button per screen. Screenshots of every screen side by side.\" A5 item 2, add: \"The bar shows kind, brush, fill and erase; all further tools and options go into one overflow sheet.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A1b-history",
+     "A2-dashboard-live"
+    ],
+    "problem": "\"Erneut senden\" with stored print files (A1b: e.g. 10 files or 1 GB) goes beyond the request; the reference shows only a 'Verlauf' tab. The retention of job snapshots is not defined at all: records are kept long (\"e.g. 200\"), and the snapshot of a dense mesh is tens of MB. A2 item 5 does not say what the history detail shows when a snapshot is gone.",
+    "consequence": "Up to 1 GB plus unbounded snapshot data on the phone without the user asking. Or, if snapshots are pruned together with the files, the 3D history works for only a few jobs and there is no defined fallback.",
+    "fix": "A1b: \"Snapshots stay with their records under a total cap (e.g. 300 MB, oldest dropped first; the record keeps its thumbnail). Print files: the newest 5 or 500 MB. State these rules in the report for the README.\" A2 item 5: \"Without a snapshot, the detail shows the thumbnail and one line with ⓘ.\" Alternatively drop \"Erneut senden\" to stay within \"ausschliesslich die genannten Punkte\"."
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A7-foreign-jobs"
+    ],
+    "problem": "A7 item 1 invites a new setting \"automatisch laden\" and talks about mobile data. The printer can only be reached inside the home network, and the user did not ask for a setting.",
+    "consequence": "An extra setting and an extra decision for the user, against \"übersichtlich\" and \"ausschliesslich die genannten Punkte\".",
+    "fix": "Replace with: \"Load automatically when the dashboard shows a running or paused foreign job and the file is below the size limit; above it, ask once. A cancel button; no new setting.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E3-paint",
+     "A5-paint"
+    ],
+    "problem": "E3 tests \"persistence over project export/import\" and A5 tests that paint \"survives … a project export/import\". Neither the facade nor the app can export a project: 1.0.0 writes only the .gcode.3mf, with SaveStrategy::SkipModel (engine_slice.cpp 470), so no meshes and no paint.",
+    "consequence": "An agent either adds a 'save project' function that the user did not ask for, or cannot meet its own test list.",
+    "fix": "E3, Tests: \"Persistence means: write a painted project in the test with upstream's store_bbs_3mf and import it again; no project save in the public API.\" A5, Tests: replace \"and a project export/import\" with \"and re-import of a painted Bambu Studio project, a printer change and a move to another plate\". Add: \"Do not add a save-project function.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A6-step-import"
+    ],
+    "problem": "1.0.0's ImportFiles accepts a file without a known extension by sniffing its content: sniff() turns a ZIP into .3mf and recognises STL. A6 says \"never accept a file only because of a generic MIME type without the extension check\" and mentions \"no extension\" only for unit tests. So a STEP file shared as application/octet-stream without a name would be refused, while an STL in the same situation works. A6's tests name only VIEW: SEND/SEND_MULTIPLE (STL and STEP mixed), a file arriving while the app is open (onNewIntent) and the case variants of the path patterns (.STEP, .Stp) are not required. OBJ is not named among the formats that must stay unchanged.",
+    "consequence": "STEP does not work through every entry point that STL uses, for example shares from mail or messenger apps without a file name.",
+    "fix": "A6 item 1: \"Add .step/.stp to ImportFiles.EXTENSIONS and teach sniff() the STEP header 'ISO-10303-21;'. A generic MIME type is fine when the name or the content identifies STEP.\" Tests: \"VIEW by MIME type and by name (.step/.STEP/.stp/.STP); SEND and SEND_MULTIPLE with STL plus STEP; a share without a file name; a file delivered while the app is open. STL, 3MF and OBJ import unchanged.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E4-step",
+     "A6-step-import"
+    ],
+    "problem": "Bambu Studio's STEP import offers linear and angle deflection and \"split compound\": StepMeshDialog, and load_step(…, linear_defletion = 0.003, angle_defletion = 0.5, isSplitCompound = false) in Format/STEP.hpp line 60. E4 makes mesh quality optional (\"welcome if cheap\") and does not mention split compound.",
+    "consequence": "A STEP file whose bodies form one compound comes in as a single object, with no way to get separate objects as Studio offers; the user cannot choose coarser or finer tessellation either.",
+    "fix": "E4 item 2: \"Expose linear_deflection, angle_deflection and split_compound as import options, with upstream's defaults 0.003 / 0.5 / false.\" A6 item 3: \"For STEP files only, offer quality (fine/normal/coarse) and 'Körper als einzelne Objekte' in the import dialog.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E2-plates",
+     "A4-plates"
+    ],
+    "problem": "Three plate gaps. (a) E2 leaves out per-plate settings of Studio projects (bed type, print sequence), and nothing tells the user when an imported project uses them. (b) Bambu Studio offers 'Print all' (support_print_all in resources/printers/*.json); neither spec says it is not offered or why. (c) A4 does not say that 'Alle slicen' runs under the existing foreground service and notification (1.0.0 WorkService, KeepScreenOn), the way slicing one plate does.",
+    "consequence": "(a) A plate set up for another build plate is sliced with the global bed type without notice. (b) The user may expect all plates to print. (c) A multi-plate slice can be killed when the app goes to the background, which 1.0.0 prevented for one plate.",
+    "fix": "E2 item 6: \"Report per-plate overrides found in an imported project (bed_type, print_sequence, …) in the import info.\" A4 item 5: \"Show them in the import dialog as one line with ⓘ.\" A4 report: \"State that printing all plates as one job is not offered and why: the LAN start command addresses one plate.\" A4 item 3: \"'Alle slicen' runs through WorkService with notification progress 'Platte i von n', keeps the screen on and can be cancelled like one plate.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E3-paint",
+     "A5-paint"
+    ],
+    "problem": "The test lists of E3 and A5 cover brush (both cursors), smart fill, bucket fill, erase and undo/redo/clear. The other tools both specs require have no test: single triangle, height range, gap fill, the 'nur Überhänge' angle for supports, and seam enforcer versus blocker.",
+    "consequence": "\"Mal-Werkzeuge für Farben, Stützen und Nahtplatzierung\" per kind is not proven; a tool can sit in the bar and do nothing.",
+    "fix": "E3, Tests, add: \"single triangle; height range; gap fill (colour and support); overhang-only at 45° and 60° on a part with overhangs; a seam blocker moves the seam away.\" A5, Tests, add: \"One journey step per tool offered per kind, asserting the triangles the engine reports as changed.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "N2-camera",
+     "A2-dashboard-live"
+    ],
+    "problem": "N2 item 4 states the privacy rules: only the configured IP, the host in rtsp_url ignored, no fallback to unchecked TLS, the access code never in logs or messages. Neither its tests nor its 'Done means' require proof. A2's \"frames are never written to storage\" has no test either.",
+    "consequence": "The camera is the only new network component of version 2 and the part that touches the user's privacy rule, and it is not proven to keep that rule.",
+    "fix": "N2, Tests, add: \"rtsp_url naming another host, also a public one: the client connects only to the configured IP (assert on the test servers). A configured public IP is refused before any socket opens. A certificate mismatch gives the certificate-problem state, no frames and no unchecked retry. The access code is absent from all exception messages, toString() and captured log output.\" A2, Tests, add: \"After a Live session there is no new file in the app's files or cache directories.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E4-step"
+    ],
+    "problem": "E4's 'Done means' asks only for OCCT itself (version, LGPL-2.1 with exception, source) in THIRD_PARTY_NOTICES. O's report lists further notices in the code that gets linked: delabella (MIT), Standard_Strtod (David M. Gay; \"the notice has to be kept in documentation\"), FlexLexer.h (BSD), step.tab (Bison exception) and Unicode data. The Open CASCADE exception also asks for a prominent notice in the supporting documentation.",
+    "consequence": "The in-app 'Bestandteile und ihre Lizenzen', which is generated from THIRD_PARTY_NOTICES.md, would be incomplete for code that is inside the APK.",
+    "fix": "E4 'Done means': \"THIRD_PARTY_NOTICES names OCCT 7.6.0 (LGPL-2.1 with the Open CASCADE exception, source, our patches) and the embedded parts listed in O's report, reproducing the David M. Gay notice.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A2-dashboard-live"
+    ],
+    "problem": "The video path (RTSPS to MediaCodec) serves the X1, H2D, H2S, H2C, P2S, X2D, H3C and P3C, including the user's own H2D. A2 asks for logic tests only \"as far as it can be separated from MediaCodec\".",
+    "consequence": "The camera of most families, the user's printer among them, rests on untested glue between N2's access units and MediaCodec: codec setup buffers, Annex-B framing, flags, timestamps, size changes.",
+    "fix": "A2, Tests, add: \"From N2's ffmpeg H.264 and H.265 clips, record the MediaFormat (csd-0/1/2, size) and the exact input buffers with flags and timestamps that the app would queue. Write them as Annex-B and decode them with ffmpeg: frame count and size must equal the clip. Repeat with a dropped key frame and with a size change in mid-stream.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E4-step",
+     "A7-foreign-jobs"
+    ],
+    "problem": "E3 defines which engine calls end or refuse an open paint session. E4 Part 2, written after E3, only says the g-code loader must not disturb the scene, the slice result and the plates. A7 only handles \"engine busy (slicing)\". The case of a user painting in Dateien (A5) while the dashboard loads a foreign job (A7) is not covered.",
+    "consequence": "Loading the foreign job's g-code could end or damage an open paint session, or block on it.",
+    "fix": "E4 Part 2, add: \"Loading g-code neither ends nor blocks an open paint session (E3) or a pending import; test both.\" A7 item 4, add: \"While a paint session is open, load anyway as E4 allows, and test this.\""
+   }
+  ],
+  "coverage": "REQUEST -> STEPS | WHAT 'DONE MEANS' PROVES | GAPS\nR1 Modernise the UI after the reference image -> A1a (theme, tabs, dashboard layout, restyled screens), G1 (neon plate view, hero renderer), A2 (hero contents, full screen) | A1a and A2 compare dashboard screenshots with the reference; the other screens are only looked at | report the deliberate changes (always dark, start tab) [final step]\nR2 übersichtlich / einfach zu bedienen -> every spec says \"simple\" | nothing measures it | F-simplicity\nR3 Explanations behind ⓘ -> A1a (component, first pass), A1b (audit, data-driven tests), A2-A7 (each says \"behind ⓘ\") | the test exists only for APP screens at A1b time; APP2 screens and A2/A7 are not in it | F-info\nR4 3D view of the print models -> G1 (JobView, PlateView), A1b (snapshot), A2 (hero, full screen, history detail), E4 part 2 + N1 download + A7 (foreign jobs as tool paths), Dateien plate view (exists, restyled) | G1 rig pictures and A2/A7 screenshots through the GL helper (software GL only) | plate N jobs [F-integration]\nR5 Live view while printing -> N1 (layer, %, temperatures, fans, filament, partial-report merge), G1 (progress height, glide), A2 (status-to-height mapping, states), A7 (foreign jobs) | A2 journey with layers 0 -> 50 -> 100 %; A7 journey | F-integration (plates), F-dashboard collision\nR6 Camera with live stream -> N2 (JPEG on port 6000: P1, A1, A2L; RTSPS on port 322 with H.264/H.265: X1, H2*, P2S, X2D, H3C, P3C), A2 (decoding, lifecycle, states, certificate dialog, full screen) | N2 tests against ffmpeg and a stand-in; A2 JPEG journey | in-app video decoding unproven (the user's H2D) [F-mediacodec]; privacy proof [F-privacy]\nR7 Lift the H2D restriction, more printer models -> E1 (done, not reviewed), N1 (done, not reviewed), A3 | E1 slices on all 16 models; N1 checks the 12 recorded samples; A3 journeys (A1 mini, a printer of another model, a 1.0.0 printer) | rack printers H2C/H3C/P3C lack the nozzle mapping [CRITICAL]; H2D/USB texts [F-strings]; dashboard collision\nR8 Several plates per job -> E2, N1 (start plate N), A4 | E2 tests including upstream's reader; A4 journeys a-e | the 1.0.0 \"all onto one plate\" import is lost [CRITICAL]; history, hero and send-again for plate N [F-integration]; per-plate settings, print all, slicing in the background [F-plates]\nR9 Paint tools for colour, supports and seam -> E3, G1, A5 | E3 slice effects per kind; A5 journeys | tests per tool [F-paint-tests]; \"project export\" wording [F-export]; paint session vs g-code loader [F-session]\nR10 STEP files -> O (done, not reviewed), E4 part 1, A6 | E4 samples on PC and under qemu, symbol check; A6 journeys and intent tests | shares without a file name / sniffing, SEND tests [F-step-entry]; split and deflection options [F-step-opts]; format strings [F-strings]; notices [F-notices]\nR11 Limits completely lifted -> R6-R10 | the README rewrite has no owner | F-final\nR12 Keep every existing function -> A1a inventory (APP tree, once); each spec says \"existing tests stay green\" | not re-checked after the APP2 merge | CRITICAL merge import; F-plates (c); F-final\nR13 Change only the named points -> additions found: A1b \"Erneut senden\" plus file retention [F-history], A7 auto-load setting [F-a7], a possible project save [F-export]; everything else traces to a bullet or the reference\nR14 Privacy (no PC, no cloud) -> BRIEF rules, O patch (no gethostbyname), E4 symbol check, N2 item 4, A2 (no frames stored), A1b (local, backup excluded), A7 (FTPS from the printer only), A1a font bundled at build time | camera privacy rules not proven [F-privacy]; final APK check has no spec [F-final]\n\nREADME 1.0.0 \"Grenzen\" -> plan\n1 Nur der H2D (profiles, sending) -> E1 + N1 + A3; racks missing [CRITICAL]. \"Laser- und Schneidmodul\" was not requested -> no step; keep it listed\n2 One plate per job; projects: one plate or all onto one -> E2 + A4; the merge option is lost [CRITICAL]\n3 No painting (colours, supports, seam) -> E3 + A5. \"Schneiden, Modifier\" was not requested -> keep it listed\n4 No STEP -> O + E4 + A6\n5 No camera -> N2 + A2. \"Achsen bewegen, Temperaturen von Hand\" was not requested -> keep it listed\n6 Memory and time -> not a function; it gets worse (E1: 33 -> 121 MB, OCCT +17 MB library); keep it listed\nThe README update has no spec [F-final]\n\nReference image -> steps\n- Top bar (logo, printer name with chevron, connection dot, gear) -> A1a (+ A3 model names)\n- 3D | Live toggle -> A1a slots, A2 contents\n- Hero (printed part solid with layer lines, wireframe above, glowing current-layer line, glowing plate) -> G1 renderer, A1b snapshot, A2 data flow, A7 tool-path variant\n- Expand button -> A1a full-screen request, A2 full screen\n- \"● Druck läuft\", job name, \"Noch 42 min\", \"68 %\", segmented bar, \"Schicht n / m\" -> A1a (N1 for all families)\n- Filament with spool icon -> A1a, N1 activeTray, A3 AMS kinds\n- Düse / Druckbett / Lüfter -> A1a; the fan value is wired by both A2 and A3 [F-dashboard]\n- Pausieren / Fortsetzen and Stopp with confirmation -> A1a\n- Bottom navigation -> A1a; Verlauf contents A1b; Profil A1a + A3"
+ },
+ "feasibility": {
+  "findings": [
+   {
+    "severity": "critical",
+    "specs": [
+     "E2-plates",
+     "A4-plates"
+    ],
+    "problem": "E2 requirement 6 gives the existing import option `plate = 0` a new meaning (\"imported with 'all plates' (plate = 0) creates the plates ... puts the objects where the author had them\"), and A4 item 5 replaces the 1.0.0 import choice. In 1.0.0, `plate = 0` on a multi-plate project puts the objects of all plates onto the one plate: the whole model is centred and re-arranged when it is outside (native/src/core/engine_scene.cpp:1062-1215). This is what the UI string `import_all_plates` \"All plates\" (values/strings.xml:65) and README.md:99-100 (\"oder alle zusammen auf eine\") describe. A4 keeps only \"Alle Platten\" (keep the plates) and \"one plate\".",
+    "consequence": "This breaks the additive API rule of BRIEF 6.4 (\"existing JNI functions keep name, signature and meaning\"). It also breaks the user's rule \"behalte sämtliche bestehenden Funktionen bei\": the 1.0.0 function \"all plates of a project onto one plate\" disappears. The APP tree gets E2's engine before A4's UI is merged, because A7 needs MAIN@E4. From then on, its unchanged import dialog quietly creates plates that its plate-unaware workspace draws on top of each other.",
+    "fix": "E2 req. 6, replace with: \"Add an import option `keep_plates` (default false). `plate = 0` without it keeps the 1.0.0 meaning: all objects onto the current plate, arranged as now. `plate = 0, keep_plates = true` creates the file's plates, or appends them when the scene is not empty. Test both, and test that the 1.0.0 JSON `{\\\"plate\\\":0,...}` gives the 1.0.0 result.\" A4 item 5, replace with: \"For a project with several plates the dialog offers three choices: 'Alle Platten übernehmen' (default, keep_plates), 'Alles auf eine Platte' (the 1.0.0 behaviour) and 'Platte n'.\" Add 'Alles auf eine Platte' to A4's journey (d)."
+   },
+   {
+    "severity": "critical",
+    "specs": [
+     "A1b-history",
+     "A2-dashboard-live",
+     "A4-plates",
+     "A3-models"
+    ],
+    "problem": "Nobody owns combining the history and live 3D view with multiple plates and printer families. A1b (APP) records jobs, writes the job snapshot and offers 'Erneut senden' against single-plate, H2D-only code. A2 drives the live hero from that snapshot. A4 (APP2) sends 'plate N, default the current one', and A3 (APP2) changes the send rules per family; neither knows about the history. The plan has only \"merge everything, final review\" for this. After the merge, A1b's snapshot breaks in three ways. It takes \"each object copy on the sliced plate\" from the scene, but with E2 the scene JSON lists the instances of all plates with a `plate` field that A1b's code does not read. It takes layer heights from the tool paths the app holds, which are those of the current plate only (E2 req. 4: other plates' tool paths only on request). And resend has no plate number, so it starts `Metadata/plate_1.gcode`.",
+    "consequence": "Suppose plate 2 of a two-plate job is sent while plate 1 is current. The history thumbnail is right, because it comes from plate_2.png. But the 3D detail and the live hero show the wrong objects with the wrong layer heights, and \"Erneut senden\" prints the wrong plate. Two requested functions, several plates and the live/3D view, are broken in combination, and no step is scheduled to notice or fix it.",
+    "fix": "Merge APP into APP2 after A1b, before A4 starts. Add to A4: \"The history of A1b is in this tree. Store `plateIndex` in the job record. The snapshot contains only the instances with `plate == N`, and the layer heights of plate N (ask the engine for plate N's tool paths when it is not the current plate). 'Erneut senden' starts the recorded plate (`Metadata/plate_N.gcode`) and the detail view says 'Platte N'. Journey: two plates, send plate 2, then the history detail and the dashboard hero show plate 2's objects.\" Add to A3: \"The model and nozzle check of 'Erneut senden' uses your family rules.\" If that merge is not wanted, add an explicit integration step M (merge APP2 into APP) whose spec lists these items and the journey above."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A3-models"
+    ],
+    "problem": "A3 states \"The engine resources in this tree's assets contain all 16 models\" and forbids changing `app/src/main/assets/engine-resources.zip*`. But in MAIN the new bundle is skip-worktree: STATE.md says \"un-skip at the end\", and BRIEF says \"between engine steps\". The committed bundle in MAIN is still version 1: `git show HEAD:app/src/main/assets/engine-resources.zip.version` = 89f790a212f5fb21 (669,033 bytes), while the working file is 0047923657ad685c (2,475,249 bytes). So merging MAIN into APP2 brings the H2D-only bundle.",
+    "consequence": "In APP2 the E1 library would see only the H2D in `printer_models`. A3's model choice, its A1 mini journey (a) and the family journeys fail, and the agent may not fix the assets. The same applies later to A4–A6 and to the final APK.",
+    "fix": "Orchestrator, before creating APP2: in MAIN run `git update-index --no-skip-worktree app/src/main/assets/engine-resources.zip app/src/main/assets/engine-resources.zip.version` and commit the reviewed E1 bundle, then re-skip if wanted; update STATE.md accordingly. Add to A3 (and A4–A6) as the first step: \"Check `cat app/src/main/assets/engine-resources.zip.version` = 0047923657ad685c, and that a one-class test sees 16 entries in `catalog.printerModels`. If not, stop and report; do not touch the assets.\""
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A2-dashboard-live",
+     "A7-foreign-jobs",
+     "A4-plates",
+     "A5-paint",
+     "A6-step-import"
+    ],
+    "problem": "The specs name host library snapshots but not the merges they need. A2 runs in APP with `-PslicyHostLib=.../hostlib/e1`, but the plan merges E1 only into APP2. A7 uses `hostlib/e4`, but nothing in the plan merges MAIN into APP. A5 says \"the GL step is finished and merged here\", but the stated APP2 plan merges only E1 and N1. A4 and A6 imply MAIN@E2 and MAIN@E4. Only `hostlib/v1` and `current` exist today. Per E1's report (open_issues), a new library registers its whole native table in JNI_OnLoad and returns JNI_ERR if the Kotlin class lacks one of them.",
+    "consequence": "Suppose A2 runs with e1 against APP's 1.0.0 `NativeEngine.kt`, or A7 with e4 without MAIN@E4. Then every engine-backed app test (all journeys) fails at library load, or the agent quietly falls back to `current` and tests against the wrong engine. The agent may not touch `engine/`.",
+    "fix": "Start every A spec with a precondition block, filled in by the orchestrator at launch: \"Merged into this tree before you start: A1a@<c>, MAIN@<c> (E1…En), NET@<c> (N1[,N2]), GL@<c> (G1). Host library: .work/hostlib/<name>, built from MAIN@<c>, libslicy.so sha256 <…>. Bundle version <…>. First run one engine-backed test class. If the library does not load or the bundle differs, stop and report.\" Decide for A2: either merge MAIN@E1 into APP and keep e1, or use `hostlib/current`. For A7: merge MAIN at the loader's step into APP. Add to STATE.md a per-tree table of merged commits and hostlib names."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "A1b-history",
+     "A2-dashboard-live",
+     "A7-foreign-jobs",
+     "A3-models",
+     "A4-plates",
+     "A5-paint",
+     "A6-step-import"
+    ],
+    "problem": "APP and APP2 run in parallel but edit the same files, and the only mitigation is \"keep your changes to what this task needs\". The specs themselves require overlapping edits:\n- `ui/Dashboard.kt` and `ui/DashboardModel.kt`: A2 item 4 (live values) against A3 item 7 (values per family) and A3 item 4 (dropdown names).\n- `ui/SendScreen.kt` and `core/PrinterRepository.kt`: A1b (record a sent job, resend a stored file) against A3 (startCommand overload, per-family mapping) and A4 (plate choice, plateIndex).\n- `core/EngineRepository.kt`: A1b (snapshot) and A7 (g-code load) against A3, A4, A5 and A6.\n- `core/PrinterStore.kt`: A2 (second camera fingerprint) against A3 (`modelName`).\n- `Workspace.kt`, `SettingsScreens.kt`, `ProfileScreen.kt`, `PrinterScreens.kt`: A1b Part 3 info-box audit of \"every screen\" against A3–A6, which rewrite them.\n- `gl/`: A2 and A7 (JobView gestures, Camera) against A5 (PlateView/PlateRenderer paint overlay, Camera unprojection). G1 is already modifying the shared `Shaders.kt`, `Camera.kt`, `GlKit.kt` and `Palette.kt`.\n- Both trees append to `values*/strings.xml` and extend `journey/Journey.kt` and the fake printer.\n- A3 and A4 may edit `gl/` before G1 is merged into APP2, because BRIEF's APP2 row has no gl/ exclusion.",
+    "consequence": "The final merge has conflicts in about 15 central files, with nobody assigned to resolve them. One side's behaviour gets lost or both half-survive, for example the per-family stats against the live hero, or resend against the plate choice. And the merged result is tested only by a review.",
+    "fix": "Assign ownership in the specs.\n- APP owns `Dashboard*`, `Hero*`, `HistoryScreen`, `PrinterStore`, the camera UI and `gl/Job*`, `gl/MeshEdges`. Move A3 items 4 and 7 (dropdown names, dashboard values per family) into A2; they need only N1.\n- APP2 owns `Workspace`, `Profile/Settings*`, `PrinterScreens`, `SendScreen`, `PrinterRepository`, `PrinterSync`, `EngineRepository`, `ImportFiles/Documents`, the manifest, and `gl/PlateView`, `gl/PlateRenderer` plus new `gl/Paint*` files.\n- A1b and A7 put their logic into new classes and touch an APP2-owned file only with a one-line hook, listed in their report. A1b's resend UI is deferred to the integration step if it needs SendScreen changes.\n- Shared files (`Shaders.kt`, `Camera.kt`, `GlKit.kt`, `Palette.kt`, `Journey.kt`, the fake printer, `build.gradle.kts`) are append-only.\n- New strings go into per-step files: `res/values/strings_<step>.xml` and `res/values-de/strings_<step>.xml`.\n- Limit A1b Part 3 to APP-owned screens; do the full audit after the merge.\n- A3 and A4: \"do not change gl/ until G1 is merged into this tree\".\n- Every A step's Done means: \"list every changed file outside your own new files, with a one-line reason\"."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "N2-camera"
+    ],
+    "problem": "The independent-implementation RTSP test cannot work as written. It asks to \"serve [the clip] with ffmpeg's RTSP server mode (`-f rtsp -rtsp_flags listen …`)\" and let `RtspClient` (OPTIONS/DESCRIBE/SETUP/PLAY) receive it. But `-rtsp_flags listen` is a demuxer-only flag: `ffmpeg -h demuxer=rtsp` lists `listen .D......... wait for incoming connections`, and `ffmpeg -h muxer=rtsp` has no listen option. In listen mode, ffmpeg waits for a client that publishes with ANNOUNCE/RECORD. As a muxer, it is itself a publishing client. ffmpeg cannot answer DESCRIBE/PLAY, and no RTSP server is installed (`livemedia-utils` has no candidate on this Ubuntu 24.04).",
+    "consequence": "The central cross-check of the RTSP client, depacketizers and Annex-B output against an independent packetizer fails. The likely outcome is a test the agent writes against its own server and its own packetizer, which proves nothing, or a skipped test.",
+    "fix": "Replace the bullet with: \"Packetize with ffmpeg's RTP muxer: `ffmpeg -re -i clip.mp4 -c copy -f rtp -sdp_file <dir>/clip.sdp rtp://127.0.0.1:<udp port>`, once for H.264 and once for HEVC. ffmpeg then produces FU-A/STAP-A (H.264) and FU/AP (H.265) independently of our code. A scripted RTSP responder in test code answers DESCRIBE with that SDP (control URLs rewritten) and SETUP with `RTP/AVP/TCP;interleaved=0-1`. On PLAY it forwards every UDP datagram as `$`,0,len,payload through the TLS proxy. Write the access units to a file and check frame count and size with ffprobe. Skip with Assume when ffmpeg is missing.\" Alternative: `apt-get install gir1.2-gst-rtsp-server-1.0 python3-gi gstreamer1.0-plugins-{good,bad,ugly}` and a small `python3 -I` RTSP server."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "E2-plates",
+     "E4-step",
+     "A7-foreign-jobs"
+    ],
+    "problem": "E2 req. 4 asks for \"tool paths of any sliced plate on request, without keeping all plates' tool paths in memory at once\". The engine already builds `ToolpathData` from `GCodeProcessorResult.moves` of the export and then frees the moves (engine_slice.cpp:240-321, 587-634), and it writes the plate g-code to `tmp_dir/plate_N.gcode`. So the natural implementation re-runs `GCodeProcessor` on a plate's g-code file, which is exactly E4 part 2, specified separately with its own progress/cancel/summary rules. Meanwhile A7 needs only that loader, but its hostlib e4 makes it wait for E3 and the whole STEP integration.",
+    "consequence": "There would likely be two implementations of g-code to tool paths, with different behaviour (roles, layer ends, memory). APP sits idle after A2 until the last engine step is done, which lengthens the critical path by E3 plus E4.",
+    "fix": "Move \"load a g-code file → ToolpathData + summary JSON, with progress and cancel, without touching the project\" into E2, or into a small E2b right after it. E2 uses it for per-plate tool paths on request, and its spec text is taken from E4 part 2. E4 becomes STEP only. In A7, change hostlib e4 to the snapshot of that step and \"E4 report\" to \"E2(b) report\", so that A7 can directly follow A2."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "E3-paint",
+     "E2-plates",
+     "E4-step",
+     "A2-dashboard-live",
+     "A5-paint",
+     "A1b-history"
+    ],
+    "problem": "Several steps are too large for one implement → two reviews → at most two fix rounds:\n- E3 covers the session API, AABB ray picking, two cursors with stroke joining, pointer, smart/bucket fill, height range, gap fill, erase, undo/redo/clear, display data with a 1M-triangle measurement, three sets of desktop rules, persistence over export/printer change/plates/copies, Kotlin, CLI, and slice proofs for three kinds.\n- E2 covers the plate model plus every scene function made plate-aware, arrange-all, import, slice-all, per-plate tool paths, multi-plate export with all metadata, and the upstream-reader check.\n- E4 is two unrelated features.\n- A2 is the 3D hero plus a complete camera player (JPEG and MediaCodec), full screen and history 3D.\n- A5 is the paint UI, touch-to-ray, a GL overlay with incremental upload, and performance.\n- A1b is history plus a binary snapshot format plus an audit of every string.",
+    "consequence": "Open critical or major findings remain after round 2 (the workflow stops there). Large diffs get shallower reviews. A2 cannot start until N2 is done, although its 3D half does not need N2.",
+    "fix": "Split as follows:\n- E3a: session, ray/hover, brush circle/sphere with capsule joining, pointer, erase, undo/redo/clear, apply/cancel, display data, scene flags, persistence, Kotlin/CLI, geometry tests, 1M timing.\n- E3b: smart fill, bucket fill, height range, gap fill, overhang option, filament remap, supports-off data, seam, the three slice proofs.\n- E2a: plate model, API, scene JSON, move, arrange-all, import, printer change, Kotlin/CLI.\n- E2b: slice-all, per-plate results and tool paths (the g-code loader), multi-plate export, upstream-reader check, single-plate regression.\n- E4: STEP only.\n- A2a: 3D hero, progress mapping, full screen 3D, history detail 3D (needs G1+A1b).\n- A2b: camera Live (needs N2).\n- A5a: paint mode UI, tools, touch→ray, coalescing, engine wiring, undo/redo, journeys with engine assertions.\n- A5b: GL overlay, cursor ring, rig screenshots, consequence lines, performance.\n- A1b: history and snapshot only; the info-box audit moves to a step after the merge."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "E2-plates",
+     "E3-paint",
+     "E4-step"
+    ],
+    "problem": "E1's Done means demanded proof of the additive API (\"git diff of NativeEngine.kt and the JNI table shows only additions\"). E2, E3 and E4 dropped it, although each adds natives and changes JSON. The reviewers' prompt (slicy-step.js `reviewIntro`) checks only \"the rules in BRIEF section 2\"; the additive rule is in BRIEF 6.4. So nobody is told to check it, and finding 1 shows the risk is real. The E specs also do not ask for the hand-over data the orchestrator needs to make `.work/hostlib/eN`: the MAIN commit plus the sha256 of the host library that belong together.",
+    "consequence": "A changed signature or meaning breaks APP and APP2 at merge time, or makes a hostlib snapshot unloadable or mismatched. It would only show up in the app trees, where the agent may not fix it.",
+    "fix": "Add to the Done means of E2, E3 and E4:\n- \"`git diff $(cat …/bases/<step>) -- engine/src/main/kotlin/io/github/madtreasures/slicy/engine/NativeEngine.kt native/src/jni/slicy_jni.cpp` shows no removed or changed line.\"\n- \"The catalog, scene, import-info and slice-summary JSON of the base binary and of the new binary differ only by added keys (script output in the report).\"\n- \"Kotlin data classes only gained defaulted parameters at the end.\"\n- \"`:app:compileDebugUnitTestKotlin` passes in MAIN.\"\n- \"Report the MAIN state and `sha256sum native/.work/build/host/libslicy.so` of the final build, for the hostlib snapshot.\"\nAlso pass BRIEF 6.4 in the reviewers' readFocus/runFocus."
+   },
+   {
+    "severity": "major",
+    "specs": [
+     "E2-plates",
+     "E3-paint",
+     "E4-step",
+     "N2-camera"
+    ],
+    "problem": "BRIEF gives MAIN the same stand-in as NET (192.168.77.1, `.work/lan`). E1's implementer ran the app journeys in MAIN against it (E1 report, `E1-app-tests-3`). During exactly that run N1 got 2 false failures in existing session tests, because a foreign `fake-printer` client with the same serial answered start commands (N1 report, `N1-tests2`). `.work/lan/mosquitto.log` is being written right now. E2 and E3 will run in MAIN while N2 runs its `:printerlink` integration suite in NET, and their specs say nothing about app tests.",
+    "consequence": "The two steps collide again: N2, or its reviewers, chase failures they did not cause, and may weaken or 'fix' tests.",
+    "fix": "Add to E2–E4 and their review focus: \"Do not run `:app` tests in MAIN. The stand-in 192.168.77.1 belongs to NET. To see that the app still compiles, run `:app:compileDebugUnitTestKotlin` only.\" Or start a fifth instance (`.work/lan5`, 192.168.77.5) for MAIN and change BRIEF's table row \"MAIN (app tests, if ever)\"."
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E3-paint",
+     "A5-paint"
+    ],
+    "problem": "Three things E3 states as upstream behaviour do not hold at this tag.\n(1) \"look at what GLGizmoFdmSupports does on close\": `on_set_state()` with Off only calls `save_object_mesh` (GLGizmoFdmSupports.cpp:217-228). The desktop's only reaction to enforcers while supports are off is the validation warning \"Support enforcers are used but support is not enabled. Please enable support.\" (Print.cpp:1745-1754), with a 'Jump to' link. The one-click \"Enable supports for enforcers only\" action is commented out in Bambu Studio (Plater.cpp ~15503-15517).\n(2) \"colour painting needs at least two project filaments\" is a PrusaSlicer rule. `GLGizmoMmuSegmentation::on_is_activable()` here requires only a selection (GLGizmoMmuSegmentation.cpp:46-50).\n(3) \"a support enforcer on a flat overhang-free face produces support\": an enforcer on a face with nothing below it, or facing up, cannot produce support.",
+    "consequence": "The agent searches for a non-existent behaviour, may build a hard engine refusal for one filament that the desktop does not have, and may write a support test that cannot pass, or that passes for the wrong reason.",
+    "fix": "(1) Replace with: \"The desktop reports it through Print::validate's warning (Print.cpp:1745). Expose that state and a one-call fix (enable_support = true, support_type normal(manual) or tree(manual)), which A5 offers as 'Stützen einschalten'.\"\n(2) Replace with: \"The engine allows colour sessions with any number of filaments. The two-filament rule is an app rule (A5 offers adding a filament).\"\n(3) Replace with: \"Paint an enforcer on the underside of one arm of `tshape.stl` with support_type normal(manual): support appears under that arm only, and with no enforcer there is no support.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E4-step",
+     "A6-step-import"
+    ],
+    "problem": "E4 asks for \"cancel during the (possibly long) tessellation\" and also for \"as little patching as possible\". Upstream `Step::mesh` checks the cancel flag only between top-level shapes. After a cancel request, its waiting loop joins the worker thread, which first finishes the `tbb::parallel_for` over every `BRepMesh_IncrementalMesh` (STEP.cpp:759-779, 933-938). So upstream cancel returns only after all meshing is done. Separately, `StepPreProcessor` writes `temporary_dir()/temp.step` for files it takes for GBK (O report).",
+    "consequence": "A test of \"cancel during a longer import\" passes, but only after the whole tessellation, which can take minutes on a phone. A6's cancel button does not do what it shows.",
+    "fix": "Add to E4: \"Cancel acceptance: with the heavy sample, the call returns within 2 s on the PC after cancel; measure and report the time from cancel to return. A minimal patch of STEP.cpp is allowed for this: check the cancel flag per solid inside the parallel_for, or pass a Message_ProgressRange whose indicator's UserBreak() returns the flag to BRepMesh_IncrementalMesh. If you keep upstream's granularity, say so and give the measured latency.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E4-step",
+     "A7-foreign-jobs"
+    ],
+    "problem": "Three gaps in E4 part 2 and A7.\n(1) The memory requirement cannot be checked as written. E4 part 2 says it \"must cope with large files (100 MB+) without keeping more than necessary in memory\" and \"with Bambu Studio's GCodeProcessor\". But `GCodeProcessorResult` keeps every move as a MoveVertex: about 130 bytes plus a std::vector for arc points (GCodeProcessor.hpp:208-241). A 100 MB file of about 3–4 million moves therefore needs about 0.5 GB native memory, whatever the facade does, and the spec gives no bound.\n(2) The engine runs all calls on one thread, so a long load blocks slicing and painting in Dateien (A7 handles only the opposite direction).\n(3) E4 says not to disturb \"scene, slice result, plates\", but says nothing about an open paint session (E3 may let other calls end or refuse a session).",
+    "consequence": "The memory requirement gets an untestable claim. A7's background load can freeze Dateien or end the user's paint session.",
+    "fix": "E4 part 2, add:\n- \"Generate a ≥100 MB g-code (fine layers on a large part), and report peak RSS and time of `slicy_cli` loading it. Free the moves after conversion as build_toolpaths does. State a budget, and stream with your own reader of Bambu's ;LAYER/;FEATURE markers only if it is exceeded.\"\n- \"Loading neither ends nor refuses an open paint session and touches no project state.\"\n- \"Cancel returns within 1 s.\"\n- \"Say whether the loader may run concurrently with other engine calls.\"\nA7, add: \"Cancel or park a background load as soon as Dateien needs the engine; resume it afterwards.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E2-plates",
+     "E4-step"
+    ],
+    "problem": "Both specs send the engineer to look for real upstream samples that do not exist. E2 says \"search /home/user/bambulab/bambustudio/resources/ for 3MF files with several plates, e.g. calibration projects\". All 7 3MF files of the upstream tree have at most one plate (auto_pa_line_single/_single_all/_dual, pa_pattern: 1 plate; flowrate-test-pass1/2, Büchse.3mf: 0), and none contains `Metadata/plate_N.gcode`. E4 says \"a g-code from a real Bambu Studio sample if one exists in the upstream tree\". The only `.gcode` files are `resources/printers/ams_load.gcode` and `ams_unload.gcode`. E1 already had to build its two-plate project in test code (`TestProjects.twoPlates`).",
+    "consequence": "Time is lost searching. The fallback \"or build one with our own export\" turns the real-project import test into a round trip of our own writer, without this being stated as a limit.",
+    "fix": "E2: \"No real multi-plate Bambu Studio project exists on this machine (checked). Use E1's `TestProjects.twoPlates` (Studio layout) plus your own export. List 'import of real Studio multi-plate projects' as unverified.\" E4: \"No Bambu Studio g-code sample exists. Use our own slices (same libslic3r writer), and list g-code from Bambu Studio on a PC as unverified.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A3-models",
+     "A6-step-import"
+    ],
+    "problem": "Three inputs the specs rely on will not exist.\n(1) A3's unit tests need the ha-bambulab samples (`MOCK-*.json`), but the app module has no property for them; only `:printerlink` has `-PprinterlinkSamples`.\n(2) A6 needs MAIN's `native/tests/data/step/` samples from the APP2 tree, with no property either.\n(3) A3 item 6 says \"Where :printerlink reports that a family's command is known to be incomplete or unverified\". N1 has no such flag (`PrinterCapabilities` in nettree PrinterModels.kt:296-310 holds nozzleCount, nozzleRack, storage, camera, calibration choices, urlStyle, amsKinds), and A3 may not change `:printerlink`.",
+    "consequence": "The agent copies third-party JSON into the repository, which brings a licence and notice question, or hard-codes /tmp and MAIN paths in tests. It also cannot implement item 6 as specified.",
+    "fix": "A3 command: add `-PslicySamples=/tmp/claude-0/s/909065034985/scratchpad/research/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data`, plus the text: \"pass it as a system property in app/build.gradle.kts, skip with Assume when it is missing, never copy the samples into the repository\". A6 command: add `-PslicyStepSamples=/home/user/Slicy/native/tests/data/step`; the self-made STEP samples may also be copied to app/src/test/resources. A3 item 6, replace with: \"derive it in the app from `capabilities.nozzleRack` (no nozzle_mapping is sent) and from N1's evidence table\"."
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A2-dashboard-live",
+     "A5-paint",
+     "A7-foreign-jobs"
+    ],
+    "problem": "These steps prove visible results only through G1's GL rig: the hero growing, paint visible in the screenshot, tool paths of foreign jobs. G1's spec lets rig tests skip with JUnit Assume when the native GL libraries are missing. The Mesa packages are installed now (libegl-mesa0, libgles2, libgl1-mesa-dri 25.2.8), but a container restart already happened once.",
+    "consequence": "A green suite can contain skipped rig tests, so the 3D results would be unverified without anyone noticing.",
+    "fix": "Add to the Done means of A2, A5 and A7: \"The rig-based tests ran: the XML reports of `*.gl.*` and of the journeys that use the GL helper show 0 skipped. If they skip, install the packages named in G1's report (`apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgles2`) and run them again.\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "N2-camera",
+     "A2-dashboard-live"
+    ],
+    "problem": "Five smaller N2/A2 gaps.\n(1) A2's journeys need a stand-in port-6000 camera, but N2's test servers live in printerlink's test source set, which app tests cannot see.\n(2) The fixed ports 6000 and 322 (322 is privileged) leave tests no way to use other ports, unlike `PrinterEndpoint.mqttPort` and `ftpPort`.\n(3) Upstream also knows plain RTSP: `rtsp_url` starting with `rtsp:` gives LVL_Rtsp (DeviceManager.cpp:3708-3711, MediaPlayCtrl.cpp:597-598). N2 does not say what to do with it.\n(4) N2 adds a camera fingerprint to `PrinterEndpoint`, which APP2's A3 code constructs.\n(5) In the APP tree the app is still H2D-only, and an H2D's camera is RTSPS (no MediaCodec under Robolectric). A2's Live journey therefore needs a JPEG-camera identity, and the spec does not say how.",
+    "consequence": "The camera protocol test code gets duplicated in the app. A plain-RTSP report could lead to an unencrypted connection, against the TLS-only rule. A positional parameter insertion breaks APP2 at merge. The A2 agent improvises the camera identity.",
+    "fix": "N2, add:\n- \"Put the stand-in camera servers (port 6000 and the RTSP responder) into a `testFixtures` source set of :printerlink (`java-test-fixtures` plugin), so that app tests can use `testImplementation(testFixtures(project(\\\":printerlink\\\")))`.\"\n- \"Add a test-only camera port override to `PrinterEndpoint`, as new parameters at the end with defaults; never insert parameters.\"\n- \"A reported `rtsp://` (no TLS) is the state 'unsupported'; never connect without TLS.\"\nA2, add: \"For the JPEG path, let the fake printer report `ipcam.liveview.local = \\\"local\\\"` (or a P1S identity; the 1.0.0 'other model' line is expected in this tree).\""
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "A1b-history",
+     "A2-dashboard-live",
+     "A7-foreign-jobs",
+     "A3-models",
+     "A4-plates",
+     "A5-paint",
+     "A6-step-import"
+    ],
+    "problem": "Some hand-over items for the merge and for later steps are missing from the Done means. A1b builds the info-box tests data-driven \"so that later steps … can extend them\", but A2–A7 never say to extend them. APP2 branches before A1b, so A3–A6 do not even have those tests. A7 is told to read \"A2's seam for foreign jobs\", but A2's Done means does not ask to document that seam.",
+    "consequence": "The ⓘ rule for all APP2 screens (plates, paint, STEP dialog, model choice) and for the camera states is checked by nobody before the final audit. A7 has to reverse-engineer A2's code.",
+    "fix": "A2 and A7: \"Extend A1b's lists of explanation strings and screens with yours; the info-box tests must cover your screens.\" A3–A6: \"Put a list `infobox` into your report: each new screen or dialog with its explanation strings, for the audit after the merge.\" A2 Done means: \"Document the seam for foreign jobs: the state names and the function that takes ToolpathData plus layer heights for the hero.\" Plan an info-box audit step after the merge that runs A1b's tests over all screens."
+   },
+   {
+    "severity": "minor",
+    "specs": [
+     "E2-plates",
+     "E3-paint",
+     "E4-step",
+     "A3-models",
+     "N2-camera"
+    ],
+    "problem": "The specs build on reports and notes that are out of date or not reviewed. They tell agents to rely on `reports/E1.json`, `O.json` and `N1.json` (`notes_for_next`), which are implementation reports marked \"NOT reviewed\"; review fixes may still change APIs. STATE.md's step plan is outdated: it still has E5, A3–A6 in APP, \"A6 STEP + foreign job preview (needs E4,E5)\" and 3 LAN instances. The specs now use APP2, A7, and an E4 that includes the g-code loader.",
+    "consequence": "Agents follow superseded API notes. The orchestrator may launch a step from STATE.md with the wrong tree, dependencies or host library.",
+    "fix": "After each review, save the whole workflow result (impl, findings, rounds) as `reports/<step>.json`. Add to every spec that reads a report: \"Where the report and the fix rounds or the code at the merged commit differ, the code is authoritative.\" Rewrite STATE.md's step plan from the current specs, per step: tree, base, required merges, hostlib, stand-in."
+   }
+  ],
+  "coverage": "Dependency graph as I understand it (the plan in the task text plus what the specs imply):\n- MAIN: E1 (implemented, review running) → E2 → E3 → E4 (STEP part also needs O; O implemented, review running in MAIN).\n- NET: N1 (review running) → N2.\n- GL: G1 (running).\n- APP: A1a (running) → A1b → A2. A2 needs G1, N1+N2 and A1b merged; its hostlib e1 also implies MAIN@E1. → A7 needs MAIN@E4 (hostlib e4), N1, G1, A2.\n- APP2: branched from APP@A1a, plus MAIN@E1, NET@N1 and the 16-model bundle → A3 → A4 (MAIN@E2, e2) → A5 (MAIN@E3, GL@G1, e3) → A6 (MAIN@E4, e4).\n- Final: merge, review, README/notices, 2.0.0, both libraries, signed APK.\n\nOrdering problems:\n1. The critical path is E1→E2→E3→E4→A6/A7. A7 needs only the g-code loader but waits for E3 and the STEP integration (fix: the loader into E2/E2b).\n2. A2's camera half blocks its 3D half on N2 (split A2).\n3. Nobody integrates APP with APP2, although they edit the same ~15 files, and history × plates × families must be combined (critical finding).\n4. The 16-model bundle must be committed in MAIN before APP2 is created. This contradicts STATE's \"un-skip at the end\".\n5. Merges into APP of MAIN (for e1/e4) and into APP2 of GL (for A5) are needed but not stated. Hostlib snapshots e1–e4 do not exist yet (only v1/current).\n6. MAIN shares NET's stand-in while E2/E3 overlap N2.\n7. A3/A4 may touch gl/ before G1 reaches APP2.\n\nWhat I checked:\n- All queued specs, BRIEF, STATE, the step workflow script, and the E1/O/N1 reports.\n- MAIN HEAD against the working bundle (skip-worktree; 89f790a… vs 0047923…), `.work/hostlib`, the bases, and the four stand-in configs (they bind specific IPs; app tests use forkEvery=1, sequential).\n- 1.0.0 import semantics of plate=0 (engine_scene.cpp), `build_toolpaths`/export (engine_slice.cpp), the manifest (backup off, ACCESS_NETWORK_STATE present, configChanges incl. orientation), 1.0.0 `modelName`/`SUPPORTED_MODEL`, N1's `PrinterCapabilities`/`CameraInfo`/`PrinterEndpoint` in nettree, and the work-in-progress file layout of A1a (Dashboard/Hero/HistoryScreen) and G1 (JobScene etc.).\n- Upstream claims that hold: TriangleSelector CursorType {CIRCLE, SPHERE, POINTER, HEIGHT_RANGE, GAP_FILL}; select_patch, seed_fill, bucket_fill, get_facets, serialize, garbage_collect and remap_filament_states exist; AABBMesh/IndexedMesh in libslic3r; FacetsAnnotation fields; Print::set_plate_index/origin, PlateData, StoreParams, store/load_bbs_3mf and load_gcode_3mf_from_stream; MAX_PLATE_COUNT 36; arrange bed_idx bins; GCodeProcessor::process_file with cancel and Bambu config extraction; STEP load_step/Step with a progress+cancel fn.\n- Upstream claims that do not hold: the support gizmo on close, the 2-filament rule, STEP cancel granularity, the liveview/rtsp_url logic incl. plain rtsp, real multi-plate/g-code samples (none).\n- Tools: the ffmpeg listen flag is demuxer-only, so ffmpeg cannot act as an RTSP server (N2's plan). The RTP muxer and a gst-rtsp-server package are available. Mesa EGL/GLES and ffmpeg 6.1.1 are installed.\n\nNot done: no builds or tests run, A1a/G1 not reviewed (not in scope), no file modified (one temporary extract of the N1 report in the scratchpad was created and deleted again)."
+ }
+}

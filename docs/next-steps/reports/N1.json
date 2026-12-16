@@ -1,0 +1,521 @@
+{
+ "step": "N1",
+ "impl": {
+  "summary": "Step N1 (\":printerlink works with every Bambu Lab printer family\") is finished as far as it can be without hardware. All changes are uncommitted in /home/user/Slicy/.work/nettree and lie only under printerlink/ (12 modified, 5 new files; HEAD is still bb990ff). The app sources are unchanged.\n\nWHAT WAS BUILT\n- PrinterModels.kt (new): table of the 16 printers of the slicer profiles plus the second H2C description O1C (code, name, series, serial prefix, nozzle count, hotend rack, storage kind, camera kind, AMS mapping version, calibration choices, chamber sensor, fans). Values are from Bambu Studio's resources/printers/<code>.json (re-read in this session: model_id, sn_prefix, liveview.local, ftp_folder, support_* entries). Unknown codes give a generic model (known = false). PrinterCapabilities = table corrected by what the printer reported.\n- PrinterStatus.kt: parser for both report forms (flat fields; \"device\" tree). The form is detected from the report, not from the table. New fields: part/aux/chamber fan percent, filament in use (activeAmsId/activeSlotId/activeTray), CameraInfo, chamber light, speed level, gcodeFile, plateIndex/plateCount, statusFormat, capabilities, rackSpools. The report wins over the table for nozzle count, rack (\"fun\" bit 60), storage kind (device.storage name), camera kind (ipcam), AMS kinds (\"info\"), flow calibration (\"fun\" bit 7).\n- Json.kt mergeReport + PrinterSession: every report is merged into the last known one (objects by key, arrays replaced as a whole as in Bambu Studio's json_diff::restore_objects; AMS units matched by id). PrinterEndpoint.model, PrinterSession.capabilities/download/listFiles/fetchPrintFile.\n- PrintJob.kt: new startCommand overload taking PrinterCapabilities and plateIndex (param = Metadata/plate_<n>.gcode); the old function is kept and both build the H2D command through the same code (asserted as a literal string for both). uploadPath, fileUrl, printFileCandidates.\n- FtpsClient.kt: download (RETR over a resumed TLS session, progress, cancel, size check), list (LIST with sizes, NLST as fallback), firstExisting (SIZE), RemoteFile.\n- Discovery.kt: display names from the table (modelName, modelInfo), cleaned model header.\n\nFINAL TEST RESULT (log N1-tests3): 194 tests, 0 failures, 0 errors, 0 skipped. Per class: DistinguishedNameTest 6, FileServerVariantsTest 4, FtpsListingTest 4, JsonTest 16, LanGuardTest 5, LanIntegrationTest 42 (21 methods, each with the JDK's TLS and with Conscrypt, against mosquitto and vsftpd), PrintJobTest 26, PrinterModelsTest 10, PrinterSessionStatusTest 5, RecordedSamplesTest 18, SsdpTest 8, StatusParserTest 42, TrustTest 8. 81 of them existed before (no line of an existing test file was removed or changed; checked with git diff -U0), 113 are new. Recorded samples: the directory holds 14 files, not 12 (the twelve model files plus MOCK-H2DEXTSPOOLACTIVE and MOCK-MISC); all 14 are parsed and checked by 18 tests (one general test over all files, one test per file with model-specific values and a start command built from it, one test that sends each report in pieces).\nThe run before it (N1-tests2, same command) had 2 failures in existing session tests; the broker log shows a foreign client \"fake-printer\" (another run's app journey test, same serial) connected during exactly that run. Details under commands_run.\n\nPER FAMILY: WHAT IS KNOWN / ASSUMED\nEvidence: U = Bambu Studio source or printer description, S = recorded sample (community recording, parsed in the tests), C = community code or notes (ha-bambulab, bambuddy), A = assumption.\n\n| Family (codes) | Status format | Start command | Storage / upload | Camera | Evidence |\n|---|---|---|---|---|---|\n| X1 Carbon BL-P001, X1 BL-P002, X1E C13 | flat fields; the recorded X1C (fw 01.09.00.01) also sends the device tree and is read from it | one nozzle: flat ams_mapping (unit*4+slot, AMS HT = unit id) plus ams_mapping2; bed leveling and flow calibration on/off (\"auto\" is sent as on); nozzle_offset_cali 0; external spool as 255; url ftp://<name> | micro SD card; upload to the root | RTSPS (port 322), address from ipcam.rtsp_url | status S for BL-P001 only (BL-P002, C13: A); mapping and calibration choices U; url, 255, SD card C; camera U+S |\n| P1P C11, P1S C12 | flat; partial reports merged | as X1, flow calibration always off; P1P without chamber temperature | micro SD card | JPEG pictures over TLS (port 6000) | status S for C11 (C12: only a hand-written report in a unit test); merge rules U, real partial reports A; flow, chamber, camera, \"sdcard/\" folder U; url C |\n| A1 mini N1, A1 N2S | flat; AMS lite | as X1 (flow calibration on/off); no chamber sensor, aux fan, chamber fan | micro SD card | JPEG (port 6000) | status S for N2S (N1: A); the rest U; url C |\n| H2D O1D, H2D Pro O1E | device tree, two extruders | the existing H2D command, unchanged; nozzle offset calibration offered | USB stick | RTSPS | status S (both); command: existing tests + U; USB: C for H2D, A for H2D Pro; camera S |\n| H2S O1S, P2S N7 | device tree, one extruder | one nozzle; bed leveling and flow calibration on/off/auto; nozzle_offset_cali 0 | USB (assumed from the H2D) | RTSPS | status S; calibration U; storage A; camera S |\n| X2D N6 | device tree, two extruders; reports plate_idx/plate_cnt | as H2D | USB (assumed) | RTSPS | status S; command U; storage A |\n| H2C O1C2 (and O1C) | device tree, two extruders, hotend rack | as H2D; no nozzle_mapping is sent | USB (assumed) | RTSPS | status S; rack bit U; command U except the missing nozzle mapping (open issue) |\n| A2L N9 | device tree, one extruder; AMS lite with unit id 16 | one nozzle; flat number 24+slot; on/off/auto | micro SD card | JPEG (port 6000) | status S; number U (one community sender uses 0..3); storage, camera U |\n| H3C N10, P3C N11 | device tree, one extruder with a rack of 9 / 7 hotends; built-in AMS (unit 32 / 36); further inlets 253..247 | flat numbers 28+slot (H3C), 37+slot (P3C); inlets keep their id; nozzle offset calibration offered; no nozzle_mapping | USB (the samples report a storage named \"usb\") | RTSPS | status S; numbering, calibration U; storage S |\n| unknown code | detected from the report | generic: nozzle count and rack from the report, on/off/auto (on/off for a flat report) | unknown unless reported | from the ipcam fields | tested with MOCK-MISC and constructed reports |\n\nADDITIONAL CHECKS\n- Mutation check on a copy of the module in the scratch directory (the shared tree was not changed): 24 single changes of the main sources, each noticed by at least one test (24 of 24).\n- The unchanged app was compiled against the changed module in the NET tree and its printer-related tests ran: 8 tests, 0 failures (JourneyTest 1, PrinterSyncTest 4, SendSourcesTest 3). This left the git-ignored build directories app/build and engine/build in the NET tree.\n\nNothing was tried on a printer; see \"unverified\".",
+  "files_changed": [
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterModels.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterStatus.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrintJob.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterSession.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/FtpsClient.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/Json.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/Discovery.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/PrinterModelsTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/PrinterSessionStatusTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/FtpsListingTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/FileServerVariantsTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/StatusParserTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/PrintJobTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/RecordedSamplesTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/LanIntegrationTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/JsonTest.kt",
+   "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/SsdpTest.kt"
+  ],
+  "commands_run": [
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-baseline :printerlink:test -PprinterlinkIt=/home/user/Slicy/.work/lan/it.properties -PprinterlinkSamples=/tmp/claude-0/s/909065034985/scratchpad/research/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data --console=plain   (before any change)",
+    "result": "GRADLE OK. 81 tests, 0 failures, 0 errors, 0 skipped (counted from the XML results at that time; equals the @Test count of HEAD: 51 methods plus 15 integration methods run twice)."
+   },
+   {
+    "command": "same command with log name N1-regress (after the changes to the main sources, with the old tests only)",
+    "result": "GRADLE OK. 81 tests, 0 failures."
+   },
+   {
+    "command": "same command with log name N1-tests1 (first run with the new tests, before the last additions)",
+    "result": "GRADLE OK. 190 tests, 0 failures, 0 errors, 0 skipped."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-variants1 :printerlink:test --tests '*FileServerVariantsTest*' --tests '*FtpsListingTest*' --console=plain",
+    "result": "GRADLE OK. 8 tests, 0 failures (FileServerVariantsTest 4, FtpsListingTest 4). No compiler warnings or errors in the log."
+   },
+   {
+    "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mutate.py   (copies printerlink into /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mut, applies one change at a time and runs ':printerlink:test -PprinterlinkSamples=...' through gw2.sh; logs N1-mut-*.log; integration tests are not enabled there)",
+    "result": "Unchanged copy: 194 tests, 0 failed, 42 skipped (the integration tests). 24 mutations, 24 noticed by at least one test, none unnoticed, none failed to compile. Result list: /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mutation-results.txt"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-tests2 :printerlink:test -PprinterlinkIt=/home/user/Slicy/.work/lan/it.properties -PprinterlinkSamples=/tmp/claude-0/s/909065034985/scratchpad/research/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data --console=plain",
+    "result": "GRADLE FAILED: 194 tests completed, 2 failed, both existing session tests: LanIntegrationTest.sessionFollowsThePrinterSendsAFileAndStartsIt[platform] (timed out waiting for the job in the status) and LanIntegrationTest.startWithoutAnyReactionEndsAfterTheWaitingTime[conscrypt] (expected NoAnswer, was Accepted). /home/user/Slicy/.work/lan/mosquitto.log shows a client 'fake-printer' (the client id of app/src/test/.../journey/FakePrinter.kt, i.e. another run's app journey test on the same serial) connected from 1797381882 to 1797381903, inside this run's time on the broker (1797381873 to 1797381921). That fake printer answers every start command, which is what the second failure shows."
+   },
+   {
+    "command": "same command with log name N1-tests3 (no source changed in between; find -newer shows no source file newer than this log)",
+    "result": "GRADLE OK. 194 tests, 0 failures, 0 errors, 0 skipped. DistinguishedNameTest 6, FileServerVariantsTest 4, FtpsListingTest 4, JsonTest 16, LanGuardTest 5, LanIntegrationTest 42, PrintJobTest 26, PrinterModelsTest 10, PrinterSessionStatusTest 5, RecordedSamplesTest 18, SsdpTest 8, StatusParserTest 42, TrustTest 8. Test output: '14 samples checked: A1=N2S, A2L=N9, H2C=O1C2, H2D=O1D, H2DEXTSPOOLACTIVE=O1D, H2DPRO=O1E, H2S=O1S, H3C=N10, MISC=?, P1PNOAMS=C11, P2S=N7, P3C=N11, X1CMULTIAMS=BL-P001, X2D=N6'. No 'fake-printer' client in the broker log during this run."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-app1 :app:testDebugUnitTest --tests 'io.github.madtreasures.slicy.journey.JourneyTest' --tests '*PrinterSyncTest' --tests '*SendSourcesTest' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/N1/shots --console=plain",
+    "result": "GRADLE OK. :app:compileDebugKotlin and :app:compileDebugUnitTestKotlin were executed (not taken from the cache). 8 tests, 0 failures, 0 skipped: JourneyTest.fromAModelFileToTheRunningPrint (adds the stand-in printer, sends and starts a job), PrinterSyncTest 4, SendSourcesTest 3. Screenshots 10-printer.png and 13-send.png looked at: status, AMS slots, external spools and the spool choice are shown as before. The other app tests were not run."
+   },
+   {
+    "command": "cd /home/user/Slicy/.work/nettree && git status --short && git log --oneline -1",
+    "result": "12 modified and 5 untracked files, all under printerlink/; HEAD bb990ff; nothing committed, no stash."
+   },
+   {
+    "command": "git diff -U0 HEAD on the six existing test files, counting removed lines",
+    "result": "0 removed or changed lines in JsonTest, LanIntegrationTest, PrintJobTest, RecordedSamplesTest, SsdpTest, StatusParserTest; only additions."
+   },
+   {
+    "command": "ls /home/user/Slicy/.work/lan/ftp; ps for mosquitto and vsftpd",
+    "result": "Only Wuerfel_20_mm.gcode.3mf, the file every app journey run uploads (it was there before my runs); no file of my tests left. mosquitto (pid 733) and vsftpd (pid 743) running; I did not stop or reconfigure them."
+   }
+  ],
+  "unverified": [
+   "Nothing was tried on a printer. Everything below needs real hardware.",
+   "Start command per family: url form ftp://<name> on every family (bambuddy sends it to all models; ha-bambulab sends file:///sdcard/<name> to X1/P1/A1 and ftp:///<name> to the others; Bambu Studio's own choice is inside its closed network plugin). PrintJob.UrlStyle has the other two forms, no family is switched to them.",
+   "Flat ams_mapping numbers: A2L 24+slot (Bambu Studio DevMapping.cpp) against 0..3 in one community sender; AMS HT = unit id; H3C 28+slot; P3C 37+slot.",
+   "Rack printers (H2C, H3C, P3C): Bambu Studio asks for an automatic nozzle mapping and sends nozzle_mapping with the job; this module does not. Whether a job starts without it is unknown.",
+   "\"auto\" sent as \"on\" for bed leveling and flow calibration on X1/P1/A1; nozzle_offset_cali = 0 on printers without that step; external spool named 255 on all one-nozzle printers; plate numbers above 1 (param = Metadata/plate_<n>.gcode).",
+   "Partial reports of P1/A1: tested only with pieces cut from the recorded full reports and constructed diffs. The merge assumes that a list in a report is always complete (as Bambu Studio's json_diff does).",
+   "flag3 bit 4 as \"commands must be signed\" on printers without the \"fun\" field (ha-bambulab); \"fun\" bit 29 on families other than the H2D.",
+   "Storage: USB for H2D Pro, H2S, H2C, P2S and X2D is assumed from the H2D; the storage state bits (\"aux\" bits 12-13, home_flag bits 8-9) per family.",
+   "File server of real printers: SIZE, the form of LIST answers, RETR with a resumed TLS session, where the print file of a job lies (/, /cache, /model, /data, /data/Metadata are community findings), names with spaces. A job that Bambu Studio put into the internal storage is not on the file server (community: found under /cache on one H2D, not on a P2S and an H2C).",
+   "Download without SIZE support: a transfer that the server cuts off and still answers with 226 cannot be told from a complete file (with SIZE it is noticed; tested with a server inside the test).",
+   "Fan percent from the air duct parts: in the P2S sample the part says 90 while fan_gear gives 56 %; the parser follows Bambu Studio's order (air duct first).",
+   "Tray \"state\" bit 0 as \"spool present\" (community flag; Bambu Studio does not use it). In all 14 samples it agrees with \"a material is named\".",
+   "Camera kinds per model and the form of the reported RTSP address; the camera clients are a later step and were not started.",
+   "SSDP model codes of the newer printers are taken to be Bambu Studio's model_id; only constructed packets were parsed.",
+   "Models without any recorded sample: X1 (BL-P002), X1E (C13), P1S (C12, hand-written report only), A1 mini (N1). They rest on the table.",
+   "Chamber light and speed level (read only): bit positions in \"cfg\" on each family; plate_idx/plate_cnt appear only in the X2D sample, otherwise the plate comes from a gcode_file of the form plate_<n>.gcode.",
+   "FileServerVariantsTest needs the JDK's keytool; without it its 4 tests are skipped (they ran here).",
+   "Of the app's tests only JourneyTest, PrinterSyncTest and SendSourcesTest were run against the changed module; the full app suite, lint and the APK build were not."
+  ],
+  "open_issues": [
+   "Tests on the shared broker can be disturbed by another run that uses the same serial: seen once (N1-tests2, 2 failures in existing session tests while a foreign 'fake-printer' client was connected), gone in the repeat run. The new session tests on the broker have the same weakness. A fix would need separate serials per run in scripts/lan-testserver.sh, which is outside this step.",
+   "Rack printers: no nozzle_mapping / get_auto_nozzle_mapping in the start command (see unverified).",
+   "The H3C and P3C samples have no nozzle with id 0, so diameter and type of the mounted hotend are null in the status (Bambu Studio looks it up the same way). The inlets 253..247 are in PrinterStatus.rackSpools and are not returned by traysForNozzle; the app has to decide whether to offer them.",
+   "Behaviour that changed for the existing app (source compatible, app compiled and its 8 printer tests pass): chamberTemperature is null on printers without a chamber sensor; acceptsLanCommands can now be false on printers without \"fun\" (flag3), and the app then blocks sending as it already does for the H2D; a tray whose \"state\" has bit 0 clear is not loaded even if a material is named; FilamentTray.isExternal is true from id 240 (was 254/255); the SSDP model header is cleaned and cut to 24 characters; Nozzle.flowType is also set for flat reports.",
+   "\"Nozzle fields only where the printer has them\" is implemented as a value, not as a missing field: nozzle_offset_cali is always in the command and is 0 where the printer has no such step. Reason: the H2D command had to stay byte for byte, and bambuddy sends the field with 0 to every model.",
+   "The meaning of \"ftp_folder\": \"sdcard/\" in the P1, A1 and A2L descriptions is unknown (it goes into Bambu Studio's closed plugin); uploads go to the root for every family.",
+   "The skeleton description N8 (serial prefix 35F, no data) is not in the table; such a printer is treated as unknown.",
+   "The mutation check left a copy of the module in /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mut; the app test left app/build and engine/build (git-ignored) in the NET tree."
+  ],
+  "notes_for_next": [
+   "The app still calls the old PrintJob.startCommand(sequenceId, fileName, plateIndex, filamentCount, sources, options, dualNozzle, jobId, urlStyle). For other families and for plates use the new overload: PrintJob.startCommand(sequenceId, fileName, filamentCount, sources, options, printer: PrinterCapabilities, jobId, plateIndex = 1) with printer = session.capabilities.",
+   "PrinterModels: all, find(code), byCode(code) (generic model for unknown codes), byProductName(name), bySerial(serial), displayName(code), generic(code). PrinterModel: the table row; shortName, urlStyle, uploadDirectory.",
+   "PrinterCapabilities: what a start command needs (nozzleCount, nozzleRack, storage, camera, calibration choices, urlStyle, amsKinds); PrinterCapabilities.of(model) before a status exists; PrinterStatus.capabilities and PrinterSession.capabilities afterwards.",
+   "PrinterEndpoint.model (new last parameter, default \"\"): model code from the discovery. Order of trust: what the printer names in its version info, then this code, then the serial prefix.",
+   "PrinterStatus new fields: partFanPercent, auxFanPercent, chamberFanPercent (null where the model has no such fan), activeAmsId, activeSlotId, activeTray, camera (CameraInfo), chamberLight, speedLevel, gcodeFile, plateIndex, plateCount, statusFormat, capabilities, rackSpools, model. externalSpools still holds only 254/255.",
+   "CameraInfo(present, kind, rtspUrl, liveViewDisabled, resolution): rtspUrl is as reported, without user name and password. streamPath gives only the path; a camera client must connect to the address the user set up and take nothing else from the report (the host in it is not checked against LanGuard).",
+   "StatusParser.parse(print, version = null, modelHint = null); mergeReport(base, patch) in Json.kt merges a report into the last known one; PrinterSession does this for every push_status.",
+   "PrinterSession.download(remotePath, target: File, progress(received, total), cancelled): one file from the printer's storage, an incomplete file is removed. listFiles(directory = \"/\"): List<RemoteFile>. fetchPrintFile(target, progress, cancelled): String? fetches the .3mf of the current or last job and returns its path, or null if it is not on the file server.",
+   "FtpsClient.download(path, target: OutputStream, progress, cancelled, expectedSize): Long; list(path): List<RemoteFile> (size null for directories, links and name-only listings; names with control characters are left out); firstExisting(paths): Pair<String, Long>? (throws FtpException 502 if the server does not know SIZE).",
+   "PrintJob.uploadPath(fileName, model), PrintJob.fileUrl(fileName, style), PrintJob.printFileCandidates(jobName, gcodeFile); DiscoveredPrinter.modelName and modelInfo; AmsUnit.KIND_* constants, AmsUnit.name, AmsUnit.trayBit; EXTERNAL_SPOOL_FIRST = 240.",
+   "Decisions: merge rules follow Bambu Studio (arrays replaced as a whole), not the cumulative tray merge of ha-bambulab; url ftp://<name> and upload to the root for every family because one community sender does that on all models and the H2D path stays as it was; \"auto\" becomes \"on\" where Bambu Studio offers only on/off; one-nozzle printers get the external spool as 255, printers with two nozzles or a rack keep 254; fan values are taken from the air duct parts first, as Bambu Studio does.",
+   "Download: after the transfer the size has the last word, because a data connection that broke off looks like the end of the file (bambuddy notes the same on real printers).",
+   "Run the :printerlink integration tests when no app journey test of another run uses the stand-in broker; a failure of a session test with 'Accepted' instead of 'NoAnswer' or a wrong job name points to that (check mosquitto.log for a client 'fake-printer').",
+   "Scratch material: /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mutate.py (mutation check), /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mutation-results.txt, /tmp/claude-0/s/909065034985/scratchpad/agents/N1/count.py (sums the JUnit XML results), /tmp/claude-0/s/909065034985/scratchpad/agents/N1/shots (screenshots of the app journey run)."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "P1S (C12) is treated as having a chamber sensor; Bambu Studio's description says it has none, and the tests lock in the wrong value",
+   "evidence": "PrinterModels.kt:158-162: the C12 row does not pass chamberSensor, so it gets the default true (PrinterModels.kt:101). The source comment at PrinterModels.kt:134 names only \"support_chamber\". PrinterStatus.kt:384 has `chamberTemperature = if (model.chamberSensor) chamber else null`, so a P1S status carries the reported chamber_temper. In Bambu Studio, resources/printers/C12.json:40-41 says `\"support_chamber\": true, \"support_chamber_temp_display\": false`, and C12 is the only description with that key. DevConfig.cpp:11-18 (SupportChamberTempDisplay) uses support_chamber_temp_display when it is present, and StatusPanel.cpp:4751-4756 then shows a blank instead of the value. Two community projects agree: ha-bambulab models.py:375-376 turns CHAMBER_TEMPERATURE on only for h2/h3/p2/x1/x1e/x2, and bambuddy printer_manager.py:113-118 says \"P1P, P1S, A1, and A1Mini do NOT have chamber temp sensors. The 'chamber_temper' value they report is meaningless.\" Three tests lock in the error. StatusParserTest.kt:510 has `assertEquals(5, flat(hint = \"C12\").chamberTemperature)`. PrinterModelsTest.kt:112-113 expects exactly {C11,N1,N2S,N9} without a sensor. PrinterSessionStatusTest.kt:23/51 makes up `\"chamber_temper\":32.0` for a P1S and asserts 32. This contradicts the report's claim that the table values come from the descriptions. Effect: the dashboard of a P1S shows a meaningless chamber temperature.",
+   "suggestion": "Set chamberSensor = false for C12. Rule: use support_chamber_temp_display where the description has it, else support_chamber. Name that rule in the comment at PrinterModels.kt:134. Change the three tests so that a P1S gives null, and cite C12.json:41 there."
+  },
+  {
+   "id": "R2",
+   "severity": "major",
+   "title": "X1 Carbon and X1 announce themselves as \"3DPrinter-X1-Carb\"/\"3DPrinter-X1\"; the module does not recognise these codes, and an unrecognised code also blocks the serial-number fallback",
+   "evidence": "The descriptions name these codes. BL-P001.json:65 has `\"printer_type\": \"3DPrinter-X1-Carbon\"` and BL-P002.json:64 has `\"printer_type\": \"3DPrinter-X1\"`. These are the only 2 of the 18 descriptions whose printer_type differs from model_id (checked over all files). Bambu Studio maps them back in DevConfigUtil.h:246-251 (_parse_printer_type) and applies this to the discovery dev_type (DevManager.cpp:121-154, on_machine_alive) and to the report's printer_type (DeviceManager.cpp:3434-3435). bambuddy database.py:4045-4046 calls them legacy SSDP codes, and our own notes h2d-lan-protocol.md:144-145 list them. The module's aliases at PrinterModels.kt:229 are only `mapOf(\"O2D\" to \"O1E\", \"A11\" to \"N2S\", \"A12\" to \"N1\", \"A04\" to \"N1\")`, so find(\"3DPrinter-X1-Carbon\") returns null. As a result, Discovery.kt:25 (modelName) shows the raw code, and Discovery.kt:28 (modelInfo) returns a generic model (known=false, storage and camera UNKNOWN). PrinterSession.kt:149 has `endpoint.model.ifBlank { PrinterModels.bySerial(endpoint.serial)?.code.orEmpty() }`. Once the app passes the discovery code, as notes_for_next tells it to, any non-blank unknown code hides the serial prefix 00M/00W. session.capabilities (PrinterSession.kt:158) then stays generic until a get_version reply names the product. No test covers this: SsdpTest only feeds codes from the table, and PrinterSessionStatusTest.kt:154-174 only tests a caller code that is known.",
+   "suggestion": "Add the aliases \"3DPrinter-X1-Carbon\" -> BL-P001 and \"3DPrinter-X1\" -> BL-P002 to the table, with the descriptions' printer_type as the evidence. Resolve the hint as `PrinterModels.find(endpoint.model) ?: PrinterModels.bySerial(endpoint.serial)` and keep an unknown code only as display text. Add SsdpTest and PrinterSessionStatusTest cases: an unknown or legacy code combined with a known serial prefix."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "fetchPrintFile returns the first name found in a fixed order (root before /cache) and never checks dates, so an old file can stand in for the job's file",
+   "evidence": "PrintJob.kt:316 has `PRINT_FILE_DIRECTORIES = listOf(\"/\", \"/cache/\", \"/model/\", \"/data/\", \"/data/Metadata/\")`. PrinterSession.kt:505-523 takes `ftp.firstExisting(candidates)`, which is simply the first path that answers SIZE (FtpsClient.kt:104-115), with no date or size comparison. Slicy itself uploads to \"/<name>\" (PrintJob.kt:62) and never deletes those files. A later job with the same name sent from Bambu Studio, the phone app or MakerWorld lies in /cache/ (ha-bambulab models.py:2103-2125). fetchPrintFile then returns the old root file as the file of the current job. ha-bambulab ranks the candidates instead: models.py:2342-2352 says \"Newest wins so an older file in /cache can't beat the job that was just sent\", it prefers /cache when there are no dates, and models.py:2721 searches ['/cache/', '/'].",
+   "suggestion": "Collect every candidate that exists, take dates and sizes from LIST of each directory (or MDTM), and prefer the newest. Without dates, prefer /cache/ over / unless the job number is one that Slicy started itself. Add a FileServerVariantsTest with the same name in / and /cache/."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "The merge differs from Bambu Studio in two places the doc comment does not mention: vir_slot lists are replaced as a whole, and a full report never clears the saved state",
+   "evidence": "The comment at Json.kt:56-64 says \"The rules are those of Bambu Studio\", but mergeReport (Json.kt:65-80) treats only the AMS unit list specially. A vir_slot array is replaced as a whole. Bambu Studio updates each virtual tray by id and never removes one (DevFilaSystem.cpp:1296-1321; DeviceManager.cpp:3796-3818), and ha-bambulab merges vir_slot deltas by id (models.py:5432-5448, \"deltas merge into it\"). A report that carries only the changed entry, e.g. {\"vir_slot\":[{\"id\":\"254\",...}]}, therefore removes 255 from status.externalSpools (PrinterStatus.kt:523-531), and traysForNozzle stops offering that spool until the next full report. Second, PrinterSession.kt:321 also merges \"msg\":0 full reports into the old state. Bambu Studio resets its diff base on msg 0 and on messages without msg (DeviceManager.cpp:2790-2826), but here a key the printer stops sending stays for the whole session. Bambu's own diff sends arrays whole (json_diff.cpp:24-66), so how much this matters depends on the firmware; a recorded msg:1 report of an H2- or X2-series printer would settle it.",
+   "suggestion": "In mergeReport, merge vir_slot entries by id and keep the entries that are not listed, as Bambu Studio does. Start from an empty state when a report has \"msg\":0. Add JsonTest cases (partial vir_slot) and a PrinterSessionStatusTest case (msg 0 after partial reports). Correct the doc comment."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "The P3C \"recorded sample\" is an edited copy of the H3C recording; the report rates its evidence too high",
+   "evidence": "A read-only Python comparison (python3 -I) found that MOCK-P3C.json shares 813 of its 891 leaf values with MOCK-H3C.json. Among them: the extruder's snow 0x2000 (unit 32, which only the H3C has), the same \"mapping\" [65535 x5, 8192], the same device.storage {\"name\":\"usb\",\"total\":\"120111296\",\"used\":\"74952256\"} and the same ipcam tl_external_free_kb 34673280. RecordedSamplesTest.kt:184-186 has to leave MOCK-P3C.json out of the active-slot check for exactly this reason. The report's table still gives the P3C's status format and storage evidence level \"S\" (recorded sample).",
+   "suggestion": "Mark the P3C sample as derived (C/A) in the report and in the test comments. Move the P3C status format, the AMS unit 36 and USB storage to the list of things only hardware can confirm. Do not count it as an independent recording."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "The per-model sample tests are skipped, not failed, when a recording is missing; nothing checks that all twelve are present",
+   "evidence": "RecordedSamplesTest.kt:89-93 has `Assume.assumeTrue(\"the samples do not contain MOCK-$name.json\", file != null)`. allSamples (RecordedSamplesTest.kt:83-87) and recordedReportsCanBeParsed only need at least one file. The step requires 'the recorded samples of all twelve mock files'. If -PprinterlinkSamples points to an updated or different directory with renamed or missing files, up to 13 per-model tests become skips and Gradle still reports success.",
+   "suggestion": "When printerlink.samples is set, assert the expected file set (the twelve required recordings plus H2DEXTSPOOLACTIVE and MISC) and fail on a missing file instead of using Assume. Keep Assume only for the case where the property is not set at all."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "The new list() falls back to an NLST read with no size limit, although LIST is capped at 4 MiB",
+   "evidence": "FtpsClient.kt:140-149: list() calls listNames(path) when no LIST line can be parsed. listNames (FtpsClient.kt:121-129, from v1, newly reachable through list()) does `data.input.copyTo(bytes)` with no limit. readListing (FtpsClient.kt:151-161) stops at MAX_LISTING_BYTES = 4 MiB (FtpsClient.kt:339). A faulty file server, or a directory with very many entries, can fill memory on the phone through the fallback.",
+   "suggestion": "Read NLST through readListing(\"NLST $path\") so the same limit applies, and add a FileServerVariantsTest with an oversized NLST answer."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "PrinterSession.download / fetchPrintFile destroy an existing local target file whenever the download fails (even when the remote file does not exist)",
+   "evidence": "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterSession.kt:471-488: downloadTo opens `target.outputStream()` (truncates) before any byte arrives, then `finally { if (!complete) target.delete() }`. download() (line 462-469) passes `ftp.size(remotePath)`, which returns null for a missing file (FtpsClient.kt:92-96), so the truncation happens before RETR answers 550. Probe ReviewProbeFtps.missingAndExistingTarget against the vsftpd stand-in (192.168.77.1), both TLS providers: \"download(missing) into an existing target -> THROWS FtpException: FTP error 550: 550 Failed to open file.\" followed by \"target after failed download: exists=false length=-1\". The same happens on cancel (TransferCancelledException) and on a size mismatch. In fetchFirst (servers without SIZE, PrinterSession.kt:527-541) every missing candidate truncates and deletes the target, so an earlier fetched copy is gone even when the method finally returns null. The KDoc only promises that an incompletely arrived file is removed.",
+   "suggestion": "Download into a temporary sibling (e.g. File.createTempFile(target.name, \".part\", target.parentFile)) and move it over the target only after success (Files.move with REPLACE_EXISTING is fine at minSdk 28); on failure delete only the temporary file. Permanent test in LanIntegrationTest (both TLS variants): write \"old\" into target, call session.download(\"/no-such.3mf\", target) and expect FtpException 550 with target still containing \"old\"; repeat with cancelled = { true } on an existing remote file, and with fetchPrintFile against FileServerVariantsTest's server without SIZE."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "FtpsClient.download only cleans up after IOException: a throwing progress/cancelled callback leaks the data socket and leaves the control connection mid-transfer",
+   "evidence": "FtpsClient.kt:181-224: the read loop calls cancelled() and progress(received) and has only `} catch (e: IOException) { failure = e }` (line 206); any other exception (e.g. the CancellationException thrown by coroutine ensureActive(), an IllegalStateException) skips data.abort()/close and the reply read. Probe ReviewProbeFtps.interrupted: \"client.download whose progress callback throws IllegalStateException -> THROWS IllegalStateException: boom\", then on the same client \"size -> THROWS SocketTimeoutException: Read timed out [30030 ms]\" and \"download -> SocketTimeoutException [30027 ms]\" (same with Conscrypt). Through PrinterSession.download the control connection is closed by use{}, but the TLS data socket stays open until garbage collection. The upload loop has had the same pattern since 1.0.0 (base FtpsClient.kt:140), so that part is pre-existing; the download code is new in this step.",
+   "suggestion": "Clean up on every exit: catch Throwable (or use try/finally with a completed flag), call data.abort(), consume the server reply with runCatching { readReply() }, then rethrow; do the same in upload. Test: progress = { throw IllegalStateException() } against an existing file, then ftp.size(existing) on the same client must answer within a second."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "A local write failure (phone storage full) is reported as FTP error 426 from the printer",
+   "evidence": "FtpsClient.kt:206-216: target.write is inside the same try as the network read; on failure the client aborts, reads the server answer and throws `FtpException(answer.code, answer.text).apply { initCause(failure) }`. Probe: \"client.download into a stream that fails after 300 kB -> THROWS FtpException: FTP error 426: 426 Failure writing network stream. cause=IOException: No space left on device\". Callers that map FtpException codes to printer-side messages would show a printer or network problem for a full phone.",
+   "suggestion": "Wrap target.write in its own try. On a local IOException, abort the data connection, consume the reply, then rethrow the local exception (or a dedicated LocalWriteException). Test with an OutputStream that throws after N bytes, and assert the exception type and message."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "Legacy X1 discovery names are not recognised, and an unknown discovery code disables the serial-prefix fallback",
+   "evidence": "PrinterModels.kt:229: aliases = O2D, A11, A12, A04 only. Bambu Studio maps \"3DPrinter-X1\" to BL-P002 and \"3DPrinter-X1-Carbon\" to BL-P001 for the discovery dev_type (DevConfigUtil.h:250-251, used at DevManager.cpp:154), and resources/printers/BL-P001.json:65 has \"printer_type\": \"3DPrinter-X1-Carbon\" (also research note h2d-lan-protocol.md:144-145). PrinterSession.kt:149 `endpoint.model.ifBlank { PrinterModels.bySerial(endpoint.serial)?.code.orEmpty() }` uses the serial prefix only for a blank code. Probe ReviewProbeModels: find('3DPrinter-X1-Carbon') -> null, modelName shows the raw string, known=false. A session with that code and serial 00M...: capabilities stay generic (storage/camera UNKNOWN, bed/flow ON_OFF_AUTO), and a start command built before get_version sends auto_bed_leveling=2 and extrude_cali_flag=2 to an X1, which offers only on/off. It is corrected only after get_version names the product. Counter-evidence: bambuddy CHANGELOG.md:2810 says printers advertise BL-P001/BL-P002, so this may only affect older firmware. A real X1 SSDP capture would settle it.",
+   "suggestion": "Add the aliases \"3DPrinter-X1-Carbon\" -> BL-P001 and \"3DPrinter-X1\" -> BL-P002. In PrinterSession, use PrinterModels.find(endpoint.model)?.code ?: PrinterModels.bySerial(endpoint.serial)?.code ?: endpoint.model, so that a known serial prefix wins over an unknown discovery code. Add cases to PrinterModelsTest and SsdpTest (packet with DevModel 3DPrinter-X1-Carbon -> modelName \"Bambu Lab X1 Carbon\")."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "The nozzle count comes from whatever the merged report happens to contain: a partial first report turns an H2D into a one-nozzle printer and remaps the left external spool",
+   "evidence": "PrinterStatus.kt:319 picks DEVICE_TREE only when device.extruder.info is non-empty and otherwise FLAT when nozzle_temper is present. Line 341: `val nozzleCount = if (nozzles.isNotEmpty()) nozzles.size else model.nozzleCount`, even for known models. PrinterSession.kt:158 uses the report's capabilities as soon as statusFormat != UNKNOWN. Probe ReviewProbePartial.firstMessageIsPartial: a new H2D session (serial 0940000000000001) whose first message is {\"print\":{\"nozzle_temper\":79,\"nozzle_target_temper\":0,\"command\":\"push_status\",\"msg\":1}} gives statusFormat FLAT, capabilities nozzleCount=1, isDualNozzle=false. PrintJob.startCommand(..., mapOf(0 to FilamentSource(254,0)), ..., session.capabilities) then yields ams_mapping2 [{\"ams_id\":255,\"slot_id\":0}], so the left external spool becomes the right one until a full report arrives. Every recorded H2D/H2S/X2D/H2C full report also carries the flat nozzle_temper, so a diff with only that key is plausible. A diff with one element in device.extruder.info has the same effect (probe h2dDeltas [3]: caps n=1, dual=false). Bambu Studio reads the extruder count from device.extruder.state bits 0-3 (DevExtruderSystem.cpp:410) and uses the device tree only when cfg/fun/aux/stat are present (DeviceManager.cpp:4772-4780).",
+   "suggestion": "Take the count from device.extruder.state bits 0-3 when present. For known models, never lower the table's nozzle count because of a FLAT or partial report. Alternatively, keep the table capabilities until a report without \"msg\" or with \"msg\":0 has been merged. Add a PrinterSessionStatusTest that feeds the message above to an H2D session and expects isDualNozzle=true and 254 kept in ams_mapping2."
+  },
+  {
+   "id": "T6",
+   "severity": "minor",
+   "title": "The flow-calibration choice of flat-report printers (X1/A1, unknown flat models) ignores the printer's report",
+   "evidence": "PrinterStatus.kt:357-360: the report is consulted only when the four bit fields exist (fun bit 7); otherwise the table (known models) or ON_OFF (FLAT) decides. Bambu Studio sets is_support_pa_calibration from home_flag bit 16 for these printers (DeviceManager.cpp:1133; the P series is forced off at :1134). This misses step item 1, \"Wherever the live status tells, the status wins over the table\". Line 359 (`bitFields && model.flowCalibration == CalibrationChoice.NONE -> CalibrationChoice.ON_OFF`) is unreachable: only P1 rows have NONE, and they return at line 357. All 14 samples have the bit set, so the samples cannot show the gap.",
+   "suggestion": "For FLAT reports that contain home_flag, return NONE when bit 16 is clear, before falling back to the table; remove the dead branch. Add a StatusParserTest with an A1 report whose home_flag has bit 16 cleared (expect NONE and flow_cali=false/extrude_cali_flag=0 in the start command)."
+  },
+  {
+   "id": "T7",
+   "severity": "minor",
+   "title": "Credentials are not removed from the reported camera address when it has a leading space or no \"//\"",
+   "evidence": "PrinterStatus.kt:162: `Regex(\"\"\"^([a-z][a-z0-9+.-]*://)[^/?#]*@\"\"\", IGNORE_CASE)` is anchored at the first character. Line 638 passes everything else through unchanged. Probe ReviewProbePartial.malformedInput: rtsp_url \" rtsps://u:p@h/s\" -> CameraInfo.rtspUrl \" rtsps://u:p@h/s\" (user and password kept); \"rtsps:u:p@h/s\" kept verbatim. The report's notes_for_next promise rtspUrl \"without user name and password\", and BRIEF section 2 forbids displaying access codes. Printers normally report the address without credentials, so this is unlikely to occur.",
+   "suggestion": "Trim the value first. If what remains does not parse as scheme://host[:port]/path, or still contains '@' before the path, return \"\" (or only the path) instead of the raw text. Add both inputs to StatusParserTest.cameraAddressIsReducedToWhatAClientMayUse."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Confirmed. C12.json:40-41 has support_chamber true and support_chamber_temp_display false, and DevConfig.cpp SupportChamberTempDisplay uses the second key when it is present. The P1S row now has chamberSensor = false, and the table comment states the rule: support_chamber_temp_display where present, else support_chamber. The three tests that locked in the error now expect null and cite C12.json: StatusParserTest.chamberTemperatureOnlyWhereItIsMeasured (also checked through the product name 'Bambu Lab P1S'; X1E stays measured), PrinterModelsTest.chamberAndFans ({C11,C12,N1,N2S,N9}) and the P1S report in PrinterSessionStatusTest. Undoing the fix fails exactly these 3 tests."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Confirmed (BL-P001.json:65, BL-P002.json:64 printer_type; DevConfigUtil.h:246-251; DevManager.cpp falls back to the serial number). Added the aliases '3DPrinter-X1-Carbon'->BL-P001 and '3DPrinter-X1'->BL-P002. New PrinterModels.resolve(code, serial) = find(code) ?: bySerial(serial) ?: generic(code). It is used for the session's model hint and for DiscoveredPrinter.modelInfo/modelName, so an unknown non-blank code no longer hides the serial prefix; it stays only as display text when nothing is known. New tests: PrinterModelsTest (aliases, announcedCodeAndSerialNumberTogether), SsdpTest.theX1AnnounceTheTypeOfTheirDescription and .serialNumberTellsTheModelWhenTheCodeIsUnknown, and PrinterSessionStatusTest.codeThatIsNotInTheTableDoesNotHideTheSerialNumber (an X1 start command built before the first report sends auto_bed_leveling=1 and extrude_cali_flag=1, not 2). SsdpTest.unknownModelCodeIsShownAsItIs (a test from this step) now uses an unknown serial prefix, because with the H2D serial it now correctly resolves to the H2D. Undoing either half is caught by 3-4 tests."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "Confirmed. fetchPrintFile now chooses in this order: (1) the file this session uploaded for the reported job number wins; startPrint remembers job number -> upload path of the command's 'file' for the last 16 jobs. (2) Otherwise every existing candidate is collected (new FtpsClient.existing, using SIZE). If several exist, their times come from LIST of each directory (new FtpsClient.modificationTimes reads the 'MMM dd HH:mm' and 'MMM dd  yyyy' forms; a date without a year takes the latest year not more than 31 days ahead) and the newest wins. (3) If any time is missing, or two times are equal, /cache wins. (4) On servers without SIZE, the order for trying RETR one path after another is: own file, then /cache, then the rest. MDTM is not used because there is no printer evidence for it. Tests: FileServerVariantsTest.theNewestFileThatFitsTheJobIsFetched, .fileOfAJobThisSessionStartedWins and .printFileIsFetchedFromAServerThatDoesNotKnowSizes (expected RETR order updated: /cache first); FtpsListingTest.timesOfTheEntries; and against vsftpd with both TLS providers LanIntegrationTest.sessionFetchesThePrintFileOfTheJob (same name in / and /cache, file times set both ways; replaces the old 'root found first' assertion), .printFileOfAJobThisSessionStartedIsTheOneItSent and .ftpsListsWhenFilesWereChanged. Each of the 4 ranking rules, when undone, fails a test."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "vir_slot half: confirmed and fixed. mergeReport now merges vir_slot entries by id: a listed entry is replaced as a whole, unlisted entries stay, none is removed. This is what DevFilaSystem.cpp ParseVirtualTrayInfos and DeviceManager.cpp:3796 do. Tests: JsonTest.inletsAreMergedByTheirNumber and PrinterSessionStatusTest.externalSpoolsAreMergedByTheirNumber (255 stays and is still offered for the right nozzle). msg-0 half: REJECTED with evidence. On msg 0 (and on messages without msg), Bambu Studio only resets the base of its JSON diff (DeviceManager.cpp:2790-2797, 2819-2825). The state it shows lives in MachineObject, which changes a field only when the report contains it (e.g. DeviceManager.cpp:3418 gcode_state, 3429 subtask_name, 3602 lights_report, 3796 vir_slot). So values that a full report leaves out keep their last value in Bambu Studio too, and starting from an empty state here would drop values that Bambu Studio keeps. Corrected the mergeReport doc comment to describe both points; PrinterSessionStatusTest.completeReportKeepsWhatItLeavesOut locks this decision."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "Confirmed (813 of 891 leaf values are the same as in MOCK-H3C, including extruder snow 0x2000 of unit 32, storage usb 120111296/74952256 and tl_external_free_kb 34673280). The P3C file is now marked as derived from the H3C recording in RecordedSamplesTest (class comment, a comment on the P3C test, the active-slot exception), in the model table comment (P3C USB is now listed as assumed) and in the AmsUnit.KIND_AMS_3P doc. Corrected evidence levels: the P3C status format, AMS unit id 36 and USB storage are assumptions that only hardware can confirm. The slot numbers from 37 remain upstream evidence (DevMapping.cpp:204, DevFilaSystem.cpp:371; DevDryer.cpp:17 pairs N11 with the AMS-3P type). The P3C file no longer counts as an independent recording."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "Confirmed. When -PprinterlinkSamples is set, sample() now fails with assertNotNull instead of skipping through Assume. The new test RecordedSamplesTest.everyExpectedRecordingIsThere requires all 14 expected files (the 12 required ones plus H2DEXTSPOOLACTIVE and MISC) and checks that each contains a report. Assume remains only for the case where the property is not set. Checked with a copy of the samples without MOCK-P2S.json: 2 failures (everyExpectedRecordingIsThere, p2sWhilePrinting), no skips."
+     },
+     {
+      "id": "R7",
+      "status": "fixed",
+      "note": "Confirmed. listNames now reads through readListing, so the 4 MiB limit applies to NLST too. When the limit is reached, readListing drops the data connection and reads the server's answer (before, that answer was left unread), so the control connection stays usable. Test: FileServerVariantsTest.overlongListingsAreRefusedAndTheConnectionStaysUsable (a 6 MB NLST answer, reached both through the list() fallback and through listNames; SIZE answers afterwards). Undoing either part fails it."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Confirmed. A download now goes into a temporary '<name>.download-*.part' file next to the target. Only when it is complete does it replace the target, via Files.move with ATOMIC_MOVE (falling back to REPLACE_EXISTING; API 26+, so fine at minSdk 28). On failure or cancel only the part file is deleted. fetchPrintFile and fetchFirst use the same code, so an earlier copy survives a search that finds nothing. Tests: LanIntegrationTest.sessionReadsFilesOfThePrinter (a target holding 'old' is kept after a 550 and after a cancel, is replaced after a successful download, and no part files remain), LanIntegrationTest.sessionFetchesThePrintFileOfTheJob (a cancel keeps the file fetched before) and FileServerVariantsTest.printFileIsFetchedFromAServerThatDoesNotKnowSizes (a search without SIZE that finds nothing keeps 'old'). Undoing the fix fails 4 tests."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Confirmed. download, upload and readListing now clean up on every way out: anything thrown on this side (callbacks, target, source) is caught, the data connection is aborted, the server's answer is read (new abortTransfer), a partial upload is deleted, and then the original exception is rethrown. Tests: FileServerVariantsTest.exceptionOfACallbackDoesNotLeaveTheTransferOpen (progress and cancelled callbacks throw; SIZE answers right after, the whole test takes under 10 s), and against vsftpd with both TLS providers LanIntegrationTest.ftpsDownloadThatFailsOnThisSideLeavesTheConnectionUsable and .ftpsUploadThatFailsOnThisSideLeavesTheConnectionUsable. Undoing the download part is caught by the in-test server test; undoing the upload part is caught by the 2 integration runs."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Confirmed. Errors of the target stream (and of the upload's source) are now rethrown unchanged after cleanup; only network read and write errors are mapped to the server's 4xx answer. Tests: FileServerVariantsTest.fullStorageOnThisSideIsNotAnErrorOfThePrinter (32 MiB, so that the server notices the broken transfer and objects to it; with 2 MB the server had already sent everything and answered 226, so the first mutation run did not notice the undone fix), plus the vsftpd tests named under T2, which expect IOException('No space left on device' / 'the file is gone') and not FtpException. Undoing the fix is now caught by both."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Same cause as R2 and fixed together: aliases plus PrinterModels.resolve, where a known code wins, then the serial prefix, then the code as it is, in both the session and the discovery. SsdpTest checks that a packet with DevModel 3DPrinter-X1-Carbon gives modelName 'Bambu Lab X1 Carbon' and modelInfo BL-P001, also with an unknown serial prefix. bambuddy's counter-evidence is noted: this may only matter for older firmware, and the aliases cost nothing otherwise."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "Confirmed (DevExtruderSystem.cpp ParseV2_0 takes the count only from device.extruder.state). The nozzle count now comes from bits 0-3 of the extruder state (at most 2, and 1 when the printer reports more than two inlets of its own, as Bambu Studio does). Without the state, a known model keeps its table value, and only an unknown model uses the extruders or flat fields it reports. Tests: StatusParserTest.numberOfNozzlesComesFromTheExtruderState; StatusParserTest.theReportWinsOverTheModelTable (a test from this step, rewritten: a flat H2D report now keeps 2 nozzles, and one nozzle now comes from state 1); PrinterSessionStatusTest.partialFirstReportDoesNotTakeANozzleAway (the reviewer's first message gives isDualNozzle true and keeps 254 in ams_mapping2, also after a diff that lists one extruder)."
+     },
+     {
+      "id": "T6",
+      "status": "fixed",
+      "note": "Confirmed (DeviceManager.cpp parse_home_flag uses bit 16; P1 is forced off; fun bit 7, read later, wins). Reports without the four bit fields now use bit 16 of home_flag, with signed values handled. A clear bit gives NONE for known and unknown models. The unreachable branch was removed. Test: StatusParserTest.flowCalibrationOfPrintersWithoutTheBitFieldsFollowsTheirHomeFlag. It covers A1, X1, A1 mini and an unknown flat-report model, and checks the start command (flow_cali=false and extrude_cali_flag=0 when the printer cannot calibrate, true and 1 when it can). P1 stays NONE and the H2D still follows fun bit 7. All 14 samples have the bit set, so their results are unchanged."
+     },
+     {
+      "id": "T7",
+      "status": "fixed",
+      "note": "Confirmed. withoutCredentials now trims the value. Anything that is not scheme://authority[path] becomes '' ('disable' is kept), and user:password@ is removed from the authority. New assertions in StatusParserTest.cameraAddressIsReducedToWhatAClientMayUse: leading and trailing spaces, tab and CRLF, 'rtsps:u:p@h/s', 'u:p@h/s', '//u:p@h/s', 'rtsps:/u:p@h/s', '**REDACTED**', ' disable'. Undoing either part fails the test. Side effect: the redacted addresses in the recorded samples now give rtspUrl ''."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterModels.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterStatus.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrinterSession.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/FtpsClient.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/Json.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/Discovery.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/main/kotlin/io/github/madtreasures/slicy/printerlink/PrintJob.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/StatusParserTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/PrinterModelsTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/PrinterSessionStatusTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/JsonTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/SsdpTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/RecordedSamplesTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/FileServerVariantsTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/FtpsListingTest.kt",
+     "/home/user/Slicy/.work/nettree/printerlink/src/test/kotlin/io/github/madtreasures/slicy/printerlink/LanIntegrationTest.kt"
+    ],
+    "commands_run": [
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-fix-compile :printerlink:compileKotlin --console=plain",
+      "result": "GRADLE OK, no compiler errors or warnings."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-fix-compiletest :printerlink:compileTestKotlin --console=plain (twice)",
+      "result": "First attempt failed: a compile error in one of my new JsonTest lines (sorted() on List<String?>). Fixed with mapNotNull; second attempt GRADLE OK."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-fix1 :printerlink:test -PprinterlinkIt=/home/user/Slicy/.work/lan/it.properties -PprinterlinkSamples=/tmp/claude-0/s/909065034985/scratchpad/research/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data --console=plain",
+      "result": "GRADLE OK: 216 tests, 0 failures, 0 errors, 0 skipped. This run was before the upload-failure test and the in-test-server write-error test were added."
+     },
+     {
+      "command": "same command, log N1-fix2",
+      "result": "GRADLE OK: 219 tests, 0 failures, 0 errors, 0 skipped."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/N1/fix/mutate_fixes.py (undoes each fix in the scratch copy /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mut and runs the tests there; the shared tree is not touched), then the same script with 'T3 T6' after two corrections",
+      "result": "Unchanged copy: 219 tests, 0 failed (the 50 integration tests are skipped there). First pass: 2 mutations not usable. T3 was NOT noticed: the in-test file was only 2 MB, so the server had already sent everything and answered 226; the test file was enlarged to 32 MiB. The T6 mutation did not compile; the mutation text was corrected. After that, all 21 undone fixes are noticed by at least one test (R1, R2 x2, R3 x4, R4, R7 x2, T1, T2, T3, T5 x2, T6, T7 x2 by unit tests; T3b and T2-upload by the vsftpd integration tests, both TLS providers). Results: /tmp/claude-0/s/909065034985/scratchpad/agents/N1/fix/mutation-results-fixes.txt and /tmp/claude-0/s/909065034985/scratchpad/agents/N1/fix/mutate_fixes.out"
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /tmp/claude-0/s/909065034985/scratchpad/agents/N1/mut N1-fixmut-R6-missing-sample :printerlink:test -PprinterlinkSamples=<copy of the samples without MOCK-P2S.json> --tests '*RecordedSamplesTest*' --console=plain",
+      "result": "GRADLE FAILED as intended: 19 tests, 2 failures (everyExpectedRecordingIsThere: 'missing ... [MOCK-P2S.json]'; p2sWhilePrinting: 'do not contain MOCK-P2S.json'), 0 skipped."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-app2 :app:testDebugUnitTest --tests 'io.github.madtreasures.slicy.journey.JourneyTest' --tests '*PrinterSyncTest' --tests '*SendSourcesTest' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/N1/shots --console=plain",
+      "result": "GRADLE OK. :app:compileDebugKotlin and :app:compileDebugUnitTestKotlin were executed against the changed module. 8 tests, 0 failures (JourneyTest 1, PrinterSyncTest 4, SendSourcesTest 3). The rest of the app suite, lint and the APK build were not run."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-fix3 :printerlink:test -PprinterlinkIt=/home/user/Slicy/.work/lan/it.properties -PprinterlinkSamples=/tmp/claude-0/s/909065034985/scratchpad/research/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data --console=plain   (final run, no source changed afterwards)",
+      "result": "GRADLE OK: 219 tests, 0 failures, 0 errors, 0 skipped. DistinguishedNameTest 6, FileServerVariantsTest 9, FtpsListingTest 5, JsonTest 17, LanGuardTest 5, LanIntegrationTest 50 (25 methods x JDK TLS and Conscrypt, against mosquitto and vsftpd), PrintJobTest 26, PrinterModelsTest 11, PrinterSessionStatusTest 9, RecordedSamplesTest 19 (all 14 MOCK files present and checked), SsdpTest 10, StatusParserTest 44, TrustTest 8. No compiler warnings."
+     },
+     {
+      "command": "git diff -U0 bb990ff on the six test files that existed at the step base; git status --short; ls /home/user/Slicy/.work/lan/ftp",
+      "result": "0 removed or changed lines in JsonTest, LanIntegrationTest, PrintJobTest, RecordedSamplesTest, SsdpTest and StatusParserTest compared with the base. Assertions I changed are all in tests added in this step: C12 chamber in 3 tests (R1), the flat H2D case in theReportWinsOverTheModelTable (T5), the serial of unknownModelCodeIsShownAsItIs (R2), the RETR order in printFileIsFetchedFromAServerThatDoesNotKnowSizes and 'root first' / 'target deleted after cancel' in sessionFetchesThePrintFileOfTheJob (R3/T1). Only printerlink/ files are changed, HEAD is still bb990ff, nothing committed. The FTP root holds only the app journey's Wuerfel_20_mm.gcode.3mf; no test file or directory was left."
+     }
+    ],
+    "open_issues": [
+     "Nothing was tried on a printer. Assumed from community software, not seen on a printer: the LIST format with times ('ls -l' form, as community software reads it) and SIZE. Times are only exact to the minute; equal times go to /cache.",
+     "The memory of 'jobs this session started' (last 16) lives in the PrinterSession object. After the app creates a new session (for example after a restart), fetchPrintFile goes by file times and then by /cache.",
+     "If a directory listing breaks off (for example above 4 MiB), there are no times for that directory. A server that requires TLS session reuse may then refuse the next data connection on the same control connection (FtpsClient's own doc says to use a new client after a failed transfer). fetchPrintFile would then throw instead of returning a wrong file.",
+     "A '<name>.download-*.part' file can stay next to the target if the process dies during a download.",
+     "P3C (R5): the status format, AMS unit id 36 and USB storage come only from a recording that is an edited copy of the H3C one. They are assumptions until a real P3C report exists. The implementer's per-family table should be read with these evidence levels lowered.",
+     "R4 decision: a complete report ('msg':0) is merged like any other, as Bambu Studio's MachineObject keeps values a full report omits. A key that a firmware stops sending stays until the session ends, the same as in Bambu Studio.",
+     "Changes in behaviour the app sees (the app is unchanged, compiles, and its 8 printer tests pass): CameraInfo.rtspUrl is '' for values that are not an address; for known models the nozzle count no longer follows the flat fields or a partial extruder list; DiscoveredPrinter.modelName/modelInfo and the session's model come from the serial number when the announced code is unknown.",
+     "Tests on the shared broker can still be disturbed by another run that uses the same serial (seen once before this fix round; not in N1-fix1..3). A fix needs separate serials per run in scripts/lan-testserver.sh, which is outside this step.",
+     "Earlier open issues of the step that were not part of these findings remain: no nozzle_mapping for rack printers, and the url/flat-number variants per family can only be confirmed on hardware."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "PrinterModels.kt: the C12 row now has chamberSensor = false, and the table comment states the rule (support_chamber_temp_display where present, else support_chamber). The upstream sources confirm the cited lines: C12.json:40-41 has support_chamber true and support_chamber_temp_display false, C12 is the only description with that key, and DevConfig.cpp has SupportChamberTempDisplay. Probe (log N1-verify-probe1): chamber for C12=null, C11=null, BL-P001=5, C13=5, O1D=5, unknown=5. Product name 'Bambu Lab P1S' gives null, and a P1S session (serial 01P...) with chamber_temper 31 gives null. Mutation in a scratch copy (P1S sensor switched back on) fails 3 tests: PrinterModelsTest.chamberAndFans, PrinterSessionStatusTest.partialReportsOfTheP1SeriesAreMergedIntoTheLastKnownState and StatusParserTest.chamberTemperatureOnlyWhereItIsMeasured."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "New aliases '3DPrinter-X1-Carbon'->BL-P001 and '3DPrinter-X1'->BL-P002, matching DevConfigUtil.h _parse_printer_type. New PrinterModels.resolve(code, serial) = find(code) ?: bySerial(serial) ?: generic(code), used for PrinterSession's model hint and for Discovery modelInfo/modelName. Probe (N1-verify-probe1, SSDP packet plus session): '3DPrinter-X1-Carbon' with 00M gives modelName 'Bambu Lab X1 Carbon', modelInfo BL-P001, session BL-P001 and a start command with auto_bed_leveling=1 and extrude_cali_flag=1. Unknown 'Q9Z' with 00M gives BL-P001, with 01P gives C12 (flow 0), and with ZZZ stays generic 'Q9Z' (2/2). A known code still wins (N7 with a P1S serial gives N7). Mutations: discovery ignoring the serial fails SsdpTest.serialNumberTellsTheModelWhenTheCodeIsUnknown; the session ignoring the serial for an unknown code fails 2 tests."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "PrinterSession.fetchPrintFile/choosePrintFile now picks in this order: the file this session uploaded for the job number (startedJobs, 16 entries, filled in startPrint from the command's 'file'); otherwise all existing candidates (FtpsClient.existing), ranked by LIST times with the newest winning; with a time missing or equal times, /cache wins; without SIZE, the RETR order is own file, then /cache, then the rest. Probe against vsftpd with both TLS providers (N1-verify-probe2): root older than cache gives /cache; root newer gives root; same minute gives /cache; year-form dates are ranked correctly; own job via startPrint gives the own root file over a newer cache copy. Nothing was left on the server. The new FileServerVariantsTest, FtpsListingTest and LanIntegrationTest cases pass. Mutation 'first existing candidate, no times' fails FileServerVariantsTest.theNewestFileThatFitsTheJobIsFetched."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "vir_slot half fixed: Json.kt mergeReport keeps old entries whose id is not listed and appends the listed ones; an entry without an id does not pile up. Probe (N1-verify-probe1): a partial 254 report keeps 255; a numeric id matches a string id; an empty list removes nothing; a non-list value is replaced; the AMS merge is unchanged. JsonTest.inletsAreMergedByTheirNumber and PrinterSessionStatusTest.externalSpoolsAreMergedByTheirNumber pass. The rejection of the msg-0 half holds. In Bambu Studio, DeviceManager.cpp:2790-2826 only resets the JSON-diff base on msg 0 or a missing msg. MachineObject fields change only when the report names them (e.g. :3418 gcode_state, :3429, :3796 vir_slot), and ParseVirtualTrayInfos never removes an entry (only MachineObject::reset does). So keeping omitted keys matches Bambu Studio. The doc comment was corrected, and PrinterSessionStatusTest.completeReportKeepsWhatItLeavesOut locks this behaviour."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "Read in the tree: the RecordedSamplesTest class comment, the P3C test comment and the active-slot exception now call MOCK-P3C an edited copy of the H3C recording. The PrinterModels table comment lists P3C USB as assumed, and the AmsUnit KIND_AMS_3P doc says unit 36 comes only from that copy. The engineer's open_issues lowers the P3C status format, unit 36 and USB to hardware-only assumptions. Caveat for the orchestrator: the step report /tmp/claude-0/s/909065034985/scratchpad/brief/reports/N1.json (written 07:40, before this fix round, outside printerlink/**) still rates 'H3C N10, P3C N11 ... status S ... storage S'. It has to be read with the lowered levels from this round's open_issues."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "RecordedSamplesTest.sample() now uses assertNotNull when -PprinterlinkSamples is set, and the new everyExpectedRecordingIsThere test requires all 14 files. Assume is used only when the property is not set. My check (N1-verify-r6) used a copy of the samples without MOCK-X2D.json (/tmp/claude-0/s/909065034985/scratchpad/agents/N1/verify/samples-without-x2d). Gradle FAILED as intended: 19 tests, 2 failed (x2dPrintingPlateThreeOfFour: 'do not contain MOCK-X2D.json'; everyExpectedRecordingIsThere: 'missing ... [MOCK-X2D.json]'), 0 skipped."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "FtpsClient.listNames now goes through readListing('NLST ...'), so the 4 MiB MAX_LISTING_BYTES limit applies. When the limit is reached, readListing aborts the transfer and consumes the server's answer (abortTransfer) before it throws 'Directory listing too long'. FileServerVariantsTest.overlongListingsAreRefusedAndTheConnectionStaysUsable sends a 6 MB NLST answer both through the list() fallback and through listNames, then checks that SIZE still answers. The test passes in the full run."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "PrinterSession.downloadTo now writes to File.createTempFile(name + '.download-', '.part', same directory). Only after a complete download does it move the part file over the target (Files.move with ATOMIC_MOVE, falling back to REPLACE_EXISTING); otherwise it deletes only the part file. The reviewer's own probe re-run on the fixed code (N1-verify-probe3, both TLS providers): 'download(missing) into an existing target -> FtpException 550', then 'target after failed download: exists=true length=36' (before the fix: exists=false). My probe (N1-verify-probe2): a target holding 'old' is kept after a 550, after an immediate cancel, after a cancel following 3 blocks and after a throwing progress callback; it is replaced correctly on success; no .part files remain. Mutation 'target deleted on failure' fails FileServerVariantsTest.printFileIsFetchedFromAServerThatDoesNotKnowSizes, and the LanIntegrationTest cases cover the vsftpd side."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "download, upload and readListing catch Throwable, abort the data connection, consume the reply (abortTransfer) and rethrow the original exception. Probe (N1-verify-probe2, both TLS providers): a progress callback throwing IllegalStateException is rethrown, SIZE on the same client answers in 0-2 ms and a full download on the same client works again. A cancelled() callback throwing CancellationException is rethrown and SIZE answers. The reviewer's probe re-run (N1-verify-probe3) no longer shows the 30 s SocketTimeouts. The upload half is covered by LanIntegrationTest.ftpsUploadThatFailsOnThisSideLeavesTheConnectionUsable, which runs only with -PprinterlinkIt. A second data transfer on the same client after an aborted upload fails against vsftpd with 522 'session reuse required'. That matches the documented limit ('use a new client for every transfer'), and PrinterSession opens a new client for each operation, so the fixes did not introduce it."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "Errors of the target stream (download) and of the source stream (upload) are now rethrown unchanged after cleanup; only network I/O errors are mapped to the server's 4xx answer. Probe (N1-verify-probe2/3, both TLS providers): a download into a stream that fails after 300 kB throws IOException 'No space left on device' (before the fix: FtpException 426), and SIZE and LIST work afterwards. An upload whose source fails throws IOException 'the file is gone' and the partial file is deleted on the server. In a scratch copy I made the upload source error count as a network error again. No unit test noticed it, but the vsftpd integration run (N1-verify-mut-T3-upload-it) failed for both providers with 'not an error of the printer: FtpException 426'. So the upload half is protected only when the stand-in servers are used."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "Same change as R2 (aliases plus PrinterModels.resolve in both the session and the discovery). Probe: an SSDP packet with DevModel '3DPrinter-X1-Carbon' gives modelName 'Bambu Lab X1 Carbon' and modelInfo BL-P001/known. A session with that code and serial 00M builds its start command with auto_bed_leveling=1 and extrude_cali_flag=1 (not 2) before get_version. SsdpTest.theX1AnnounceTheTypeOfTheirDescription and PrinterSessionStatusTest.codeThatIsNotInTheTableDoesNotHideTheSerialNumber pass."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "PrinterStatus now takes the nozzle count from device.extruder.state bits 0-3 (at most 2, and 1 when there are more than 2 virtual trays), matching DevExtruderSystem.cpp:410-418. Without the state, a known model keeps its table count. Reviewer's probe re-run (N1-verify-probe4) firstMessageIsPartial: H2D caps n=2 dual=true, and ams_mapping2 keeps 254. In h2dDeltas [3] the caps stay n=2 (before the fix: n=1). My probe: H2D, X2D, H2C and H2D Pro keep 2 after a first flat partial and after a one-extruder diff; H2S and H3C stay at 1; a reported state=1 gives 1. Mutation 'known model takes the listed extruders' fails 3 tests. This fixes only the capabilities; the status-level API still differs, see V2."
+     },
+     {
+      "id": "T6",
+      "resolved": true,
+      "evidence": "flowCalibrationReported uses fun bit 7 when the four bit fields are present, otherwise bit 16 of home_flag (masked to 32 bits). The order is P1 -> NONE, reported false -> NONE, then table/FLAT; the unreachable branch is gone. This matches DeviceManager.cpp parse_home_flag (bit 16 = is_support_pa_calibration, P1 forced off) and SelectMachine.cpp, which shows flow_cali by is_support_pa_calibration. Probe: N2S, N1, BL-P001, C13 and unknown give ON_OFF with the bit set and NONE with it cleared (also when home_flag is a string); C11 and C12 always give NONE. Mutation (bit 15 instead of 16) fails 2 tests, including StatusParserTest.flowCalibrationOfPrintersWithoutTheBitFieldsFollowsTheirHomeFlag."
+     },
+     {
+      "id": "T7",
+      "resolved": true,
+      "evidence": "withoutCredentials now trims, returns '' for anything that is not scheme://authority..., keeps 'disable', and removes user:password@ from the authority. Probe (N1-verify-probe1): ' rtsps://u:p@h/s' -> 'rtsps://h/s'; 'rtsps:u:p@h/s' -> ''; with a leading BOM -> ''; 'RTSPS://U:P@H/S' -> 'RTSPS://H/S'; 'rtsps://bblp:12345678@192.168.1.5:322/...' -> 'rtsps://192.168.1.5:322/...'. Mutation (non-address passed on) fails StatusParserTest.cameraAddressIsReducedToWhatAClientMayUse. Both reported inputs are fixed; a smaller remainder is in V1."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "V1",
+      "severity": "minor",
+      "title": "Camera address: credentials still pass through when the user-info part contains '#', '?' or '/', or follows a line break inside the value",
+      "evidence": "PrinterStatus.kt ADDRESS = ^([a-z][a-z0-9+.-]*://)([^/?#]*)(.*)$ (DOT_MATCHES_ALL), then authority.substringAfterLast('@'). The authority stops at the first '/', '?' or '#', so an '@' after one of these lands in the rest and is kept. Probe N1-verify-probe1: 'rtsps://bblp:ab#cd@192.168.1.5/s', 'rtsps://bblp:ab?cd@192.168.1.5/s' and 'rtsps://bblp:ab/cd@192.168.1.5/s' are all returned unchanged, and so is 'rtsps://h/s\\r\\nu:p@x' (CR/LF inside the value). The T7 suggestion asked for '' when the value does not parse as scheme://host[:port]/path or still contains '@'. The authority 'bblp:ab' (non-numeric port) is accepted. Likelihood is low: printers report addresses without credentials, and access codes normally contain no such characters.",
+      "suggestion": "After stripping the user-info, return '' if the rest still contains '@' or any control character, or if the authority is not host[:digits]. Add these four inputs to StatusParserTest.cameraAddressIsReducedToWhatAClientMayUse."
+     },
+     {
+      "id": "V2",
+      "severity": "minor",
+      "title": "The T5 fix reaches only PrinterCapabilities: PrinterStatus.isDualNozzle and traysForNozzle still follow the merged nozzle list and contradict the capabilities after a partial report",
+      "evidence": "PrinterStatus.kt:269 has `val isDualNozzle: Boolean get() = nozzles.size >= 2`, and traysForNozzle (274-279) uses it to choose single-nozzle behaviour (all AMS units, only external spool 255). Probe N1-verify-probe1, H2D serial 094...: after a first message with only nozzle_temper, capsN=2 but status isDualNozzle=false. After a diff with one extruder: status nozzles=1 while caps n=2 (reviewer probe re-run N1-verify-probe4 h2dDeltas [3]: 'nozzles=1:220/220 ... caps(n=2,dual=true)'). The app (outside this step, unchanged) builds its start command from current.status.isDualNozzle (app/src/main/kotlin/io/github/madtreasures/slicy/core/PrinterRepository.kt:385-387, old startCommand overload) and offers spools through status.traysForNozzle (ui/SendScreen.kt:68-71, 241). In that window the app still treats an H2D as single-nozzle, so the T5 effect remains on the path the app uses today. notes_for_next[0] tells the next step to pass session.capabilities, but even then the tray offer would be single-nozzle while the command is dual. Compared with before the fix, the outcome is not worse (both APIs used to say single). The window is short: before the first full report, or after a diff with a partial extruder list.",
+      "suggestion": "Derive PrinterStatus.isDualNozzle (and with it traysForNozzle) from capabilities.nozzleCount >= 2, and keep 'nozzles' only as the display list. Add a PrinterSessionStatusTest: H2D full report, then the one-extruder diff; expect status.isDualNozzle true and traysForNozzle(NOZZLE_LEFT) still offering 254."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-verify-full1 :printerlink:test -PprinterlinkIt=/home/user/Slicy/.work/lan/it.properties -PprinterlinkSamples=/tmp/claude-0/s/909065034985/scratchpad/research/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data --console=plain",
+      "result": "GRADLE OK: 219 tests, 0 failures, 0 errors, 0 skipped (DistinguishedName 6, FileServerVariants 9, FtpsListing 5, Json 17, LanGuard 5, LanIntegration 50 with both TLS providers against mosquitto/vsftpd, PrintJob 26, PrinterModels 11, PrinterSessionStatus 9, RecordedSamples 19, Ssdp 10, StatusParser 44, Trust 8). No compiler warnings."
+     },
+     {
+      "command": "gw2.sh on the scratch copy /tmp/claude-0/s/909065034985/scratchpad/agents/N1/verify/probe, log N1-verify-probe1: :printerlink:test --tests VerifyProbe (models, nozzles, flowAndCamera, merge; offline) -PprinterlinkSamples=<mock_data>",
+      "result": "OK. Results for R1, R2/T4, T5, T6, T7 and R4 as given in 'checked'. All 14 samples parse: H2C/H2D/X2D caps 2, H3C 1 with 7 rack spools, redacted RTSP addresses -> ''."
+     },
+     {
+      "command": "gw2.sh <scratch probe copy> N1-verify-probe2 :printerlink:test --tests VerifyProbe (targetsAreKept, callbacksAndLocalErrors, printFileRanking) -PprinterlinkIt=/home/user/Slicy/.work/lan/it.properties",
+      "result": "OK against vsftpd 192.168.77.1 with JDK TLS and Conscrypt. T1 targets kept, T2 connection usable after a throwing callback, T3 local IOException, R3 ranking correct. Nothing with the probe prefix left on the server."
+     },
+     {
+      "command": "gw2.sh <scratch probe copy> N1-verify-probe3 / N1-verify-probe4: the reviewer's ReviewProbeFtps and ReviewProbePartial, copied as VerifyOldProbeFtps and VerifyOldProbePartial, run on the fixed code",
+      "result": "OK. The target survives a 550 (exists=true length=36); a full local disk gives IOException, not 426; no 30 s timeouts; partial H2D reports give caps n=2 dual=true with 254 kept; malformed input does not crash."
+     },
+     {
+      "command": "gw2.sh <scratch probe copy> N1-verify-r6 :printerlink:test --tests '*RecordedSamplesTest*' -PprinterlinkSamples=/tmp/claude-0/s/909065034985/scratchpad/agents/N1/verify/samples-without-x2d",
+      "result": "GRADLE FAILED as intended: 19 tests, 2 failed (x2dPrintingPlateThreeOfFour, everyExpectedRecordingIsThere 'missing [MOCK-X2D.json]'), 0 skipped."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/N1/verify/mutate_verify.py (undoes single fixes in the scratch copy only; unit tests with samples)",
+      "result": "Unchanged: 169 tests, 0 failed. R1, R2 x2, R3, T1, T5, T6 and T7 mutations are each caught by 1-3 tests. T3 upload half not caught by unit tests. Results: /tmp/claude-0/s/909065034985/scratchpad/agents/N1/verify/mutation-results.txt. Probe-copy sources were restored afterwards."
+     },
+     {
+      "command": "gw2.sh <scratch probe copy> N1-verify-mut-T3-upload-it (LanIntegrationTest ftps local-failure tests with the T3 upload mutation, -PprinterlinkIt=...)",
+      "result": "GRADLE FAILED as intended: 6 tests, 2 failed (ftpsUploadThatFailsOnThisSideLeavesTheConnectionUsable, platform and conscrypt: 'not an error of the printer: FtpException 426'). So the integration tests catch it."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/nettree N1-verify-app :app:testDebugUnitTest --tests 'io.github.madtreasures.slicy.journey.JourneyTest' --tests '*PrinterSyncTest' --tests '*SendSourcesTest' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/N1/verify/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "GRADLE OK: 8 tests, 0 failures (PrinterSyncTest 4, JourneyTest 1, SendSourcesTest 3). The app compiles against the changed module."
+     },
+     {
+      "command": "gw2.sh /home/user/Slicy/.work/nettree N1-verify-apk :app:assembleDebug; then ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk",
+      "result": "GRADLE OK. API check: '818 classes ... checked against Android API 28 ... 676 different uses of the platform, all of them exist there' (covers the new java.nio.file.Files.move/ATOMIC_MOVE and java.time uses). The engineer had not run this."
+     },
+     {
+      "command": "git -C /home/user/Slicy/.work/nettree diff -U0 bb990ff -- the test files that existed at the step base",
+      "result": "0 removed or changed lines in base test files (only additions). Changed assertions are only in tests added in this step, as the engineer stated."
+     },
+     {
+      "command": "grep/sed in /home/user/bambulab/bambustudio (C12.json, DevConfig.cpp, DevConfigUtil.h, DevManager.cpp, DevExtruderSystem.cpp, DeviceManager.cpp parse_home_flag and 2790-2826, DevFilaSystem.cpp ParseVirtualTrayInfos, SelectMachine.cpp)",
+      "result": "The engineer's upstream citations for R1, R2, R4 (including the msg-0 rejection), T5 and T6 are accurate."
+     },
+     {
+      "command": "git status --short (compared with the copy taken before verification), sha256sum -c of the 34 printerlink files, git rev-parse HEAD, find printerlink/src -name 'Verify*', ls /home/user/Slicy/.work/lan/ftp",
+      "result": "Tree unchanged by the verification: status identical, all source hashes match, HEAD bb990ff, no probe files in the tree. The FTP root holds only Wuerfel_20_mm.gcode.3mf from the app journey test."
+     }
+    ],
+    "verdict": "All 14 findings are resolved in the tree. The first half of R4 (vir_slot) is fixed. Its second half (resetting the state on msg 0) was rejected, and the reason holds: Bambu Studio keeps values that a full report leaves out. I re-ran the full printerlink suite with stand-ins and recorded samples (219/219 passed, 0 skipped), the app's printer tests (8/8), and the debug APK build with the API-28 check (passed). I also re-ran the reviewer's probes and my own probes against vsftpd with both TLS providers, and undid fixes one at a time in a scratch copy: every undone fix fails at least one test. None of this shows a regression. Two new minor issues: V1, a small gap left by the T7 fix (credentials after '#', '?', '/' or a line break in the camera address); V2, after a partial report the status-level isDualNozzle and traysForNozzle disagree with the capabilities, and the current app still uses the status-level values. Caveats: (1) the step report N1.json still rates the P3C evidence as a recorded sample; apply the lowered levels from the fix round. (2) The upload halves of T2 and T3 are caught only by the vsftpd integration tests, so a run without -PprinterlinkIt does not protect them. (3) Nothing has been checked on printer hardware."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "Camera address: credentials still pass through when the user-info part contains '#', '?' or '/', or follows a line break inside the value",
+     "evidence": "PrinterStatus.kt ADDRESS = ^([a-z][a-z0-9+.-]*://)([^/?#]*)(.*)$ (DOT_MATCHES_ALL), then authority.substringAfterLast('@'). The authority stops at the first '/', '?' or '#', so an '@' after one of these lands in the rest and is kept. Probe N1-verify-probe1: 'rtsps://bblp:ab#cd@192.168.1.5/s', 'rtsps://bblp:ab?cd@192.168.1.5/s' and 'rtsps://bblp:ab/cd@192.168.1.5/s' are all returned unchanged, and so is 'rtsps://h/s\\r\\nu:p@x' (CR/LF inside the value). The T7 suggestion asked for '' when the value does not parse as scheme://host[:port]/path or still contains '@'. The authority 'bblp:ab' (non-numeric port) is accepted. Likelihood is low: printers report addresses without credentials, and access codes normally contain no such characters.",
+     "suggestion": "After stripping the user-info, return '' if the rest still contains '@' or any control character, or if the authority is not host[:digits]. Add these four inputs to StatusParserTest.cameraAddressIsReducedToWhatAClientMayUse."
+    },
+    {
+     "id": "V1-2",
+     "severity": "minor",
+     "title": "The T5 fix reaches only PrinterCapabilities: PrinterStatus.isDualNozzle and traysForNozzle still follow the merged nozzle list and contradict the capabilities after a partial report",
+     "evidence": "PrinterStatus.kt:269 has `val isDualNozzle: Boolean get() = nozzles.size >= 2`, and traysForNozzle (274-279) uses it to choose single-nozzle behaviour (all AMS units, only external spool 255). Probe N1-verify-probe1, H2D serial 094...: after a first message with only nozzle_temper, capsN=2 but status isDualNozzle=false. After a diff with one extruder: status nozzles=1 while caps n=2 (reviewer probe re-run N1-verify-probe4 h2dDeltas [3]: 'nozzles=1:220/220 ... caps(n=2,dual=true)'). The app (outside this step, unchanged) builds its start command from current.status.isDualNozzle (app/src/main/kotlin/io/github/madtreasures/slicy/core/PrinterRepository.kt:385-387, old startCommand overload) and offers spools through status.traysForNozzle (ui/SendScreen.kt:68-71, 241). In that window the app still treats an H2D as single-nozzle, so the T5 effect remains on the path the app uses today. notes_for_next[0] tells the next step to pass session.capabilities, but even then the tray offer would be single-nozzle while the command is dual. Compared with before the fix, the outcome is not worse (both APIs used to say single). The window is short: before the first full report, or after a diff with a partial extruder list.",
+     "suggestion": "Derive PrinterStatus.isDualNozzle (and with it traysForNozzle) from capabilities.nozzleCount >= 2, and keep 'nozzles' only as the display list. Add a PrinterSessionStatusTest: H2D full report, then the one-extruder diff; expect status.isDualNozzle true and traysForNozzle(NOZZLE_LEFT) still offering 254."
+    }
+   ]
+  }
+ ]
+}

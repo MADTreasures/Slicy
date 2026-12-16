@@ -1,0 +1,667 @@
+{
+ "step": "G1",
+ "impl": {
+  "summary": "Step G1 is done in /home/user/Slicy/.work/gltree. Nothing is committed. Final checks, all run on the final code:\n- `:app:testDebugUnitTest --tests '*.gl.*'` (G1-c10-gl): 110 tests, 0 failed, 0 skipped.\n- Whole app suite (G1-c12-app, stand-in printer lan3): 141 tests (110 gl + 31 core/journey/ui), 0 failures, 0 errors, 0 skipped.\n- With SLICY_GL_RIG=off (G1-c11-nogl): the 36 rig tests are skipped with a clear Assume message and the other 74 pass.\n- :app:assembleDebug and :app:lintDebug succeed (G1-c13-build). Lint gives 12 hints, all \"newer version available\", none in gl/. scripts/check-android-api.py passes. The APK contains no LWJGL.\n\nWhat the first attempt built (cut off, no report):\n- A GL test rig: LWJGL 3.3.6 EGL/GLES bindings over Mesa llvmpipe, Robolectric shadows RigGles20/RigGles30 with 143 forwarding methods, GlRig/GlSession/GlPicture, and the GlViews screenshot helper.\n- The neon look of PlateView/PlateRenderer (new Stage, GlKit and shaders; BedGeometry now a slab with a glowing rim).\n- The job view: JobScene/JobMesh/JobProgress, JobView, JobRenderer, JobGeometry, MeshEdges.\n- 11 new test classes.\n\nState when I took over: 109 gl tests, 3 failing, all in PlatePictureTest. Two colour checks failed because the objects were drawn too dark (orange red channel 125, check needs >150; outside cube 119, needs >120). The third failed because the tool-path test looked at the wrong place on the vase wall.\n\nWhat I changed in this continuation:\n- Object shading in MESH_FRAGMENT: key light from the front, ambient 0.33.\n- JOB_PATH_FRAGMENT: derivatives now taken before the discard.\n- PlatePictureTest: the wall is now sampled at the front of the vase facing the viewer; the \"no line of light\" check compares with the empty plate; the one-layer check moved to the top region. The test vase in TestModels no longer has infill lines crossing outside its wall.\n- New Camera.pivotAt and JobView.framed: orbiting now turns around the middle of the job. Before, the framed target was up to about 56 mm in front of tall jobs, so turning swung the job sideways. New tests in CameraTest and ViewsTest cover this.\n- JOB_FRAGMENT: the printed-part colours are more saturated, closer to the reference. Mean colour went from (102,142,224) to (77,126,224); the reference is (38,113,189).\n- GlRig now loads libEGL before its fallback attempts, so the skip message names the missing library.\n- Fixed a comment in GlShadows that named the wrong test.\n\nI looked at the 39 rig pictures (shots/, all rewritten by G1-c10-gl) and compared them with the reference. The remaining differences are listed under open_issues.",
+  "files_changed": [
+   "app/build.gradle.kts (first attempt: testImplementation lwjgl, lwjgl-egl, lwjgl-opengles; testRuntimeOnly natives-linux of lwjgl and lwjgl-opengles)",
+   "gradle/libs.versions.toml (first attempt: lwjgl = \"3.3.6\" and 3 library entries, test-only)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/BedGeometry.kt (first attempt: plate slab top/sides, rim, foot, nozzle limit lines, exclude areas, thickness 1.2% clamped 2.5..5 mm; grid moved to the plate shader)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/Camera.kt (first attempt: Camera.frame, JOB_YAW/JOB_SLOPE, Mat4.invert/mirrors, internal forward/right/up; me: Camera.pivotAt)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/Palette.kt (first attempt: CYAN/BLUE/PURPLE/BACKGROUND, neon dark theme, light = dark)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateRenderer.kt (first attempt: neon drawing via Stage; RenderInput.background added, dark kept without effect)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateView.kt (first attempt: SnapshotSource, Background executor 'slicy-3d', selection outline worked out off the GL thread, SurfaceConfig, density)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/Shaders.kt (first attempt: neon shaders and PROGRAMS list of 11; me: MESH_FRAGMENT light, JOB_PATH_FRAGMENT derivative order, JOB_FRAGMENT colours)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/GlKit.kt (new, first attempt: Gl buffers/blending, Program, Quad, Corners, Body, LineSet, PathSet, SurfaceConfig)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/Stage.kt (new, first attempt: background glow, glass plate with grid, glowing lines, spots)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/MeshEdges.kt (new, first attempt: edge extraction, crease angle, borders, clustering of dense meshes, line caps)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobScene.kt (new, first attempt: JobMesh, JobScene, JobProgress)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobGeometry.kt (new, first attempt: what is worked out per scene off the GL thread)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobRenderer.kt (new, first attempt: two-pass job drawing, glide, streak)",
+   "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt (new, first attempt; me: framed() companion function with pivot used by frame() and snapshotRenderer())",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/BedGeometryTest.kt (first attempt, adapted: base 6 tests -> 9; grid tests replaced because the grid moved to the shader)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/CameraTest.kt (first attempt added tests; me: aJobTurnsAroundItsMiddle; base 9 -> 16)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/ShadersTest.kt (first attempt: iterates Shaders.PROGRAMS, new everyShaderOfTheAppIsChecked; base 2 -> 3)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlRig.kt (new helper, first attempt; me: EGL.getFunctionProvider() before the display attempts, switched-off library name 'EGL-switched-off')",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlShadows.kt (new, first attempt; me: comment fix)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlViews.kt (new helper, first attempt)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/TestModels.kt (new, first attempt; me: vaseOutline/vaseRadius, infill one line per inside stretch)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlRigTest.kt (new, 13 tests)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlShadowsTest.kt (new, 2)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlViewsTest.kt (new, 5)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlViewsComposeTest.kt (new, 1)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobGeometryTest.kt (new, 9)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobPictureTest.kt (new, 10; me: camera via JobView.framed, comment fix)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobSceneTest.kt (new, 8)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/MeshEdgesTest.kt (new, 11)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/NoOpenGlTest.kt (new, 2)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/PlatePictureTest.kt (new, 7; me: wall sampling at the front of the vase, plate-edge comparison, one-layer check on the top region)",
+   "app/src/test/kotlin/io/github/madtreasures/slicy/gl/ViewsTest.kt (new, 14; me: framed helper via JobView.framed, job middle stays centred while orbiting)"
+  ],
+  "commands_run": [
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/G1/gl.sh G1-c1-all '*.gl.*'  (wraps: tools/gw2.sh /home/user/Slicy/.work/gltree <log> :app:testDebugUnitTest --tests '*.gl.*' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=.../agents/G1/shots --console=plain) on the first attempt's code",
+    "result": "109 tests, 3 failed, all in PlatePictureTest: objects orange mean [125,64,20] (check needs red >150), outside cube [119,54,73] (check needs red >120), tool paths half vs all wall difference not <0.02 (wrong sampling place)"
+   },
+   {
+    "command": "tools/gw2.sh /home/user/Slicy/.work/gltree G1-c1-app :app:testDebugUnitTest -PslicyHostLib=... -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=.../agents/G1/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain (first attempt's code)",
+    "result": "140 tests, the same 3 failed; all 31 non-gl tests passed"
+   },
+   {
+    "command": "gl.sh G1-c2-plate '*.gl.PlatePictureTest' (after the shading and sampling fixes)",
+    "result": "7 tests, 1 failed: 'no line of light' found 365 bright cyan pixels = the plate's own neon edge, identical in the empty plate picture -> check changed to compare with the empty plate"
+   },
+   {
+    "command": "gl.sh G1-c3-plate '*.gl.PlatePictureTest'",
+    "result": "7 tests, 0 failed"
+   },
+   {
+    "command": "gl.sh G1-c4-all '*.gl.*'",
+    "result": "109 tests, 0 failed, 0 skipped"
+   },
+   {
+    "command": "gl.sh G1-c5-all '*.gl.*' (after Camera.pivotAt / JobView.framed and the new CameraTest)",
+    "result": "110 tests, 0 failed, 0 skipped"
+   },
+   {
+    "command": "tools/gw2.sh ... G1-c6-app (whole app suite, same arguments as G1-c1-app)",
+    "result": "BUILD SUCCESSFUL; 141 tests, 0 failures/errors/skipped (before the last GlRig edit and the JOB_FRAGMENT colour change)"
+   },
+   {
+    "command": "SLICY_GL_RIG=off tools/gw2.sh /home/user/Slicy/.work/gltree G1-c7-nogl :app:testDebugUnitTest --tests '*.gl.*' --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current --console=plain (then G1-c7b-nogl)",
+    "result": "110 tests, 0 failed, 36 skipped; the skip message first ended in 'NoClassDefFoundError: Could not initialize class org.lwjgl.egl.EGL' -> GlRig fixed, c7b ended in 'Failed to locate library: liblibEGL-switched-off.so.so' -> name fixed"
+   },
+   {
+    "command": "tools/gw2.sh /home/user/Slicy/.work/gltree G1-c8-build :app:assembleDebug :app:lintDebug --console=plain",
+    "result": "BUILD SUCCESSFUL; lint 12 hints (6 NewerVersionAvailable, 5 GradleDependency, 1 AndroidGradlePluginVersion), 0 in gl/; the proxy refused one connection to repo.gradle.org (403) during the run, the build still succeeded"
+   },
+   {
+    "command": "gl.sh G1-c9-job '*.gl.JobPictureTest' (after the JOB_FRAGMENT colour change)",
+    "result": "10 tests, 0 failed; printed left [70,186,219], right [83,98,231], far right [105,70,226]"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/G1/gl.sh G1-c10-gl '*.gl.*'  (final code)",
+    "result": "BUILD SUCCESSFUL; 110 tests, 0 failed, 0 skipped: BedGeometryTest 9, CameraTest 16, GlRigTest 13, GlShadowsTest 2, GlViewsComposeTest 1, GlViewsTest 5, JobGeometryTest 9, JobPictureTest 10, JobSceneTest 8, MeshEdgesTest 11, NoOpenGlTest 2, PlatePictureTest 7, ShadersTest 3, ViewsTest 14; rig: 'OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.5 | llvmpipe (LLVM 20.1.2, 256 bits) | EGL 1.5 (Mesa Project, software device) | 4 samples'; all 39 pictures in shots/ rewritten"
+   },
+   {
+    "command": "SLICY_GL_RIG=off bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1-c11-nogl :app:testDebugUnitTest --tests '*.gl.*' --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current --console=plain (final code)",
+    "result": "BUILD SUCCESSFUL; 110 tests, 0 failed, 36 skipped (GlRigTest 13/13, GlViewsComposeTest 1/1, GlViewsTest 5/5, JobPictureTest 10/10, PlatePictureTest 7/7); message: \"the GL rig needs Mesa's EGL and OpenGL ES libraries (Ubuntu: apt-get install libegl1 libegl-mesa0 libgles2): UnsatisfiedLinkError: Failed to locate library: libEGL-switched-off.so\""
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1-c12-app :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain (final code)",
+    "result": "BUILD SUCCESSFUL in 2m 16s; 24 result files, 141 tests, 0 failures, 0 errors, 0 skipped: 110 gl + core 25 (Documents 4, Format 4, ImportFiles 4, PrinterSync 4, Selections 3, WorkService 6) + journey 3 (FilesJourney, Journey, ProjectJourney) + ui.SendSourcesTest 3"
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1-c13-build :app:assembleDebug :app:lintDebug --console=plain (final code)",
+    "result": "BUILD SUCCESSFUL; lint: the same 12 hints, 0 in gl/ (two hints: LWJGL 3.4.3 available, kept 3.3.6)"
+   },
+   {
+    "command": "ANDROID_HOME=/opt/android-sdk python3 /home/user/Slicy/.work/gltree/scripts/check-android-api.py /home/user/Slicy/.work/gltree/app/build/outputs/apk/debug/app-debug.apk",
+    "result": "exit 0: '830 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 680 different uses of the platform / all of them exist there'"
+   },
+   {
+    "command": "unzip -l app-debug.apk | grep -ci lwjgl; unzip -p app-debug.apk 'classes*.dex' | grep -ac org/lwjgl",
+    "result": "0 and 0: the test-only LWJGL is not in the APK"
+   },
+   {
+    "command": "grep apt history (/var/log/apt/history.log), dpkg -l",
+    "result": "libegl1 1.7.0-1build1, libegl-mesa0 25.2.8-0ubuntu0.24.04.5, libgles2 1.7.0-1build1 installed 2026-12-15 23:20:38 by the first attempt ('apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgles2'); nothing installed since"
+   }
+  ],
+  "unverified": [
+   "No phone and no GPU were available. Every picture comes from Mesa llvmpipe (software rendering) through LWJGL, with the production renderers running under Robolectric. Not checked on a device: phone drivers (Adreno/Mali shader compilers, precision), whether 4x MSAA and stencil are offered there, the SurfaceConfig fallback order, frame times and memory with 1.3M-triangle meshes.",
+   "The timing figures are from the software renderer on a loaded machine and do not predict phone performance. 1.3M triangles in G1-c10-gl: geometry 0.32 s, prepared 0.36 s, first frame 1.12 s, next frame 0.91 s. In G1-c5-all the same frames took 0.44 s and 0.39 s. Wireframe 1139 lines in 0.19 s; selection outline 133678 lines in 0.37 s.",
+   "Touch gestures (one-finger orbit, two-finger pan and zoom, double tap, plate picking and dragging) were tested only with synthetic MotionEvents under Robolectric (ViewsTest).",
+   "onPause/onResume was not exercised on a device. Context loss was tested only with the rig's simulation (GlSession.loseContext) in GlRigTest, for both views.",
+   "JobView.setScene's out-of-memory fallback (catch Throwable, then show only the plate) is not covered by any test.",
+   "GlViews was tested only against views created in this step's tests (GlViewsTest, GlViewsComposeTest). The other tree's journey tests have not called it yet.",
+   "Landscape and other sizes were checked only as pictures (hero-landscape 1600x900, hero-narrow 700x1300, hero-small 300x240). No device rotation was tested.",
+   "I do not know which commands the first attempt ran; it left no report. Every result listed here comes from runs I did myself."
+  ],
+  "open_issues": [
+   "Hero colours are still lighter and flatter than the reference. Printed part (crop of hero-lowpoly-068): mean RGB (77,126,224), luminance 121, std 38, 23% dark pixels. Reference: (38,113,189), 98, std 50, 53% dark. Darkening further would push the darkest layer-line pixels below the `solid` threshold of JobPictureTest (max channel >= 100). That needs a shading redesign plus a reasoned test change; I did not weaken the test.",
+   "The low-poly test model is a procedural fox head made of many small facets, not the wolf. Its wireframe is therefore denser than the reference's large facets.",
+   "Dense meshes get their wireframe from vertex clustering (WIRE_CELLS 14, at most 6000 lines; 1139 lines for 1.3M triangles), not from true crease edges, because smooth meshes have none. The shape reads, but coarsely.",
+   "The light streak at the layer in work is thinner and shorter than in the reference, and the translucent body above the progress line is very faint.",
+   "As the spec asks, the camera frames the objects, so the plate runs out of the picture. In the reference the whole plate is visible under a large model.",
+   "Tool-path variant: layers still to come are drawn as a dim teal mist, not as lines. In the workspace preview (plate-preview.png) a few yellow specks of the inner wall show at joints of the GL_LINE_STRIP walls; tool paths are drawn the same way as in 1.0.0.",
+   "During :app:lintDebug the agent proxy refused a connection to repo.gradle.org (403). The build succeeded; I did not find out what made the request."
+  ],
+  "notes_for_next": [
+   "API JobView (gl/JobView.kt): `JobView(context: Context)` - a GLSurfaceView (GLES 3, redraws only on request) showing a print job: one finger orbits, two fingers pan and zoom, double tap reframes.",
+   "API JobView: `var onFailure: ((String) -> Unit)?` - called on the main thread when the device cannot draw.",
+   "API JobView: `fun setScene(newScene: JobScene)` - shows another job; the heavy work runs on the 'slicy-3d' thread and the old picture stays until it is done. A scene with the same arrays and values is ignored and keeps the user's view; anything else is framed anew. So the UI should keep the JobMesh arrays stable across status updates.",
+   "API JobView: `fun setProgress(newProgress: JobProgress, animate: Boolean = true)` - glides to the new height (exponential, GLIDE_SECONDS 0.22); with animate=false it jumps.",
+   "API JobView: `fun resetView()` - frames the whole job again, as the double tap does. onPause()/onResume() are inherited and must be called from the lifecycle like PlateView's (see ui/Workspace.kt); while paused nothing runs.",
+   "API JobScene.kt: `JobMesh(positions, indices, matrix = Mat4.identity(), color = 0)` - one body; matrix is a column-major 4x4 into plate mm; color 0 = app gradient, otherwise an ARGB filament colour.",
+   "API JobScene.kt: `JobScene(bed = Bed.DEFAULT, meshes, toolpaths: ToolpathData? = null, layerHeights: FloatArray? = null, totalHeight = 0f, hiddenRoles = emptySet(), background = Palette.BACKGROUND)` - the immutable input of the view.",
+   "API JobScene.kt: `JobScene.height` gives the total height in mm. `heightOfLayer(layer, totalLayers)` maps the printer's 1-based layer to mm: from the layer list if known (scaled if the counts differ), otherwise proportionally.",
+   "API JobScene.kt: progress values `JobProgress.NONE`, `JobProgress.DONE`, `JobProgress.height(mm)`, `JobProgress.layer(layer, totalLayers)`, with equals/hashCode/toString.",
+   "API helper GlRig (test): `GlRig.draw(width, height, samples = 4, frames = 1, stencil = true) { renderer }: GlPicture` - runs onSurfaceCreated, onSurfaceChanged and onDrawFrame on a thread with a Mesa GLES 3 context and returns the picture; shader, link, glGetError and incomplete-framebuffer errors fail the test.",
+   "API helper GlRig: `GlRig.session(width, height, samples = 4, stencil = true) { GlSession.() -> T }` - a session for several frames or a context loss. GlSession has start(renderer), frame(): GlPicture, loseContext(), samples, stencilBits, description, remarks, width, height.",
+   "API helper GlRig: `GlRig.assumeAvailable()` skips the test via Assume when Mesa's EGL/GLES libraries are missing; `GlRig.unavailable` is null if this PC can draw, otherwise the reason. `GlRig.shots` is the -PslicyShots directory (system property slicy.shots); `GlRig.keep(picture, name)` saves name.png there.",
+   "API helper GlPicture: get(x,y), red/green/blue/light(x,y), count(left,top,right,bottom){r,g,b->}, countAround(x,y,radius){}, around(x,y,halfWidth,halfHeight), share{}, mean(), difference(other, tolerance = 6), toBitmap(), save(file).",
+   "API helper shadows: RigGles20 and RigGles30 forward android.opengl.GLES20/GLES30 to LWJGL. A test class must name them: `@Config(shadows = [RigGles20::class, RigGles30::class])`. GlShadowsTest checks that every android.opengl call of the compiled gl classes has a stand-in.",
+   "API helper GlViews (test): `GlViews.find(root)` returns the visible 3D views (PlateView, JobView) below root; `GlViews.pictures(root)` draws each with its current input, progress and camera and returns `GlViewPicture(view, left, top, picture)`, or nothing without the rig.",
+   "API helper GlViews: `GlViews.draw(root, canvas, rig = GlRig.unavailable == null)` works like View.draw but puts the 3D pictures where the views are and keeps overlays on top. `GlViews.screenshot(root, rig): Bitmap` does the same into a new bitmap. For the journey tests: add the shadows to their @Config and call GlViews.draw or screenshot.",
+   "Other API additions: `Camera.frame(min, max, aspect, fill = 0.8f, yaw = 40f, slope = 17f)` frames a box in three-quarter view (first attempt). `Camera.pivotAt(x, y, z)` keeps the picture and moves the target along the line of sight next to the point (mine). `Mat4.invert(m): FloatArray?` and `Mat4.mirrors(m)`.",
+   "Other API additions: `RenderInput.background` (default Palette.BACKGROUND 0xFF05070D) is the colour of the screen around the view, into which the edge fades; `JobScene.background` works the same way. `RenderInput.dark` is kept for source compatibility but has no effect. Palette gains CYAN/BLUE/PURPLE/BACKGROUND, SELECTION = CYAN, new OUTSIDE/LEFT_NOZZLE/RIGHT_NOZZLE values, and `Palette.light = dark` (dark-only app). PlateView's constructor and setters are unchanged; ui/Workspace.kt compiles as is.",
+   "Decision: the rig keeps the production code untouched (no indirection layer). It uses the EGL device EGL_MESA_device_software (falls back to the surfaceless platform, then the default display), a pbuffer, and 4x MSAA resolved by a blit before glReadPixels.",
+   "Decision: the rig relies on the existing `forkEvery = 1` of the app unit tests, because LWJGL's natives load once per JVM into Robolectric's sandbox loader. Do not remove it.",
+   "Decision: the grid moved from BedGeometry lines into the plate fragment shader. BedGeometryTest's two grid tests were replaced by slab/rim/limit/thickness tests and by the picture test PlatePictureTest.theGridLiesOnRoundNumbers.",
+   "Decision: ShadersTest now runs glslangValidator over all 11 programs of Shaders.PROGRAMS, and a new test fails if a *_VERTEX/*_FRAGMENT constant is in no program.",
+   "Decision: workspace objects now get their key light from the front with ambient 0.33. The first attempt's darker shading failed PlatePictureTest's colour checks; front faces are now about as bright as in 1.0.0.",
+   "Environment: the rig needs libegl1, libegl-mesa0 and libgles2; the first attempt installed them on 2026-12-15. libgl1-mesa-dri 25.2.8 and glslang-tools 15.1.0 were already there. Without them the 36 rig tests skip. SLICY_GL_RIG=off simulates such a PC. Gradle logs: /tmp/claude-0/s/909065034985/scratchpad/work/G1-*.log. Captured outputs: /tmp/claude-0/s/909065034985/scratchpad/agents/G1/c10-gl.txt and c9-job.txt. Contact sheets: /tmp/claude-0/s/909065034985/scratchpad/agents/G1/sheets/."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "major",
+   "title": "The JobView tests cannot fail for the background-to-screen path (setScene, stale check, show)",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt:139-148 snapshotRenderer(): `val shown = if (geometry.scene === scene) geometry else JobGeometry(scene)` and `twin.camera = if (framed && width > 0 && height > 0) framed(shown, width, height) else camera`. setScene assigns `scene = newScene` right away (JobView.kt:69). /home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/ViewsTest.kt:128 reads the view only through `view.snapshotRenderer() as JobRenderer`. So these assertions after settle() pass whatever the background task did: aJobIsShownWhole (ViewsTest.kt:158-159), theSameJobAgainKeepsTheChosenViewAndAnotherJobIsShownWhole (:300-301), aJobThatWasReplacedInTheMeantimeIsNotShown (:313-314, `assertSame(second, twin(view).geometry.scene)`, `assertEquals(framed(second), twin(view).camera)`). They would still pass if show() were never called, if `renderer.geometry = made` (JobView.kt:87) were missing, or if the stale checks `mine != sceneSerial` (JobView.kt:74 and 81) were removed and the first scene's geometry were shown last. GlViewsTest.theViewOfAJobShowsTheSameBeforeAndAfterItsEdgesAreWorkedOut (GlViewsTest.kt:188-193) compares two snapshotRenderer pictures and is equal by construction. No test reads JobView's live renderer (GlViews.kt:46 also goes through snapshotRenderer). By contrast, the PlateView test does check the stored background result (ViewsTest.kt:457, assertSame on outlines). The report presents ViewsTest as covering this logic.",
+   "suggestion": "Give the tests access to what the view really shows, e.g. `internal val shownGeometry get() = geometry` plus the live renderer's geometry and camera. Assert that before settle() the previous geometry is still shown, and that after settle() `assertSame(second, view.shownGeometry.scene)` holds and the live renderer's camera equals framed(second). For the replaced-scene case, hold the Background thread with a latch so that the first task runs after the second setScene, and prove that its result is dropped. Keep snapshotRenderer's synchronous fallback only for GlViews pictures."
+  },
+  {
+   "id": "R2",
+   "severity": "major",
+   "title": "heightOfLayer ignores the layer heights carried by the tool paths, so tool-path jobs lag by a layer or more",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobScene.kt:63-78 uses only `layerHeights`. Without them it returns `height * min(layer, totalLayers) / totalLayers`, or 0 when totalLayers <= 0. layerStep (JobScene.kt:81-82) does fall back to `toolpaths?.layerZ`. The spec (/tmp/claude-0/s/909065034985/scratchpad/brief/steps/G1-gl.md:71-73) asks for the layer → height helper 'using the layer heights when present, else proportionally', and a tool-path job (the only case in which drawPaths runs, JobGeometry.kt:153-154) carries its heights in ToolpathData.layerZ. Worked example: first layer 0.2 mm, then 0.12 mm, 200 layers. Layer k maps to about 0.1204k, and cut = level + 0.01 (JobRenderer.kt:220), but layerZ[k-1] = 0.12k + 0.08. drawPaths (JobRenderer.kt:338-339, `data.layerZ[printedLayers] <= cut`) therefore shows the layer in work as not printed until about layer 175 of 200, and nothing as printed during the whole first layer. With variable layer height, the cut and the streak are millimetres off. JobSceneTest builds ToolpathData (helper paths(), line 13) only for height and layerStep (lines 89-90, 102), never for heightOfLayer. JobPictureTest.aJobOfWhichOnlyTheToolPathsAreKnown uses uniform layers.",
+   "suggestion": "In heightOfLayer, look up `layerHeights ?: toolpaths?.layerZ` (its first layerCount entries) before the proportional fallback, also when totalLayers is 0, and say so in the KDoc of layerHeights. Add a JobSceneTest with a thick first layer and with variable layers given only as tool paths, and check that layer 1 counts as printed."
+  },
+  {
+   "id": "R3",
+   "severity": "major",
+   "title": "setScene compares arrays by identity and reframes on any change: content-equal scenes reset the user's view and recompute all edges",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt:95 `a.toolpaths !== b.toolpaths || a.layerHeights !== b.layerHeights`. Line 96 treats a change of hiddenRoles or background the same way. Any difference makes setScene (JobView.kt:68-72) set `framed = true` and queue a full JobGeometry(newScene). The wireframes are recomputed, because JobGeometry's cache is local to one instance (JobGeometry.kt:129-134). JobScene is documented as 'one unchangeable value' (JobScene.kt:20). A caller that builds `JobScene(..., layerHeights = job.layers.toFloatArray())` on every printer status update, which is natural in Compose, loses the user's orbit and zoom on every update and recomputes the wireframe of a 1.3M-triangle mesh each time on the shared 'slicy-3d' thread. Toggling a hidden tool-path role only changes the u_hidden uniform (JobRenderer.kt:342-347) but also resets the camera. The KDoc of setScene (JobView.kt:63-66) says nothing about identity, and the report's handoff note warns only about the JobMesh arrays. ViewsTest covers only a copied matrix (ViewsTest.kt:296-298).",
+   "suggestion": "Compare layerHeights with contentEquals. When the meshes and tool paths are unchanged and only hiddenRoles, background or totalHeight differ, keep `framed` and the camera, and reuse the wire arrays of the current geometry. Document the identity contract in setScene's KDoc. Add a ViewsTest showing that a content-equal scene with new arrays keeps the chosen view and does not queue work."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "Heavy JobView work is neither cancelled when the view leaves the screen nor cached when it comes back",
+   "evidence": "JobView.kt has no onDetachedFromWindow or onAttachedToWindow, and sceneSerial changes only in setScene (/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt:71). So a queued or running JobGeometry of a view that is gone still runs on the single shared thread (PlateView.kt:29-40, newSingleThreadExecutor, also used for the PlateView outlines) and delays the next view's work. A new JobView starts with `geometry = JobRenderer.NOTHING` (JobView.kt:24) and has no cache. Every re-creation for the same job (tab switch, recreated AndroidView) therefore recomputes everything and shows only the plate meanwhile. The report measured 0.32 s of geometry work for 1.3M triangles on the PC; a phone is slower. Spec G1-gl.md:85: 'nothing runs while the view is not visible'.",
+   "suggestion": "Increment sceneSerial in onDetachedFromWindow, and start the work again in onAttachedToWindow if geometry.scene !== scene. Keep a small process-wide cache of wireframe and volume per (positions, indices) identity, e.g. a WeakHashMap keyed by the positions array, for JobGeometry to consult."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "Every Throwable from the geometry work is swallowed silently and the whole job disappears",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt:75-80 `catch (e: Throwable)` around JobGeometry(newScene) shows only the plate, without onFailure and without a log entry. A programming error (IndexOutOfBounds, IllegalState) in JobGeometry or MeshEdges therefore looks the same as 'too large'. On a real OutOfMemoryError the bodies are dropped too, although only the wireframe (MeshEdges.wireframe, JobGeometry.kt:134) needs the large temporary tables; the bodies would still draw. PlateView.kt:130-134 does the same for outlines. The report admits that the fallback is not covered by any test.",
+   "suggestion": "Catch OutOfMemoryError only. Log other exceptions and report them through onFailure. On OOM, retry without the wireframe so that the job still shows. Add a test with an injected failing geometry factory (an internal hook) that checks the fallback."
+  },
+  {
+   "id": "R6",
+   "severity": "minor",
+   "title": "pow() with a base that can be negative in fragment shaders (undefined in GLSL ES; NaN on some mobile GPUs)",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/Shaders.kt:64 `float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);`, :121 `pow(1.0 - abs(dot(n, v)), 2.0)`, :154 `pow(1.0 - max(dot(n, v), 0.0), 3.0)`, :332 `pow(1.0 - normalize(u_eye - v_world).z, 3.0)`. With unit vectors, the dot product or the normalized z can round to slightly above 1.0, which makes the base negative. GLSL ES 3.00 section 8.2 leaves pow undefined for x < 0. GPUs that evaluate pow as exp2(y*log2(x)) give NaN, i.e. black or garbage pixels on faces seen head-on and on the plate below the eye (pitch up to 89°, Camera MAX_PITCH). Mesa llvmpipe in the rig cannot reveal this.",
+   "suggestion": "Clamp the base in all four places, e.g. `pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0)` and `pow(clamp(1.0 - normalize(u_eye - v_world).z, 0.0, 1.0), 3.0)`."
+  },
+  {
+   "id": "R7",
+   "severity": "minor",
+   "title": "The depth bias of lines is applied in model units, not mm: prime-tower edges shine through objects in front of it",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/Shaders.kt:209-210 `u_mvp * vec4(a_from + normalize(u_eye - a_from) * u_bias, 1.0)` adds the bias in the lines' own coordinates (Stage.kt:211-218 passes the eye through the inverse model). Stage.kt:185 and Shaders.kt:184 document it as mm. PlateRenderer.kt:311 draws the tower edges with `model = box`, where Mat4.box(x, y, 0, width, depth, height) maps the unit cube, so `bias = 0.3f` is 0.3 of the tower's size. For a 35×35×60 mm tower the edges move about 10-18 mm towards the viewer in depth and pass the depth test over objects standing just in front of the tower. Objects scaled by the user get a correspondingly larger bias for the selection outline (PlateRenderer.kt:266) and for the job wireframe (JobRenderer.kt:295).",
+   "suggestion": "Apply the bias in plate coordinates: transform a_from and a_to with u_model, add normalize(u_eye_plate - p) * u_bias, then apply the view-projection. Alternatively, divide the bias by the model's scale. Add a picture check with an object just in front of the tower."
+  },
+  {
+   "id": "R8",
+   "severity": "minor",
+   "title": "Outlines of every object ever selected stay in Java and GPU memory until the object is removed",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateView.kt:138 `outlines = outlines + (mesh.id to lines)` keeps the outline of every mesh that was ever selected and is still on the plate. PlateRenderer.kt:81 and 274-283 keep a LineSet per id in outlineSets, deleted only when the mesh leaves the input (PlateRenderer.kt:361-367). One outline is up to OUTLINE_LINES 160,000 × STRIDE 12 floats (MeshEdges.kt:21, 27) = 7.7 MB of heap plus the same in GPU memory; the 1.3M-triangle test model gives 133,678 lines, about 6.4 MB. Selecting N dense objects once each keeps about N × 13-15 MB. The selection box of 1.0.0 needed no such memory.",
+   "suggestion": "Keep the outline only of the selected mesh (optionally also the previous one) in PlateView.outlines, and delete the LineSets of meshes that are no longer selected in PlateRenderer."
+  },
+  {
+   "id": "R9",
+   "severity": "minor",
+   "title": "The hero still differs from the reference, and an absolute test threshold blocks moving closer",
+   "evidence": "Report open_issues: the printed part of hero-lowpoly-068 has mean RGB (77,126,224), luminance 121 and 23% dark pixels; the reference has (38,113,189), 98 and 53%. The streak is thinner and the translucent body faint. Comparing /tmp/claude-0/s/909065034985/scratchpad/agents/G1/shots/hero-lowpoly-068.png with /tmp/claude-0/s/909065034985/scratchpad/brief/reference.png confirms this: the mood is close, but the solid part is lighter and flatter, and the body above the progress line is barely visible. According to the report, darker shading would fail JobPictureTest's `solid` check (max channel >= 100), so a test threshold, not the spec, limits the look.",
+   "suggestion": "Rework the JOB_FRAGMENT shading toward the reference (darker base, stronger key highlights, a more visible body above the line). Replace the absolute channel minimum with a relative check, e.g. printed region clearly brighter and more saturated than the to-come region and the background, and state the reason."
+  },
+  {
+   "id": "R10",
+   "severity": "minor",
+   "title": "The 36 rig tests skip silently where Mesa EGL/GLES (x86_64 Linux) is missing; nothing can require them",
+   "evidence": "GlRig.assumeAvailable (/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlRig.kt:155-167) turns missing libraries into JUnit skips. app/build.gradle.kts adds only the `natives-linux` (x86_64) classifier. In a fresh container without libegl1, libegl-mesa0 and libgles2 (installed here with apt by the first attempt), or on arm64 or macOS, all 36 picture and rig tests are skipped and the build stays green. No switch turns their absence into a failure, and the requirement appears only in the step report.",
+   "suggestion": "Add a property (e.g. -PslicyGlRig=required, passed on as a system property) under which assumeAvailable fails instead of skipping, and use it in the final verification runs."
+  },
+  {
+   "id": "R11",
+   "severity": "minor",
+   "title": "JobRenderer reads the volatile camera again within a frame",
+   "evidence": "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobRenderer.kt:212 captures `val camera = this.camera` for stage.look. layerLines (:326 `camera.distance`) and drawStreaks (:381 `val right = camera.right()`) read the @Volatile property again. While a finger orbits, the UI thread can replace it in between, so the streak is placed with a different camera's direction than the frame's view matrix (a one-frame misplacement).",
+   "suggestion": "Pass the camera captured in draw() into layerLines and drawStreaks, or derive 'right' from stage.view."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "Wireframe of meshes over 3000 triangles uses vertex clustering, not the characteristic (crease/border) edges the spec asks for: mechanical parts lose their features",
+   "evidence": "Spec G1-gl.md:76-78: \"for dense meshes not every triangle edge but the characteristic edges (crease angle, borders, with a cap on the number of lines; computed off the GL thread)\". Code: MeshEdges.kt:30 `private const val FEW_TRIANGLES = 3000`, :33 `private const val WIRE_CELLS = 14`, :49 `if (body.triangleCount <= min(FEW_TRIANGLES, maxLines * 2 / 3)) {` (only then real edges via `lines(..., 1f, maxLines)`), otherwise :53 `return reduced(body, WIRE_CELLS.toFloat(), 1f, maxLines)`. Any mesh over 3000 triangles is clustered on a 14-cell grid, whether or not it has crease edges. Probe (ReviewProbeTest.aMechanicalPartAboveTheLimitOfAllEdges, in a copy of the tree): a spur gear `gear(teeth = 40, radius = 40 mm, depth = 4 mm, height = 12 mm, slices)`. The profile has 4 points per tooth at pitch fractions 0/0.15/0.45/0.6, alternating root and tip radius. The side walls are split into `slices` bands of quads (a,b,c),(a,c,d), and the caps are triangle fans. The SAME shape, tessellated more finely: slices = 8 gives \"gear-2880: 2880 triangles, wireframe 1600 lines\" with all teeth crisp (probe-shots/probe-gear-2880-000.png). slices = 11 gives \"gear-3840: 3840 triangles, wireframe 442 lines, edges at an angle (outline) 2080 lines\". The 2080 real edges are far below the 6000 cap, but the wireframe drops them: the teeth are gone, the rim is a ragged ~20-gon, and radial spokes/chords cross the flat top cap (probe-gear-3840-000.png; side by side: /tmp/claude-0/s/909065034985/scratchpad/agents/G1-review/crops/gear-side-by-side.png). At 50 % the clustered lines above the cut do not match the toothed solid below (probe-gear-3840-050.png). Typical printable parts (brackets, enclosures, gears) have 5k-500k triangles, so this is the common case, not an edge case. MeshEdgesTest tests dense meshes only with sphere(6) and fineCube(60f, 30), which has flat faces only. The report lists clustering as an open issue but calls it only 'coarse'.",
+   "suggestion": "Above FEW_TRIANGLES, first take the crease edges (dihedral angle >= ~25-30 deg) plus the border edges of the welded mesh. The existing `lines(body.positions, body.triangles, n, angle, maxLines)` already does this for `outline` (MeshEdges.kt:64). Keep the sharpest/longest edges up to WIRE_LINES. Use clustering only when the crease set is too small to show the shape (smooth organic meshes), or only to add to it. Make it a permanent MeshEdgesTest with this gear at slices = 11 (3840 triangles): (a) the wireframe has at least 2*teeth vertical tooth edges, i.e. lines whose ends both lie at the tip radius at the same angle; (b) every line lies on an edge of the original mesh with a dihedral angle > 20 deg, so there are no chords across the flat cap."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "Progress glide never comes to rest for an infinite or very large height, so the view redraws endlessly instead of on demand",
+   "evidence": "JobScene.kt:129 `fun height(mm: Float): JobProgress = JobProgress(HEIGHT, if (mm.isNaN()) 0f else mm, 0, 0)` guards NaN but not +/-Infinity or absurd values. JobScene.kt:101 `else -> Pair(if (scene.height > 0f) height.coerceIn(0f, scene.height) else max(height, 0f), true)` passes them through when scene.height is 0, and a broken mesh can also make scene.height huge. JobRenderer.kt:156: the first moving frame uses seconds = 0, so part = 0. Then :160 `shownHeight += (height - shownHeight) * part` gives (Inf - 25) * 0 = NaN, and :162 `abs(height - shownHeight) < 0.02f` is never true. For large finite targets the float ulp (0.03 at 3e5, 1.0 at 1e7) is bigger than 0.02, and with part ~0.07 per frame the step rounds to no change, so the value sticks one ulp away. Probe ReviewProbeTest.progressThatNeverArrives: GlRig.session(160,160); JobRenderer with `clock = { now }` advanced 16 ms per frame and `onMoving = { asked++ }`; geometry = JobGeometry(JobScene()) (empty, height 0); first frame at JobProgress.height(25f), then progress = JobProgress.height(target). Count the frames until onMoving stops. Output: \"glide on empty from 25 mm to Infinity: NEVER RESTS: 700 frames, 700 requests for another frame\", the same for 1.0E7 and 300000.0. 400.0 rests after 137 frames, and on a fox scene (clamped) every target rests after 117 frames.",
+   "suggestion": "In JobProgress.height, map non-finite values to 0 (or treat +Inf as DONE) and clamp to a sane maximum, e.g. 10 000 mm. In JobRenderer.advance, jump straight to the target when the target or shownHeight is not finite, and stop when the remaining distance is below max(0.02, ulp(height) * 2) or when the step no longer changes shownHeight. Turn the probe into a JobPictureTest/GlRigTest case: on an empty scene, height(Float.POSITIVE_INFINITY) and height(1e7f) stop calling onMoving within ~200 frames."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "A status update with equal but newly allocated layerHeights/toolpaths resets the user's orbit and recomputes the whole geometry",
+   "evidence": "JobView.kt:95 compares by identity: `a.toolpaths !== b.toolpaths || a.layerHeights !== b.layerHeights`. JobView.kt:70 sets `framed = true` for every scene that is not `same`, and show() then calls frame(), which resets the camera; JobGeometry is worked out again too (0.45 s on this PC for 1.3M triangles in G1-rv2-gl). Probe ReviewViewProbeTest (Robolectric, JobView in a 1080x1100 layout): setScene(JobScene(bed, meshes = fox, layerHeights = layers())), idle; orbit with synthetic MotionEvents (camera yaw 40 -> 67, pitch 4.74 -> 18.24); setScene(JobScene(bed, meshes = first.meshes, layerHeights = layers())), where layers() returns a NEW FloatArray with the same values. Output: \"kept the user's view: false; back to the framed view: true\" (yaw = 40, pitch = 4.7408934). With the very same array instance the view is kept. The report's note only says to keep the JobMesh arrays stable. A UI that rebuilds the layer list on each printer status update (every 1-2 s) would snap the view back and rework the geometry every time.",
+   "suggestion": "Compare layerHeights with contentEquals (it is small). Only reframe when the job's bounding box or meshes really change; keep the user's camera otherwise. Say in setScene's KDoc which inputs must stay identical (toolpaths). Add a ViewsTest case that runs the probe sequence above and asserts that the camera is unchanged after the second setScene."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "Strong moire in the tool-path job view when layers are thinner than about 1.5 px (walls hidden)",
+   "evidence": "shots/hero-paths-without-walls.png shows sawtooth/wave bands across the whole infill body and a stair-stepped lower edge. The 90 mm vase spans about 600 px, so the layer pitch is about 1.3 px. JOB_PATH_FRAGMENT lights each line along its own direction (Shaders.kt:563 `vec3 along = dot(dx, dx) > dot(dy, dy) ? dx : dy;`), and the infill direction alternates from layer to layer, so this sub-pixel pattern aliases. JOB_FRAGMENT already fades its layer lines when layers get sub-pixel (Shaders.kt:156-159 `float layers_per_pixel = rise / u_layer; ... line *= 1.0 - smoothstep(0.34, 0.6, layers_per_pixel);`); the path shader has no such fade. No test asserts anything about this picture.",
+   "suggestion": "Fade the per-line thread lighting toward a flat role/gradient colour as layers_per_pixel (fwidth(world z) / layer height) approaches 0.5-1, as JOB_FRAGMENT does. Add a picture assertion on the body region of hero-paths-without-walls, e.g. the standard deviation of a 9x9 box-blurred luminance stays below a limit, or there is no periodic row pattern."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "The surface being printed (inside seen through the cut) ignores the filament colour",
+   "evidence": "Shaders.kt:128-132: `if (!gl_FrontFacing) { ... color = mix(BLUE, CYAN, 0.55) * (0.26 + 0.16 * max(thread.x, thread.y)) + CYAN * 0.16 * u_line;`. u_tint is not used. In shots/hero-several.png the orange cube's printed top, the face the 15-deg camera looks at, is cyan-blue/white, so from above the orange object reads as cyan. The white and black filament objects in probe-shots/probe-several-eight-050.png behave the same way. JobPictureTest.severalObjectsAndTheirColours samples only the side faces.",
+   "suggestion": "When u_tint.a >= 0.5, base the inside colour on u_tint (e.g. u_tint.rgb * 0.45 plus the cyan glow of u_line). Keep the app gradient only for colour 0. Extend severalObjectsAndTheirColours to sample the cut surface of the orange cube and require red > blue there. If the cyan cap is intended, state it in the report."
+  },
+  {
+   "id": "T6",
+   "severity": "minor",
+   "title": "Hero still lighter, more violet and flatter than the reference; translucent body and streak too weak (re-measured; the implementer partly disclosed this)",
+   "evidence": "My crops (crop_stats.py). Reference printed part (x230-700, y520-860): mean RGB (40,117,192), luminance 102, std 48, 57 % of pixels with luminance < 100. hero-lowpoly-068 (x430-760, y440-860): (74,121,224), luminance 119, std 34, 33 % dark. hero-dense-068: (74,120,225). The high ambient in JOB_FRAGMENT (`color = base * (0.57 + 0.50 * key + 0.10 * max(up, 0.0))`) plus a second fill light flattens the facets, so the faceted fox reads almost like a smooth body. Above the cut the body alpha is `0.032 + 0.15 * rim`, barely visible against the background. The wireframe cap is dominated by halos, so the low-poly figure looks dense, unlike the reference's few large facets. The light streak is thinner and shorter than in the reference. In portrait the plate runs out of the picture, while the reference shows the whole plate; this follows the spec ('frames the objects'). Mood, background glow and plate rim match the reference well.",
+   "suggestion": "Lower the ambient term (~0.35-0.4) and darken the side away from the key light. Raise the translucent body alpha (~0.06-0.08 at the rim). Widen and lengthen the streak. If the `solid` brightness mask of JobPictureTest (max channel >= 100) blocks darker shading, base that mask on coverage (difference to a progress-0 picture) instead of brightness, with the reason stated, rather than keeping the look light for the test. A test figure with fewer, larger facets (closer to the reference wolf) would make the comparison fair."
+  },
+  {
+   "id": "T7",
+   "severity": "minor",
+   "title": "Small objects in a multi-object job: wireframe halos merge into saturated blobs",
+   "evidence": "probe-shots/probe-several-eight-050.png (8 objects on the H2D bed, including foxes ~47 mm tall, at 50 %): above the cut each small fox's wireframe saturates into a white-cyan blob, the shapes cannot be read, and the 8 streaks overlap into one bright band. The line glow width is fixed in dp (`set.draw(0, count, (0.8f * density)...)` / LineSet halo), and WIRE_CELLS = 14 is relative to each object's own box. A 47 mm object therefore gets as many lines as a 300 mm one and is drawn at a fraction of the size.",
+   "suggestion": "Scale wire density with the object's projected size (fewer cells/lines for small objects), or fade halo intensity with on-screen line density. Add a picture assertion: in the region above the cut of a small object, the share of pixels with all channels > 240 stays below a limit (e.g. 15 %)."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Confirmed: the JobView tests only read snapshotRenderer(), so they would pass even if the background-to-screen path were broken. JobView now exposes what its live renderer shows (internal shownGeometry and shownCamera) and has an internal geometryOf hook. ViewsTest now reads the live renderer. aJobIsShownWhole asserts that JobRenderer.NOTHING is still shown before settle(), and that the worked-out geometry and framed camera are shown after it. aJobThatWasReplacedInTheMeantimeIsNotShown holds the Background thread with a latch and proves two things: a replaced scene that is still queued is never worked out, and a result finished after the next setScene is dropped. GlViewsTest now asserts that after settle() the snapshot is drawn from the very geometry the view shows. snapshotRenderer keeps its synchronous fallback for GlViews pictures only. These tests caught a bug in my own first fix (G1-d2-all, 2 failures): the initial scene was not the same object as NOTHING.scene, so attaching the view started work for an empty scene. Fixed with `scene = geometry.scene`."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Confirmed. JobScene now takes its layers from layerHeights, else from toolpaths.layerZ. heightOfLayer uses them, also when totalLayers is 0, and so does layerStep. The KDoc says so. New JobSceneTest.theLayersOfTheToolPathsAreTheLayersOfTheJob covers a thick first layer (0.2 mm, then 0.12 mm), variable layers given only as tool paths, and checks that layer 1 counts as printed. On the reviewed code it fails: 0.1204 instead of 0.2 (run G1-old-new-tests)."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "Confirmed. setScene now tells three cases apart. A different job is a change of bed, of the mesh array identities, of the matrices (compared with contentEquals) or of the tool-path identity: only then is the view reframed. A change of layers (compared with contentEquals), totalHeight or colours is worked out again, but the user's camera stays. Hidden roles and background only restyle: the current geometry is reused through JobGeometry.restyled, at once and with no work. Wireframes and volumes are cached process-wide by array identity, so a re-worked scene does not look for edges again. A result still being worked out takes a later look when it arrives, so status updates do not restart the work. setScene's KDoc states the identity contract (positions, indices and toolpaths must stay the same arrays; layers, hidden roles and background may be new values). Tests: ViewsTest.aStatusOfThePrinterForTheSameJobKeepsTheChosenViewAndWhatWasWorkedOut (the reviewer's sequence: new equal arrays keep the orbit and queue no work; a look change is shown at once; new layers keep the view and the same wire array) and statusesThatComeWhileTheJobIsWorkedOutDoNotStartTheWorkAnew."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Same root cause as R3, same fix. The reviewer's probe sequence (orbit, then a new JobScene with a new but equal layerHeights array) is now part of ViewsTest.aStatusOfThePrinterForTheSameJobKeepsTheChosenViewAndWhatWasWorkedOut. The test asserts that the live camera is unchanged and that geometryOf ran only once."
+     },
+     {
+      "id": "R4",
+      "status": "fixed",
+      "note": "Confirmed. JobView now bumps sceneSerial in onDetachedFromWindow, so queued work is skipped and the result of running work is dropped. Nothing is queued while the view is detached. onAttachedToWindow starts the work again if what is shown is not the current scene. Wireframes and volumes are kept in a synchronized, process-wide WeakHashMap keyed by the identity of the positions and indices arrays, so a re-created view for the same job reuses them. Tests: ViewsTest.aViewThatLeavesTheScreenDropsItsWorkAndTakesItUpWhenItComesBack and aNewViewOfTheSameJobUsesTheEdgesThatWereFoundBefore (assertSame on the wire array)."
+     },
+     {
+      "id": "R5",
+      "status": "fixed",
+      "note": "Confirmed. JobView catches OutOfMemoryError on its own: it retries without the wireframe, JobGeometry(scene, wires = false), so the bodies still show; failing that it shows the plate alone, with JobGeometry.bare keeping the layers. Any other Throwable is logged with Log.e and reported through onFailure, and the plate is shown. In PlateView, an out-of-memory error means no outline, without a message; other errors are logged. Tests use the injected geometryOf: ViewsTest.aJobTooLargeForTheMemoryIsShownWithoutItsEdgesOrWithItsPlateAlone (asks with wires, then without; then plate only; no onFailure) and aMistakeInWorkingOutAJobIsToldAndThePlateIsShown."
+     },
+     {
+      "id": "R6",
+      "status": "fixed",
+      "note": "Confirmed in MESH_FRAGMENT, JOB_FRAGMENT (2 places) and PLATE_FRAGMENT. All four bases are now clamped to 0..1, and the Shaders KDoc says why. New ShadersTest.noPowerIsTakenOfWhatCanComeOutBelowZero rejects any `pow(1.0 -` or `pow((1.0 -` and requires at least four clamped forms. It fails on the reviewed shaders (G1-old-new-tests)."
+     },
+     {
+      "id": "R7",
+      "status": "fixed",
+      "note": "Confirmed: Mat4.box scaled the bias by the size of the tower. LINE_VERTEX now places both ends on the plate with u_model first, then moves them towards the viewer (u_viewer) in plate coordinates, so u_bias is in mm on the plate whatever the model's scale. Stage passes u_vp, u_model, u_eye (still in line coordinates, for telling the sides of a body apart) and u_viewer. New PlatePictureTest.theEdgesOfTheTowerStayBehindWhatStandsInFrontOfIt puts a wall 2 mm in front of a 35x35x60 mm tower: 0 % of the pixels behind the wall change with the tower present (6 patches). On the reviewed code it is 82-86 %."
+     },
+     {
+      "id": "R8",
+      "status": "fixed",
+      "note": "Confirmed. PlateView now keeps outlines only for the selected object and the one selected before it (KEPT_OUTLINES = 2, least recently used out), and only while they are on the plate. PlateRenderer.syncMeshes deletes the LineSet of any outline the view no longer hands over or has replaced. Tests: ViewsTest.theOutlinesOfTheLastTwoSelectedObjectsAreKeptAndNoMore and GlRigTest.theOutlineOfAnObjectThatTheViewNoLongerKeepsLeavesTheGpu (outlinesHeld goes 1, 2, 1, 1 on the real GPU path)."
+     },
+     {
+      "id": "R9",
+      "status": "fixed",
+      "note": "Confirmed by my own measurements. JOB_FRAGMENT was reworked: purple only on the right quarter, almost no red in the blues, sharper and whiter key highlights, ambient 0.36, a stronger translucent body above the cut (0.05 + 0.24*rim, was 0.032 + 0.15*rim), and a brighter, longer streak. Printed part of hero-lowpoly-068 (crop 430,440-760,860) against the reference (crop 230,520-700,860), now -> reference: mean RGB (51,112,203) -> (40,117,192), luminance 104 -> 102, std 45 -> 48, dark share 58 % -> 57 %, bright 12 % -> 12 %. Before this fix: (74,121,224), 119, 34, 33 % dark. The absolute `solid` threshold was not what blocked this: the reference's own darkest body pixels (1st percentile of the brightest channel) are at 112, and the new look's at 109 (low-poly) and 112 (dense). JobPictureTest therefore keeps its threshold unchanged and passes. I looked at the pictures side by side (agents/G1/crops/side-ref-look.png)."
+     },
+     {
+      "id": "T6",
+      "status": "fixed",
+      "note": "Same as R9 (look reworked, numbers above). For the streak: the core was raised from 0.7 to 1.1 dp, it reaches 44 dp beyond the body (was 26), and its halo half-height is 10 dp. Remaining, by design or out of reach: the test figure is a procedural fox with many small facets, not the wolf, and the camera frames the objects (spec), so the whole plate is not always in view. Both are listed under open issues."
+     },
+     {
+      "id": "R10",
+      "status": "fixed",
+      "note": "Confirmed. SLICY_GL_RIG=required makes GlRig.assumeAvailable fail with the reason instead of skipping. It is an environment variable, like the existing SLICY_GL_RIG=off, rather than the -P property the reviewer suggested. New NoOpenGlTest.aPcWithoutOpenGlSkipsThePicturesUnlessTheyAreRequired covers both branches. My final gl run (127 tests) and app run (158 tests) both used it: 0 skipped."
+     },
+     {
+      "id": "R11",
+      "status": "fixed",
+      "note": "Confirmed. draw() now reads the volatile camera once and passes it to drawBodies, layerLines, drawPaths (for the layer pitch) and drawStreaks. Nothing in a frame reads the property again. There is no automated test: the race between the UI thread and one GL frame cannot be provoked deterministically. Checked by reading the code."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Confirmed with the reviewer's gear. Above 3000 triangles, MeshEdges.wireframe now takes the crease edges (dihedral angle >= 25 deg) and the open borders of the welded mesh. It does this with a half-edge table and keeps the sharpest edges up to WIRE_LINES (6000) using an angle histogram. Clustering is used only for round bodies (more than half of the surface curved below the crease angle) or when fewer than 3 creases exist. MeshEdgesTest.aDenseMachinedPartKeepsItsCreases tests the gear at 2880, 3840 and 9920 triangles: 80 upright tooth edges at each radius, every line on a mesh edge with more than 20 deg, 160 rim lines per cap, so no chords across the flat cap. theNumberOfLinesIsLimited keeps all 320 rim lines under a cap of 400. aDenseRoundBodyIsStillDrawnCoarse covers the round case. On the reviewed code: 484 lines, 40 upright edges, 52 lines under the cap, so the tests fail. The 1.3M-triangle fox still takes 0.46 s (wireframe)."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Confirmed. JobProgress.height now maps NaN to 0 and clamps to 0..10 000 mm (TALLEST). resolve() turns non-finite heights into 0. JobScene.height ignores non-finite or non-positive inputs. JobRenderer.advance jumps when the job is empty or the shown height is not finite, and ends a glide once a step no longer changes the float. Tests: JobSceneTest.numbersThatAreNoneOrBeyondAnyPrintDoNotBecomeHeights, and JobPictureTest.aProgressBeyondAnyPrintComesToRestToo (the reviewer's cases plus a job whose last layer is at 3e5 mm). Each case now comes to rest after 1 to 195 frames (limit 400). On the reviewed code the infinite case never rests within 1000 frames."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Confirmed: strong moiré in hero-paths-without-walls. JOB_PATH_FRAGMENT now fades the per-line light to its average over all directions on the plate once the layers are less than 1.5-3 px apart (u_layer_px, computed on the CPU). Walls (slicer roles 1-3, checked against BambuStudio's ExtrusionRole enum) keep their directional light, because one wall layer runs the same way as the one below, so the vase keeps its shading. A ripple measure (change of 9x9 block means of the light) was added to kindsOfLineThatAreHiddenAreNotDrawn. Infill now (0.63, 1.01), limit (3, 6); finished wall (1.87, 4.58); reviewed code (8.07, 21.5). Test change, stated in the test: the evenly lit infill now has more bright pixels than the whole vase, so the existing 'narrower without walls' bound (50-97 %) is now counted on covered pixels (brightest channel > 100): 271504 vs 287307, 94.5 %. Before, it was counted on bright-blue pixels, and on the reviewed code that check passed partly because of the moiré's dark bands. The lower bound on bright pixels stays."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "Confirmed. The inside seen through the cut now uses the filament colour (u_tint.rgb * 0.62); the app gradient stays for colour 0. severalObjectsAndTheirColours compares the cube's cut surface with the same cube in app colours, because the streak lies over both. Red minus blue is now 125 higher (limit 60). On the reviewed code the two are identical."
+     },
+     {
+      "id": "T7",
+      "status": "fixed",
+      "note": "Confirmed with the reviewer's 8 objects on the H2D plate. JobRenderer now dims the glow of a body's edges by how close together they lie on screen: edgeSpacing is the projected area divided by the wire length, in dp. Strength is full from 0.9 dp down to 0.2 at 0.25 dp and below. New JobPictureTest.smallFiguresAmongManyObjectsDoNotTurnIntoGlare: white glare above the cut is 0 % for all four small figures (limit 15 %; reviewed code 39, 8, 24 and 40 %). Their edges still light 96-99 % of the region (empty plate: 0-15 %). Picture: shots/hero-crowd.png; I checked by eye that the fox heads can be read."
+     }
+    ],
+    "files_changed": [
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/Shaders.kt (R6 clamps; R7 LINE_VERTEX bias in plate mm; T4 v_wall and u_layer_px fade in the job path shaders; T5 tinted inside; R9/T6 JOB_FRAGMENT look and translucent body)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/Stage.kt (R7: u_vp, u_model, u_eye, u_viewer; bias KDoc)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobScene.kt (R2 layers from the tool paths; T2 TALLEST clamp, non-finite heights; sanitised height and layerStep)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobRenderer.kt (R11 camera captured per frame; T2 advance; T4 u_layer_px; T7 edgeSpacing and strength; streak sizes; pixelsPerMm helper)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobGeometry.kt (wires flag, bare(), restyled(), process-wide wire/volume cache, Part.wireLength/bottom/summit)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt (R1 shownGeometry/shownCamera/geometryOf; R3/T3 sameJob/sameShapes/sameScene, restyling, pending results take later looks, KDoc contract; R4 attach/detach; R5 OOM fallback, Log.e plus onFailure)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateView.kt (R8 at most 2 outlines; R5 OOM vs other errors)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateRenderer.kt (R8 deletes outline LineSets the view no longer keeps; outlinesHeld)",
+     "app/src/main/kotlin/io/github/madtreasures/slicy/gl/MeshEdges.kt (T1 crease and border wireframe for dense meshes; clustering only for round bodies)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlRig.kt (R10 SLICY_GL_RIG=required)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/NoOpenGlTest.kt (R10 test)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/TestModels.kt (gear model)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/MeshEdgesTest.kt (T1 tests)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobSceneTest.kt (R2, T2 tests)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/ViewsTest.kt (R1, R3/T3, R4, R5, R8 tests; live-renderer assertions)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlViewsTest.kt (R1: snapshot drawn from the shown geometry)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/GlRigTest.kt (R8 GPU outline test)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/ShadersTest.kt (R6 pow guard)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobPictureTest.kt (T2 rest test, T4 ripple measure plus covered-pixel narrower check, T5 cut colour, T7 crowd test)",
+     "app/src/test/kotlin/io/github/madtreasures/slicy/gl/PlatePictureTest.kt (R7 tower behind a wall)",
+     "Unchanged in this round: gradle/libs.versions.toml, app/build.gradle.kts and the other gl files of the first attempt (Camera, BedGeometry, Palette, GlKit, GlShadows, GlViews and their tests). The temporary LookProbeTest.kt was deleted; a copy is in scratch agents/G1/look/. Nothing committed."
+    ],
+    "commands_run": [
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/G1/gl.sh G1-d1-quick <subset of gl tests>  (gl.sh wraps tools/gw2.sh <tree> <log> :app:testDebugUnitTest --tests <filter> -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=.../agents/G1/shots --console=plain)",
+      "result": "BUILD SUCCESSFUL; 50 tests, 0 failed"
+     },
+     {
+      "command": "bash .../agents/G1/gl.sh G1-d2-all '*.gl.*'",
+      "result": "121 tests, 2 failed (ViewsTest.aJobIsShownWhole, aViewThatLeavesTheScreen...): the initial JobView scene was not NOTHING.scene, so attaching started work. Fixed in JobView."
+     },
+     {
+      "command": "bash .../agents/G1/gl.sh G1-look1..G1-look7 '*.gl.LookProbeTest'  (temporary probe for the look, deleted afterwards) + python3 agents/G1/look/stats.py, hist.py, moire.py",
+      "result": "Pictures for tuning T4/T6/T7. Final hero-lowpoly-068 crop: mean (51,112,203), lum 104, std 45, dark 58 % vs reference (40,117,192), 102, 48, 57 %. Moiré metric for paths without walls: 8.09/21.85 -> 0.61/0.92."
+     },
+     {
+      "command": "bash .../agents/G1/gl.sh G1-d3-all '*.gl.*'",
+      "result": "126 tests, 2 failed, both new checks: (1) cut colour [229,218,201]: the streak lies over the cut, so the check now compares with the same cube in app colours; (2) kindsOfLine...: evenly lit infill had more bright pixels than the whole vase, so the narrower bound is now counted on covered pixels (reason in the test)"
+     },
+     {
+      "command": "bash .../agents/G1/gl.sh G1-d4-all '*.gl.*'",
+      "result": "BUILD SUCCESSFUL; 126 tests, 0 failed, 0 skipped"
+     },
+     {
+      "command": "Copy of the tree in scratch with the reviewed gl main code plus the new versions of JobPictureTest, PlatePictureTest, JobSceneTest, MeshEdgesTest and ShadersTest (TALLEST replaced by its value): tools/gw2.sh <copy> G1-old-new-tests :app:testDebugUnitTest --tests '*.gl.*' -PslicyHostLib=... --console=plain",
+      "result": "47 tests, 10 failed: exactly the new regression checks. T5 identical colours; T2 never rests (1000 frames); T7 glare 39/8/24/40 %; T4 ripple (8.07, 21.5); R2 0.1204 instead of 0.2; T2 Infinity passes; T1 484 lines and 40 upright edges, and 52 lines under the cap; R7 82-86 % of pixels changed; R6 unclamped pow. The copy was deleted afterwards."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash .../agents/G1/gl.sh G1-e1-gl-required '*.gl.*' --rerun  (final code)",
+      "result": "BUILD SUCCESSFUL in 2m 10s; 127 tests, 0 failed, 0 skipped. BedGeometry 9, Camera 16, GlRig 14, GlShadows 2, GlViewsCompose 1, GlViews 5, JobGeometry 9, JobPicture 12, JobScene 10, MeshEdges 13, NoOpenGl 3, PlatePicture 8, Shaders 4, Views 21. All 41 pictures in shots/ rewritten; checked them on contact sheets (agents/G1/sheets/final-*.png)."
+     },
+     {
+      "command": "SLICY_GL_RIG=off bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1-e2-nogl :app:testDebugUnitTest --tests '*.gl.*' --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current --console=plain",
+      "result": "BUILD SUCCESSFUL; 127 tests, 0 failed, 40 skipped (GlRig 14, GlViewsCompose 1, GlViews 5, JobPicture 12, PlatePicture 8). Message: 'the GL rig needs Mesa's EGL and OpenGL ES libraries (Ubuntu: apt-get install libegl1 libegl-mesa0 libgles2): UnsatisfiedLinkError: Failed to locate library: libEGL-switched-off.so'"
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash .../tools/gw2.sh /home/user/Slicy/.work/gltree G1-e3-app :app:testDebugUnitTest --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=.../agents/G1/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD FAILED: 'Gradle Test Executor 73 finished with non-zero exit value 137'. dmesg shows the cgroup OOM killer took the test JVM (2.4 GB RSS) while other agents' native compiles (4 cc1plus at about 2 GB each) were running. Environmental; re-run below."
+     },
+     {
+      "command": "same as G1-e3-app, log G1-e3b-app (final code, after memory was free again; stand-in printer lan3 port 8883 checked open)",
+      "result": "BUILD SUCCESSFUL in 3m 4s; 24 result files, 158 tests, 0 failures, 0 errors, 0 skipped: gl 127, core 25, journey 3, ui 3"
+     },
+     {
+      "command": "bash .../tools/gw2.sh /home/user/Slicy/.work/gltree G1-e4-build :app:assembleDebug :app:lintDebug --console=plain",
+      "result": "BUILD SUCCESSFUL in 58s; lintAnalyzeDebug ran; report: 0 errors, 0 warnings, 12 hints (6 NewerVersionAvailable, 5 GradleDependency, 1 AndroidGradlePluginVersion), none in gl/; no proxy refusals in the log"
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk",
+      "result": "exit 0: 834 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes), 685 different uses of the platform, all exist there"
+     },
+     {
+      "command": "unzip -l app-debug.apk | grep -ci lwjgl; unzip -p app-debug.apk 'classes*.dex' | grep -ac org/lwjgl",
+      "result": "0 and 0: test-only LWJGL not in the APK"
+     },
+     {
+      "command": "grep for TODO/FIXME/println/PROBE/TEMPORARY in gl main and test; git status --short",
+      "result": "none; only this step's files are modified or untracked; nothing committed"
+     }
+    ],
+    "open_issues": [
+     "No phone or GPU was available. Every picture comes from Mesa llvmpipe through LWJGL, with the production renderers under Robolectric. Phone drivers (shader precision, pow behaviour, MSAA/stencil offers) and frame times are unverified. Software timings for the 1.3M-triangle fox on this loaded machine: geometry 0.53-0.60 s, wireframe 0.46 s, first frame about 1.0 s.",
+     "Hero against the reference: the colour statistics of the printed part are now close. But the test figure is a procedural fox with many small facets, not the wolf, and the camera frames the objects (spec), so the whole plate is not always in view as it is in the reference.",
+     "Round bodies, where more than half of the surface curves below the crease angle, still get the coarse clustered wireframe. A part dominated by fillets counts as round. Above 6000 crease lines the least sharp are dropped (e.g. a 40-slice gear loses its 75-deg root edges).",
+     "R11 has no automated test (a race within one frame cannot be provoked deterministically).",
+     "The rig tests still skip by default where Mesa EGL/GLES (x86_64 Linux natives) are missing. Whoever runs the final verification must set SLICY_GL_RIG=required (an environment variable, not a -P property) to make that a failure.",
+     "The first full app run was killed by the container's OOM killer (exit 137) while other agents compiled native code. The test JVM may use up to 3 GB (existing maxHeapSize, forkEvery = 1), so heavy parallel builds can kill it again.",
+     "PlateView's background outline work is not cancelled when that view leaves the screen (R4 was about JobView). It is one outline per selection, and its result is dropped if the object is gone.",
+     "JobView: a later scene with new layer content or new mesh arrays still starts the work again; only the edge search is served from the cache. Callers must keep the mesh and tool-path arrays stable (documented in setScene).",
+     "Tool-path view: with walls hidden and layers less than about 3 px apart, the infill is evenly lit, so its single lines cannot be told apart at that scale (deliberate, against the moiré)."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "JobView.kt now exposes what the live renderer holds: shownGeometry and shownCamera (lines 41-46) and the injectable geometryOf. ViewsTest reads them. aJobIsShownWhole (line 175) asserts JobRenderer.NOTHING before settle() and the worked-out geometry plus the framed camera after it. aJobThatWasReplacedInTheMeantimeIsNotShown (line 412) holds the Background thread with a latch and covers both stale checks. GlViewsTest asserts that the snapshot is drawn from the same geometry the view shows. I mutation-tested JobView myself in a scratch copy, running ViewsTest and GlViewsTest (26 tests) once per mutant. M1, dropping `renderer.geometry = made`, failed 10 tests. M2, a post check of `if (true)`, failed 1. M3, no stale check at the start of the work, failed 2. M4, no serial bump on detach, failed 1. M5, layers compared by identity, failed 2. M6, reframing on every scene, failed 1. M7, dropping `failure = e`, failed 1. All 7 mutants were killed, and cmp confirmed the copy was restored afterwards."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "JobScene.kt:39 sets `layers = layerHeights ?: toolpaths.layerZ`. heightOfLayer (lines 72-87) uses these layers, also when totalLayers <= 0, and so does layerStep (line 90). The KDoc of layerHeights says so. JobSceneTest.theLayersOfTheToolPathsAreTheLayersOfTheJob passes in my runs G1-v1 and G1-v8. That it fails on the reviewed code (0.1204 instead of 0.2) comes from the engineer's log agents/G1/old-new-tests.txt, which I read; I did not re-run the old code."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "sameJob, sameShapes and sameScene (JobView.kt:159-183) compare layerHeights with contentEquals. A change of look only is restyled at once, with no work and no reframing. A change of layers, totalHeight or colours is worked out again but keeps the camera. setScene's KDoc states the identity contract. aStatusOfThePrinterForTheSameJobKeepsTheChosenViewAndWhatWasWorkedOut (line 342) and statusesThatComeWhileTheJobIsWorkedOutDoNotStartTheWorkAnew (line 383) pass. Mutants M5 and M6 were killed. In my own Robolectric probe (orbit, then a new JobScene with a new but equal layerHeights array) the result was 'kept the user's view: true; back to the framed view: false'. After a colour change the view was also kept, and the coloured scene was shown."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "onDetachedFromWindow bumps sceneSerial (JobView.kt:153-157). prepare() queues nothing while the view is detached (line 106), and onAttachedToWindow starts the work again if geometry.scene !== scene (lines 147-151). Wireframes and volumes are cached process-wide in a synchronized WeakHashMap keyed by the identity of the positions and indices arrays (JobGeometry.kt:169-176). The value holds no reference to its key. aViewThatLeavesTheScreenDropsItsWorkAndTakesItUpWhenItComesBack (line 446) and aNewViewOfTheSameJobUsesTheEdgesThatWereFoundBefore (line 471) pass, and mutant M4 was killed. Still open and disclosed: PlateView's outline work is not cancelled on detach. That is acceptable, because the finding was about JobView."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "JobView.work (lines 115-130) handles OutOfMemoryError in steps: it retries with geometryOf(scene, false), and if that fails it uses JobGeometry.bare. Any other Throwable is logged with Log.e, reported through onFailure, and the plate is shown. aJobTooLargeForTheMemoryIsShownWithoutItsEdgesOrWithItsPlateAlone (line 488) and aMistakeInWorkingOutAJobIsToldAndThePlateIsShown (line 519) pass, and mutant M7 was killed. PlateView treats OOM and other errors separately in the same way (lines 132-138). The scenario of the finding is fixed, but the retry adds a crash path; see N1."
+     },
+     {
+      "id": "R6",
+      "resolved": true,
+      "evidence": "All four bases that can go below zero are clamped to 0..1 in Shaders.kt: line 66 (MESH_FRAGMENT rim), lines 123 and 161 (JOB_FRAGMENT) and line 343 (PLATE_FRAGMENT sheen). The remaining pow calls (lines 69 and 158) take max(...,0) or `key`, which is already max(...,0). The KDoc at lines 8-9 explains why. ShadersTest.noPowerIsTakenOfWhatCanComeOutBelowZero passes."
+     },
+     {
+      "id": "R7",
+      "resolved": true,
+      "evidence": "LINE_VERTEX now places both ends on the plate with u_model first. It then moves them towards u_viewer by u_bias in plate mm (Shaders.kt:189-221), and Stage passes u_vp, u_model, u_eye and u_viewer. PlatePictureTest.theEdgesOfTheTowerStayBehindWhatStandsInFrontOfIt passes. In my G1-v1 run the changed-pixel shares behind the wall were [0,0,0,0,0,0]. The 82-86 % on the reviewed code comes from the engineer's log. The plate pictures of the reviewed and the current state are identical except plate-h2d-selected, where 0.1 % of the pixels differ."
+     },
+     {
+      "id": "R8",
+      "resolved": true,
+      "evidence": "PlateView.keepOutlines (lines 157-166) keeps at most KEPT_OUTLINES = 2 outlines: the selected mesh counts as newest, the least recently used is dropped, and only meshes still on the plate are kept. A result that arrives late is merged and then trimmed (lines 141-145). PlateRenderer.syncMeshes deletes the LineSet of any outline that is no longer handed over or that was replaced. ViewsTest.theOutlinesOfTheLastTwoSelectedObjectsAreKeptAndNoMore (line 689) and GlRigTest.theOutlineOfAnObjectThatTheViewNoLongerKeepsLeavesTheGpu pass on the real GPU path."
+     },
+     {
+      "id": "R9",
+      "resolved": true,
+      "evidence": "I re-measured the shots of my own G1-v1 run with the reviewer's crops. Printed part of hero-lowpoly-068: mean RGB (51,112,203), luminance 104, std 45, 58 % dark, 12 % bright. hero-dense-068: (49,109,202), luminance 102. Reference: (40,117,192), 102, 48, 57 %, 12 %. Reviewed state: (74,121,224), 119, 34, 33 % dark. The 1st percentile of the brightest channel is 112 in the reference, 109 for low-poly and 112 for dense, so the `solid` threshold (>= 100) does not hold the look back, and the engineer's reason holds. By eye the new hero is darker and has more contrast. Remaining and disclosed: the translucent body above the cut is still very faint (only +2..6 in G/B against before) and more blue-violet than the reference's teal, and the test figure is a procedural fox, not the wolf. Both are acceptable under the spec ('very faint')."
+     },
+     {
+      "id": "R10",
+      "resolved": true,
+      "evidence": "With SLICY_GL_RIG=required, GlRig.assumeAvailable fails instead of skipping. My runs with it: gl G1-v1 and G1-v8 had 127 tests and 0 skipped; app G1-v2 had 158 tests and 0 skipped. With SLICY_GL_RIG=off (G1-v7), 40 tests were skipped (GlRig 14, JobPicture 12, PlatePicture 8, GlViews 5, GlViewsCompose 1) with the apt-get hint. NoOpenGlTest covers both branches. It is an environment variable, not the suggested -P property. The variable reaches the test JVM and is documented as an open issue, which is acceptable."
+     },
+     {
+      "id": "R11",
+      "resolved": true,
+      "evidence": "I checked this by reading the code; there is no automated test (disclosed). JobRenderer.kt:221 reads `val camera = this.camera` once per frame. drawBodies (line 260), layerLines (338), drawPaths (346), drawStreaks (393) and edgeSpacing take `camera` as a parameter that shadows the property. No other read of the property remains in the frame path."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "Above 3000 triangles, MeshEdges.wireframe now takes creases of at least 25 degrees and open borders through a half-edge table (creases(), lines 450-523). Clustering remains only for round bodies or fewer than 3 creases. In my probe the gear with slices = 11 (3840 triangles) gives 2080 lines in 33.5 ms. Its pictures vprobe-gear-3840-000/050 show crisp teeth and no chords across the cap. MeshEdgesTest.aDenseMachinedPartKeepsItsCreases (line 225; 2880, 3840 and 9920 triangles), aDenseRoundBodyIsStillDrawnCoarse and theNumberOfLinesIsLimited pass. The 1.3M-triangle fox was prepared in 0.61 s. The new crease path brings two new defects, N2 (cost) and N3 (truncation when the cap is reached)."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "JobProgress.height maps NaN to 0 and clamps to 0..TALLEST = 10 000 mm (JobScene.kt:146). resolve() turns non-finite values into 0 (line 117). JobRenderer.advance jumps on an empty job or a non-finite shown height, and stops when a step no longer changes the float. JobPictureTest.aProgressBeyondAnyPrintComesToRestToo comes to rest after 1, 1, 1, 125, 195 and 182 frames (limit 400). In my own probe the empty job rests after 1 frame for Infinity, 1e7, 3e5, 400, NaN and -5. The fox rests after 100-117 frames, and a non-empty 0-mm (flat) job after 100-182."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "Same root cause and fix as R3. I ran the reviewer's exact sequence (orbit, then a new but equal layerHeights array) as a probe: the view was kept and not reframed. ViewsTest line 342 asserts that the live camera is unchanged and that geometryOf ran once. Mutants M5 and M6 were killed."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "JOB_PATH_FRAGMENT fades the light along each line to an even light once u_layer_px drops below 1.5-3 px, while walls (v_wall, roles 1-3) keep their light. u_layer_px is layerStep times pixels per mm (JobRenderer.kt:364). The moiré in hero-paths-without-walls is gone by eye. My run's ripple values: infill (0.63, 1.01), limit (3, 6); finished wall (1.87, 4.58). The reviewed code's (8.07, 21.5) comes from the engineer's log. The 'narrower without walls' bound now counts covered pixels: 271504 against 287307, i.e. 94.5 %, within 50-97 %. The lower bound on bright pixels stays, and the reason is written in the test. This measures the same property and does not weaken the test."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "The inside seen through the cut uses u_tint.rgb * 0.62 when the mesh is tinted, and the app gradient only for colour 0. In my run the orange cube's cut surface is [229,218,201] against [126,209,223] for the same cube in app colours, a red-minus-blue gain of +125 (limit 60). By eye the cut of the orange cube is now orange-white instead of cyan."
+     },
+     {
+      "id": "T6",
+      "resolved": true,
+      "evidence": "Same rework as R9, with the same numbers. Ambient is 0.36, the body above the cut is 0.05 + 0.24*rim, and the streak is STREAK_DP 10 and STREAK_BEYOND_DP 44 with a 1.1 dp core. The colour statistics of the printed part now match the reference within a few units. The remaining differences (very faint body, procedural fox, framing of the objects per the spec) are disclosed and acceptable."
+     },
+     {
+      "id": "T7",
+      "resolved": true,
+      "evidence": "JobRenderer dims the edge glow by edgeSpacing: projected area divided by the wire length on the plate in dp, with strength 0.2..1 between 0.25 and 0.9 dp. The wire length takes the mesh matrix into account (JobGeometry.lengthOf). In my run of JobPictureTest.smallFiguresAmongManyObjectsDoNotTurnIntoGlare the glare share is 0.0 for all four small figures (limit 0.15). Their edges still light 0.96-0.99 of the region, against 0-0.15 on the empty plate. In my 8-object probe and in a zoomed crop of hero-crowd the fox heads can be read."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "minor",
+      "title": "A non-OOM error in the retry after an OutOfMemoryError escapes JobView.work and crashes the app",
+      "evidence": "JobView.kt:116-130 nests `try { geometryOf(wanted, false) } catch (again: OutOfMemoryError) { JobGeometry.bare(wanted) }` inside `catch (e: OutOfMemoryError)`. In Kotlin, the sibling `catch (e: Throwable)` does not catch what a catch block throws. Any other Throwable from the second try therefore leaves the task passed to Background.run, which hands it to executor.execute (PlateView.kt:39), and reaches the uncaught-exception handler of the 'slicy-3d' thread. On Android that handler kills the process. The reviewed code caught every Throwable there. My probe in a scratch copy used a geometryOf that throws OutOfMemoryError with wires and IllegalStateException without. Output: 'shown scene is the new one: false; onFailure: []; uncaught on other threads: [slicy-3d: IllegalStateException: a mistake in the bodies]'. A real chain exists: JobGeometry.own computes MeshEdges.wireframe before volume(mesh) (JobGeometry.kt:173). A huge mesh can therefore die of OOM in the wireframe, and the retry then reaches a bug in the body path for the first time, e.g. an index out of range, which MeshEdges.weld skips but the body code may not. ViewsTest.aJobTooLargeForTheMemoryIsShownWithoutItsEdgesOrWithItsPlateAlone injects OOM only.",
+      "suggestion": "Give the retry the same handling: inside the OOM branch, add `catch (t: Throwable) { Log.e(...); failure = t; JobGeometry.bare(wanted) }`, or loop over the attempts with a single handler. Also make Background.run log a Throwable from a task instead of letting it reach the thread's uncaught handler. Add a ViewsTest where wires=true throws OutOfMemoryError and wires=false throws IllegalStateException: onFailure is called once, the plate is shown, and nothing is uncaught."
+     },
+     {
+      "id": "N2",
+      "severity": "minor",
+      "title": "The new crease search costs the square of a vertex's valence: fan-triangulated meshes block the shared slicy-3d thread for seconds",
+      "evidence": "For every side h, Sides.forEachEdge (MeshEdges.kt:379-406) scans the whole list of sides leaving both ends of the edge (lines 387 and 394) to find the opposite side, and creases() runs this pass twice (lines 479 and 509). A vertex where V triangles meet therefore costs about 2*V^2 per pass. My MeshEdges.wireframe timings on this PC (probe in a scratch copy): cone with 20,000 segments (40,000 triangles; apex and base centre each of valence 20,000): 4,989 ms. 40,000 segments (80,000 triangles): 14,934 ms. By contrast, a subdivided box of 1.2M triangles takes 1,186 ms and a gear of 1M triangles 812 ms. For every mesh above 3000 triangles the reviewed code used O(n) clustering. The work runs on the single 'slicy-3d' executor (PlateView.kt:30-41). Meanwhile the job view shows only the plate, and the plate view's selection outline and any other job view wait behind it; a phone is several times slower. Fans from one centre vertex produce such valences: caps of finely tessellated cylinders and cones, and CAD exports that fan planar faces with many boundary vertices. No MeshEdgesTest bounds the time for high valence.",
+      "suggestion": "Find the opposite side in O(1) or O(log V): sort the leaving sides of each vertex by their end vertex and binary-search, or hash edges by (min, max) as lines() does. Otherwise fall back to reduced() when the largest valence exceeds a limit (e.g. 2,000). Add a MeshEdgesTest with a 40,000-segment cone that must finish within about 1 s."
+     },
+     {
+      "id": "N3",
+      "severity": "minor",
+      "title": "When the WIRE_LINES cap is reached, ties are kept in triangle order; duplicated triangles make every edge a 180-degree crease, so only part of a body gets lines",
+      "evidence": "creases() admits all edges down to the least whole degree that fits. Of that degree it keeps them in the order forEachEdge visits them, i.e. triangle index order (MeshEdges.kt:497-523, `if (rest < room) rest++`). forEachEdge counts every side along an edge. If each triangle is stored twice, the count is 4, so the edge is MANY at 180 degrees (line 404) and every edge lands in the top bucket. weld() (lines 99-140) drops degenerate triangles but not duplicates, whereas reduced() keeps 'the triangles that still have three different corners, each once' (line 283). Probes in a scratch copy: sphere(5), 20,480 triangles: 1,998 lines. The same sphere with every triangle twice: 6,000 lines, a dense patch over part of the sphere and no lines on the rest (probe-shots/vprobe-sphere-doubled-040.png). Faceted fox(4): 1,164 lines; doubled: 6,000 lines, a dense patch on the head and an ear without lines. The truncation also hits clean meshes: 30x30 separate 2.4x2.4x6 mm boxes have 10,800 triangles and 10,800 right-angle edges. They give 6,000 lines on only 500 of the 900 boxes, all in rows 0..16 (vprobe2-boxes-30x30-033.png). 20x20 boxes (4,800 edges) all get lines. Parts with more than 6,000 edges at the same angle (stud and pin arrays, grids, honeycomb panels, chamfered Gridfinity-style plates) therefore get one region fully wired and the rest bare. The engineer's open issue mentions only that the least sharp creases are dropped.",
+      "suggestion": "In weld(), drop exact duplicate triangles, keyed on the sorted corner triple as reduced() does, so that doubled surfaces get their real dihedral angles. When the cap is reached, thin the edges of the boundary degree evenly, e.g. every k-th edge or the longest ones, instead of taking the first in index order. Add MeshEdgesTest cases: a doubled sphere gives the same wireframe as the sphere, and an array of 900 boxes gets lines spread over the whole array."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "SLICY_GL_RIG=required bash agents/G1-verify/scripts/gl.sh /home/user/Slicy/.work/gltree G1-v1-gl '*.gl.*' --rerun (gw2.sh :app:testDebugUnitTest -PslicyHostLib=.../hostlib/current -PslicyShots=agents/G1-verify/shots)",
+      "result": "BUILD SUCCESSFUL in 1m38s. 127 tests, 0 failed, 0 skipped. Printed values: tower behind wall [0,0,0,0,0,0]; cut colour [229,218,201] vs [126,209,223]; rest frames 1,1,1,125,195,182; crowd glare 0.0 x4; infill ripple (0.63,1.01); covered 287307/271504; gears 1600/2080/5120 lines; 1.3M triangles prepared in 0.61 s"
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash tools/gw2.sh /home/user/Slicy/.work/gltree G1-v2-app :app:testDebugUnitTest --rerun -PslicyHostLib=... -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=agents/G1-verify/app-shots -PslicySampleProject=.../flowrate-test-pass1.3mf --console=plain (lan3 ports 8883/990 checked open first)",
+      "result": "GRADLE OK. 24 result files, 158 tests, 0 failed, 0 skipped (gl 127, core 25, journey 3, ui 3)"
+     },
+     {
+      "command": "python3 crop statistics (reviewer's crops) on my shots and the reference; 1st percentile of the brightest channel; side-by-side crops in agents/G1-verify/crops/",
+      "result": "hero-lowpoly-068 (51,112,203) lum 104 std 45 dark 58 %; dense (49,109,202) lum 102; reference (40,117,192) 102/48/57 %; reviewed state (74,121,224) 119/34/33 %. p1 of max channel: reference 112, low-poly 109, dense 112"
+     },
+     {
+      "command": "read agents/G1/old-new-tests.txt (the engineer's run of the new tests on the reviewed main code)",
+      "result": "47 tests, 10 failed, exactly the new regression checks (T5, T2 x2, T7, T4, R2, T1, R7, R6). I did not re-run the old code myself"
+     },
+     {
+      "command": "SLICY_GL_RIG=required gl.sh <scratch copy of the tree> G1-v3-probe '*.gl.VerifyProbeTest' (7 probes: status update with equal layers, OOM then a mistake, glides, gears, dense non-round timings, doubled triangles, 8 objects)",
+      "result": "BUILD SUCCESSFUL in 2m54s. View kept after equal layers; glides rest (empty: 1 frame; fox: 100-117; flat: 100-182); gear-3840 2080 lines in 33.5 ms; N1 uncaught IllegalStateException on slicy-3d; N2 cone 40k segments 14,934 ms; N3 doubled sphere 6,000 lines (a patch)"
+     },
+     {
+      "command": "bash agents/G1-verify/scripts/mutations.sh (7 JobView mutants in the scratch copy; for each, gw2.sh G1-v4-mut-Mx :app:testDebugUnitTest --tests '*.gl.ViewsTest' --tests '*.gl.GlViewsTest')",
+      "result": "All killed. Failures: M1 10, M2 1, M3 2, M4 1, M5 2, M6 1, M7 1 (of 26). Afterwards cmp showed the copy's JobView.kt equal to the tree's again"
+     },
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh <copy> G1-v6-probe2 :app:testDebugUnitTest --tests '*.gl.VerifyProbe2Test' (box arrays beyond the cap)",
+      "result": "20x20 boxes: 4800 lines, 400/400 boxes. 30x30 boxes: 6000 lines on only 500/900 boxes, rows 0..16. Probe files then removed from the copy"
+     },
+     {
+      "command": "bash tools/gw2.sh /home/user/Slicy/.work/gltree G1-v5-build :app:assembleDebug :app:lintDebug --console=plain; then G1-v5b-lint :app:lintAnalyzeDebug --rerun :app:lintAnalyzeDebugUnitTest --rerun :app:lintAnalyzeDebugAndroidTest --rerun :app:lintReportDebug --rerun :app:lintDebug",
+      "result": "Both BUILD SUCCESSFUL. assembleDebug was up to date for the unchanged sources. Lint analysis re-run (3m38s): 0 errors, 0 warnings, 12 hints (6 NewerVersionAvailable, 5 GradleDependency, 1 AndroidGradlePluginVersion), none in gl/"
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk; unzip -l | grep -ci lwjgl; unzip -p 'classes*.dex' | grep -ac org/lwjgl",
+      "result": "exit 0: 834 classes checked against API 28, 685 uses, all exist. LWJGL: 0 entries and 0 in dex"
+     },
+     {
+      "command": "SLICY_GL_RIG=off gw2.sh /home/user/Slicy/.work/gltree G1-v7-nogl :app:testDebugUnitTest --tests '*.gl.*' --rerun",
+      "result": "GRADLE OK. 127 tests, 0 failed, 40 skipped (GlRig 14, JobPicture 12, PlatePicture 8, GlViews 5, GlViewsCompose 1) with the libegl1/libegl-mesa0/libgles2 hint"
+     },
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh /home/user/Slicy/.work/gltree G1-v8-gl-again :app:testDebugUnitTest --tests '*.gl.*' --rerun (shots to agents/G1-verify/shots2), then a pixel comparison with G1-v1's shots",
+      "result": "BUILD SUCCESSFUL in 3m3s. 127 tests, 0 failed, 0 skipped. All 41 pictures are pixel-identical to the first run, so the picture tests are deterministic"
+     },
+     {
+      "command": "git status --short and sha1sum of the 33 step files, compared with the snapshot taken at the start (agents/G1-verify/tree-start.txt); grep for println/TODO/FIXME/PROBE in gl main",
+      "result": "Tree unchanged: same 33 status lines, all hashes identical, HEAD bb990ff, no stash. Only step files are modified. No debug leftovers. My probes and scripts exist only in scratch (agents/G1-verify/)"
+     }
+    ],
+    "verdict": "All 18 findings (R1-R11, T1-T7) are resolved as the engineer claims. I checked this by reading the code, running the new tests and my own probes, and mutation-testing JobView: all 7 mutants were killed. Two things I did not re-run myself: that the new tests fail on the reviewed code (I took that from the engineer's log), and R11, which I checked only by reading the code. With SLICY_GL_RIG=required, every suite of the step passes: gl had 127 tests, 0 failed, 0 skipped, in two runs whose 41 pictures are pixel-identical; the app had 158 tests, 0 failed, 0 skipped. assembleDebug passes, lint shows 0 errors and 0 warnings, the API-28 check passes, and LWJGL is not in the APK. With SLICY_GL_RIG=off, 40 tests are skipped, as stated. The fixes brought three new minor defects. N1: a non-OOM error in the OOM retry escapes to the slicy-3d thread and crashes the app; this is a one-line fix and should be made before merging. N2: the new crease search costs the square of a vertex's valence (15 s for an 80k-triangle cone). N3: when the 6000-line cap is reached, edges at the same angle are kept in triangle order, and duplicated triangles make every edge 180 degrees, so the wireframe covers only part of the body. None of these blocks the look or the main paths. The tree was not modified."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "A non-OOM error in the retry after an OutOfMemoryError escapes JobView.work and crashes the app",
+     "evidence": "JobView.kt:116-130 nests `try { geometryOf(wanted, false) } catch (again: OutOfMemoryError) { JobGeometry.bare(wanted) }` inside `catch (e: OutOfMemoryError)`. In Kotlin, the sibling `catch (e: Throwable)` does not catch what a catch block throws. Any other Throwable from the second try therefore leaves the task passed to Background.run, which hands it to executor.execute (PlateView.kt:39), and reaches the uncaught-exception handler of the 'slicy-3d' thread. On Android that handler kills the process. The reviewed code caught every Throwable there. My probe in a scratch copy used a geometryOf that throws OutOfMemoryError with wires and IllegalStateException without. Output: 'shown scene is the new one: false; onFailure: []; uncaught on other threads: [slicy-3d: IllegalStateException: a mistake in the bodies]'. A real chain exists: JobGeometry.own computes MeshEdges.wireframe before volume(mesh) (JobGeometry.kt:173). A huge mesh can therefore die of OOM in the wireframe, and the retry then reaches a bug in the body path for the first time, e.g. an index out of range, which MeshEdges.weld skips but the body code may not. ViewsTest.aJobTooLargeForTheMemoryIsShownWithoutItsEdgesOrWithItsPlateAlone injects OOM only.",
+     "suggestion": "Give the retry the same handling: inside the OOM branch, add `catch (t: Throwable) { Log.e(...); failure = t; JobGeometry.bare(wanted) }`, or loop over the attempts with a single handler. Also make Background.run log a Throwable from a task instead of letting it reach the thread's uncaught handler. Add a ViewsTest where wires=true throws OutOfMemoryError and wires=false throws IllegalStateException: onFailure is called once, the plate is shown, and nothing is uncaught."
+    },
+    {
+     "id": "V1-2",
+     "severity": "minor",
+     "title": "The new crease search costs the square of a vertex's valence: fan-triangulated meshes block the shared slicy-3d thread for seconds",
+     "evidence": "For every side h, Sides.forEachEdge (MeshEdges.kt:379-406) scans the whole list of sides leaving both ends of the edge (lines 387 and 394) to find the opposite side, and creases() runs this pass twice (lines 479 and 509). A vertex where V triangles meet therefore costs about 2*V^2 per pass. My MeshEdges.wireframe timings on this PC (probe in a scratch copy): cone with 20,000 segments (40,000 triangles; apex and base centre each of valence 20,000): 4,989 ms. 40,000 segments (80,000 triangles): 14,934 ms. By contrast, a subdivided box of 1.2M triangles takes 1,186 ms and a gear of 1M triangles 812 ms. For every mesh above 3000 triangles the reviewed code used O(n) clustering. The work runs on the single 'slicy-3d' executor (PlateView.kt:30-41). Meanwhile the job view shows only the plate, and the plate view's selection outline and any other job view wait behind it; a phone is several times slower. Fans from one centre vertex produce such valences: caps of finely tessellated cylinders and cones, and CAD exports that fan planar faces with many boundary vertices. No MeshEdgesTest bounds the time for high valence.",
+     "suggestion": "Find the opposite side in O(1) or O(log V): sort the leaving sides of each vertex by their end vertex and binary-search, or hash edges by (min, max) as lines() does. Otherwise fall back to reduced() when the largest valence exceeds a limit (e.g. 2,000). Add a MeshEdgesTest with a 40,000-segment cone that must finish within about 1 s."
+    },
+    {
+     "id": "V1-3",
+     "severity": "minor",
+     "title": "When the WIRE_LINES cap is reached, ties are kept in triangle order; duplicated triangles make every edge a 180-degree crease, so only part of a body gets lines",
+     "evidence": "creases() admits all edges down to the least whole degree that fits. Of that degree it keeps them in the order forEachEdge visits them, i.e. triangle index order (MeshEdges.kt:497-523, `if (rest < room) rest++`). forEachEdge counts every side along an edge. If each triangle is stored twice, the count is 4, so the edge is MANY at 180 degrees (line 404) and every edge lands in the top bucket. weld() (lines 99-140) drops degenerate triangles but not duplicates, whereas reduced() keeps 'the triangles that still have three different corners, each once' (line 283). Probes in a scratch copy: sphere(5), 20,480 triangles: 1,998 lines. The same sphere with every triangle twice: 6,000 lines, a dense patch over part of the sphere and no lines on the rest (probe-shots/vprobe-sphere-doubled-040.png). Faceted fox(4): 1,164 lines; doubled: 6,000 lines, a dense patch on the head and an ear without lines. The truncation also hits clean meshes: 30x30 separate 2.4x2.4x6 mm boxes have 10,800 triangles and 10,800 right-angle edges. They give 6,000 lines on only 500 of the 900 boxes, all in rows 0..16 (vprobe2-boxes-30x30-033.png). 20x20 boxes (4,800 edges) all get lines. Parts with more than 6,000 edges at the same angle (stud and pin arrays, grids, honeycomb panels, chamfered Gridfinity-style plates) therefore get one region fully wired and the rest bare. The engineer's open issue mentions only that the least sharp creases are dropped.",
+     "suggestion": "In weld(), drop exact duplicate triangles, keyed on the sorted corner triple as reduced() does, so that doubled surfaces get their real dihedral angles. When the cap is reached, thin the edges of the boundary degree evenly, e.g. every k-th edge or the longest ones, instead of taking the first in index order. Add MeshEdgesTest cases: a doubled sphere gives the same wireframe as the sphere, and an array of 900 boxes gets lines spread over the whole array."
+    }
+   ]
+  }
+ ]
+}

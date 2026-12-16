@@ -1,0 +1,683 @@
+{
+ "step": "A1a",
+ "impl": {
+  "summary": "Step A1a (the shell of version 2: new look, four tabs, dashboard, ⓘ info boxes) is done in /home/user/Slicy/.work/apptree. It is uncommitted and sits on top of bb990ff2957d5122ccd215e23fcac37bf16e6c70.\n\nMost of the work comes from the first attempt:\n- the dark-only design system with bundled Montserrat SemiBold and Bold\n- the Drucker/Dateien/Verlauf/Profil shell with Navigator\n- the dashboard with hero3d/heroLive slots and honest interim content\n- the Profil tab and an empty Verlauf tab\n- the Info.kt components, with every static explanation moved behind a ⓘ\n- all old screens restyled\n- the inventory, look tests and unit tests\n\nIn this continuation I did these things:\n- Checked the work against every 'Done means' item: inventory rows, strings in both languages, all 77 screenshots, and coverage of the 1.0.0 journeys.\n- Fixed one rule violation. The printer form showed the access code as readable text, which BRIEF forbids (\"never display access codes\"). It is now drawn as dots, with an eye toggle that shows it. JourneyTest checks this.\n- Re-ran every check of the step on the final tree:\n  - `:app:testDebugUnitTest`: 67 tests, 0 failures, 0 errors, 0 skipped. 1.0.0 had 48 test runs; 19 are new and none were removed.\n  - `:app:assembleDebug`: OK.\n  - `:app:lintDebug` with analysis forced to re-run: 0 errors, 0 warnings, 12 hints, identical to 1.0.0.\n  - `check-android-api.py` on the debug APK: 1005 classes; all 648 platform uses exist in API 28.\n\nWhere things are:\n- Inventory: /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/inventory.md. It lists 99 functions of 1.0.0, each with its new place.\n- Final screenshots: /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots/ (77 PNGs, all written by the final run).\n\nNot verified: nothing was run on a real device or against a real printer.",
+  "files_changed": [
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/MainActivity.kt (first attempt): status and navigation bars always dark (SystemBarStyle.dark); the onConfigurationChanged override is gone; handleIntent calls ui.showFiles(), so files from other apps land on the Dateien tab.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/EngineRepository.kt (first attempt): Notice.Failure(titleRes, detail, infoRes = 0) has a new infoRes; new private PrintFileException for already sliced print files.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AboutScreen.kt (first attempt): restyled; the texts sit behind ⓘ.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AppRoot.kt (first attempt): enum Tab, sealed Screen, Navigator(start = Tab.PRINTER), UiState with heroMode/heroFullScreen/plateCamera/showFiles(), the tab shell with BottomBar and back handling.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Common.kt (first attempt): TopBar, SubScreen, SectionTitle(info), SlicyDialog, ChoiceDialog, TextInputDialog and ConfirmDialog in the new look.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/PrinterScreens.kt (first attempt): PrinterSettingsScreen replaces PrinterScreen; new LinkStatus and LocalNetworkPermission; PrinterFilaments is now public; linkProblemText returns Issue. This continuation: in PrinterFormScreen the access code is hidden (PasswordVisualTransformation) and the new private RevealToggle (eye, 48dp, role Switch) shows it.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SendScreen.kt (first attempt): restyled; problems shown as Issue lines with ⓘ.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SettingsList.kt (first attempt): restyled.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SettingsScreens.kt (first attempt): Machine, Filaments, FilamentSettings and Process screens restyled; hints behind ⓘ.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Theme.kt (first attempt): SlicyColors, DisplayFont (Montserrat) and SlicyTheme, always dark.",
+   "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Workspace.kt (first attempt): the Dateien tab in the new look; PlateView used unchanged; the camera memory now comes from UiState.plateCamera.",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Dashboard.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/DashboardModel.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Design.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Hero.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/HistoryScreen.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Icons.kt (first attempt; this continuation added SlicyIcons.Eye)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Info.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/ProfileScreen.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/res/font/montserrat_semibold.ttf (first attempt, 180584 bytes)",
+   "A /home/user/Slicy/.work/apptree/app/src/main/res/font/montserrat_bold.ttf (first attempt, 181028 bytes)",
+   "M /home/user/Slicy/.work/apptree/app/src/main/res/values/strings.xml (first attempt: strings moved behind ⓘ; this continuation: + form_code_show 'Show access code')",
+   "M /home/user/Slicy/.work/apptree/app/src/main/res/values-de/strings.xml (first attempt: the same; this continuation: + form_code_show 'Zugangscode anzeigen')",
+   "M /home/user/Slicy/.work/apptree/app/src/main/res/values/colors.xml (first attempt)",
+   "M /home/user/Slicy/.work/apptree/app/src/main/res/values/themes.xml (first attempt): parent android:Theme.Material.NoActionBar, window background #05070D, transparent bars, light-bar flags false.",
+   "D /home/user/Slicy/.work/apptree/app/src/main/res/values-night/colors.xml (first attempt)",
+   "D /home/user/Slicy/.work/apptree/app/src/main/res/values-night/themes.xml (first attempt)",
+   "D /home/user/Slicy/.work/apptree/app/src/main/res/drawable/ic_arrange.xml (first attempt; replaced by SlicyIcons)",
+   "D /home/user/Slicy/.work/apptree/app/src/main/res/drawable/ic_printer.xml (first attempt; replaced by SlicyIcons)",
+   "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Journey.kt (first attempt): openTab/assertTab helpers; shot() calls assertExplanationsAreHidden().",
+   "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/JourneyTest.kt (first attempt: adapted to the tabs; this continuation: asserts that the access code is hidden, the eye shows it, and it hides again)",
+   "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/FilesJourneyTest.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ShellJourneyTest.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/DashboardLookTest.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/DashboardModelTest.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/NavigatorTest.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/ProfileLookTest.kt (first attempt)",
+   "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/ProgressMarksTest.kt (first attempt)",
+   "Scratch (not in the tree): /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/inventory.md (first attempt; this continuation updated row H20 and added the hidden access code to the list of new things)"
+  ],
+  "commands_run": [
+   {
+    "command": "cd /home/user/Slicy/.work/apptree && git status --short && git diff --stat bb990ff -- printerlink engine app/src/main/kotlin/io/github/madtreasures/slicy/gl app/src/test/kotlin/io/github/madtreasures/slicy/gl gradle app/build.gradle.kts app/src/main/AndroidManifest.xml app/src/main/assets app/src/main/jniLibs",
+    "result": "HEAD is still bb990ff. 18 files modified, 4 deleted, 15 untracked entries (16 new files including the 2 fonts), all under app/. Tracked changes: 22 files, +2394/-1641 lines. Nothing changed in printerlink/, engine/, gl/ (main and test), gradle/, app/build.gradle.kts, AndroidManifest.xml, assets or jniLibs."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-compile :app:assembleDebug :app:compileDebugUnitTestKotlin --console=plain",
+    "result": "BUILD SUCCESSFUL in 1m 1s. This was the first attempt's tree, before my change."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-test1 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+    "result": "BUILD SUCCESSFUL in 2m 11s. 67 tests, 0 failures, 0 errors, 0 skipped. This was the tree before the access-code change; superseded by A1a-r2-test5."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-lint1 :app:assembleDebug :app:lintDebug --console=plain",
+    "result": "BUILD SUCCESSFUL in 5s. The lint tasks were UP-TO-DATE (inputs unchanged since the first attempt). Report: 0 errors, 0 warnings, 12 hints. Superseded by A1a-r2-lint2."
+   },
+   {
+    "command": "ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk (before the access-code change)",
+    "result": "998 classes checked against API 28; all 648 uses exist there; exit 0. Superseded by the final run below."
+   },
+   {
+    "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/scripts/fontinfo.py app/src/main/res/font/montserrat_semibold.ttf app/src/main/res/font/montserrat_bold.ttf; sha256sum app/src/main/res/font/*.ttf",
+    "result": "Montserrat SemiBold (weight 600) and Montserrat Bold (700), both 'Version 9.000'. Copyright 2011 The Montserrat Project Authors; licence URL https://openfontlicense.org (SIL OFL 1.1); fsType 0. SHA-256: semibold c535bb158e8cfc3c27654f73aa68a87732899e7d9b10d8496b68605a56d947a7, bold 247f052d2f5b84a5bbe7831c3b08a71ca391ff54f1dfb9be88a3d3da569e3a38. The only missing glyphs are ⓘ and ✓; the app does not use them as text."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-test2 :app:testDebugUnitTest --tests io.github.madtreasures.slicy.journey.JourneyTest (same -P options as test1)",
+    "result": "BUILD FAILED in 38s: 1 test completed, 1 failed, with AssertionError 'the access code is hidden' at JourneyTest.addThePrinter. My new assertion was wrong: in ui-test 1.10, hasText also matches the raw input text. I fixed the test's matcher to check the drawn EditableText; the app code did not change."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-test3 :app:testDebugUnitTest --tests io.github.madtreasures.slicy.journey.JourneyTest (same -P options)",
+    "result": "BUILD FAILED in 2s: compile error at JourneyTest.kt:253, Unresolved reference 'getOrNull'. Fixed by adding import androidx.compose.ui.semantics.getOrNull."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-test4 :app:testDebugUnitTest --tests io.github.madtreasures.slicy.journey.JourneyTest (same -P options)",
+    "result": "BUILD SUCCESSFUL in 19s. JourneyTest: 1 test, 0 failures. I looked at main-13-printer-form and main-17-printer-edit: they show dots, the eye and the ⓘ."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-test5 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain  (FINAL tree), then python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/scripts/results.py app/build/test-results/testDebugUnitTest",
+    "result": "BUILD SUCCESSFUL in 1m 39s. TOTAL 67 tests, 0 failures, 0 errors, 0 skipped, in 19 classes. Per class: core.Documents 4, Format 4, ImportFiles 4, PrinterSync 4, Selections 3, WorkService 6; gl.BedGeometry 6, Camera 9, Shaders 2; journey.Files 1, Journey 1, Project 1, Shell 1; ui.DashboardLook 1, DashboardModel 8, Navigator 5, ProfileLook 1, ProgressMarks 3, SendSources 3. Result XML timestamps are 2026-12-16 08:00:28 to 08:01:59 UTC; all 77 screenshots in shots/ were written 08:00:48 to 08:01:57. Test methods: 1.0.0 had 45 (48 runs) and now 64 (67 runs). No 1.0.0 test file or method was removed."
+   },
+   {
+    "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r2-lint2 :app:assembleDebug :app:lintAnalyzeDebug --rerun :app:lintDebug --console=plain  (FINAL tree)",
+    "result": "BUILD SUCCESSFUL in 1m 33s. packageDebug, lintAnalyzeDebug, lintAnalyzeDebugUnitTest, lintAnalyzeDebugAndroidTest, lintReportDebug and lintDebug all ran. app/build/reports/lint-results-debug.txt: 0 errors, 0 warnings, 12 hints (1 AndroidGradlePluginVersion, 5 GradleDependency, 6 NewerVersionAvailable). The 1.0.0 baseline report (scratch baseline/lint-results-debug.txt) has the same issue types and counts, so there are no new warnings. Debug APK: 48459937 bytes."
+   },
+   {
+    "command": "cd /home/user/Slicy/.work/apptree && ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk  (FINAL APK)",
+    "result": "'1005 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 648 different uses of the platform / all of them exist there'; exit 0."
+   },
+   {
+    "command": "python3 -I string checks on res/values*/strings.xml (scratch scripts keydiff.py, changed.py, moved.py and inline checks)",
+    "result": "EN has 337 entries and DE 332. Non-translatable: app_name, hero_3d, hero_live, about_engine_name, about_source_location. No translatable string is missing in DE, no string exists only in DE, and no placeholder differs between the languages. All 337 keys are referenced by code or resources. There are 67 *_info strings per language. Compared with 1.0.0: 40 keys removed, 92 added (EN) / 89 added (DE), 32 (EN) / 34 (DE) changed."
+   },
+   {
+    "command": "Visual check: contact sheets of all 77 final shots plus /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/sheets3/compare-reference.png (reference | look-printing-one-nozzle | main-24-dashboard-printing), sheets3/printer-screens.png and sheets3/dialogs.png",
+    "result": "The structure, colours and proportions follow the reference; the remaining differences are listed in notes_for_next. No explanation text was visible outside an info box in the shots I looked at. Journey.shot() also checks this automatically for every journey shot."
+   }
+  ],
+  "unverified": [
+   "Nothing ran on a real device or emulator. The look was only seen in Robolectric screenshots (SDK 36, de-rDE): the glow (Compose dropShadow, which uses BlurMaskFilter and so works on API 28 according to the classes I inspected), font rendering, edge-to-edge insets, status and navigation bar icon colours, the window/splash background and the touch feel are unverified on hardware. Robolectric draws nothing for PlateView (a GLSurfaceView), so the plate area in the Dateien shots is black.",
+   "Only the stand-in printer at 192.168.77.2 (/home/user/Slicy/.work/lan2/it.properties) was used. There was no real Bambu printer; the dashboard states in the look tests come from PrintersState values fed in directly, not from the network.",
+   "Only the German UI is exercised by tests and screenshots (qualifiers de-rDE). The English strings were checked for completeness and matching placeholders, but not looked at on screen.",
+   "Not tested: landscape, small screens, large font scales, TalkBack (beyond the semantics the tests use: 'Info: <title>' descriptions, the 48dp ⓘ targets, the eye toggle), and behaviour on an API 28 device (only the static API check ran).",
+   "Not testable here: the Android 17 local-network permission path (LocalNetworkPermission).",
+   "The first attempt's own Gradle runs (logs A1a-test1..7, A1a-lint1..3, A1a-look1..3, A1a-testcompile1) were not used as evidence. Every result in this report comes from my runs A1a-r2-*."
+  ],
+  "open_issues": [
+   "THIRD_PARTY_NOTICES.md (repository root, outside this step's files) has no entry for Montserrat yet. It needs: Montserrat SemiBold and Bold, Version 9.000, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 (the licence text has to go with the font), files app/src/main/res/font/montserrat_semibold.ttf (180584 bytes) and montserrat_bold.ttf (181028 bytes). The TTFs were downloaded once by the first attempt from fonts.gstatic.com (Google Fonts, v31 static TTF) and are bundled; there is no downloadable-fonts provider and no network access at run time.",
+   "App code no longer uses material-icons-core: all icons are now SlicyIcons ImageVectors. I deliberately left the dependency in app/build.gradle.kts:184 and gradle/libs.versions.toml, because the GL tree (/home/user/Slicy/.work/gltree) adds lines right next to them (lwjgl test deps; lwjgl version below materialIcons), and removing them here would make that merge conflict. After the merge it can be removed, together with 'Material Icons' in THIRD_PARTY_NOTICES.md:96, unless a later step needs it.",
+   "Hero: interim content only. 3D shows a glowing empty plate drawn with Canvas; Live shows 'Kein Livebild'. The real job model and the camera picture go into the hero3d/heroLive slots in a later step. The fan stat always shows '–' because the current status model has no fan value.",
+   "Behaviour change compared with 1.0.0: 1.0.0 showed the access code as readable text in the printer form. It is now hidden, with an eye toggle (string form_code_show), because of the BRIEF rule 'never display access codes'.",
+   "The Verlauf tab only has the empty state ('Noch keine Druckaufträge'); the history store comes in the next step. The restriction to the supported printer model (H2D) is unchanged and belongs to the later 'more printers' step.",
+   "Cosmetic: the status line for a changed certificate reuses certificate_changed_title and therefore has no final full stop.",
+   "Untested risk: the 'no printer' empty state of the dashboard does not scroll, so it could be clipped in landscape with very large fonts.",
+   "Workspace's RenderInput no longer passes `dark`; it relies on gl PlateRenderer's default dark = true. The GL tree keeps that default and documents it as having no effect."
+  ],
+  "notes_for_next": [
+   "Start tab: always Drucker (Navigator(start = Tab.PRINTER)). Why: it is the simplest behaviour. It does not depend on the printer list, which loads asynchronously, so there is no jump after loading. It needs no engine. Without a printer it shows an inviting empty state with 'Drucker hinzufügen'. Files from other apps (ACTION_VIEW, ACTION_SEND, onNewIntent) switch to Dateien through UiState.showFiles(), which closes any sub-screen and the full-screen hero. FilesJourneyTest, JourneyTest and ShellJourneyTest test this.",
+   "Screenshots: the journeys use the qualifiers the 1.0.0 tests already used, de-rDE-w411dp-h891dp-xhdpi = 822×1782 px at 320 dpi. The look tests (DashboardLookTest, ProfileLookTest) use de-rDE-w440dp-h893dp-xhdpi = 880×1786 px at 320 dpi, chosen to match the 880×1787 reference for side-by-side comparison.",
+   "Final screenshots are in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots/ (77 PNGs):\n- main-01…main-32: the full journey through all four tabs and sub-screens\n- files-01…04 and project-01…02: opening files and project import\n- shell-01…06: the shell journey\n- look-*.png: dashboard states (loading, no-printer, connecting, offline-*, idle, preparing, printing, printing-one-nozzle, paused, finished, failed, waiting, warnings, storage-defective, certificate, printers-menu, stop-question, printing-live, model/live full screen, engine-starting/failed).\nBest comparison with the reference: shots/look-printing-one-nozzle.png and shots/main-24-dashboard-printing.png; side by side in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/sheets3/compare-reference.png.",
+   "Remaining differences from the reference dashboard:\n(1) The hero shows the empty glowing Canvas plate instead of the 3D model with its glowing layer line (later step).\n(2) The fan shows '–' instead of a value.\n(3) Robolectric shots have no status bar and no home indicator.\n(4) Montserrat comes close, but the reference's big numerals and '%' look slightly heavier.\n(5) The spool icon is a thin outline; the reference's is filled and stacked.\n(6) The purple/blue backlight behind the hero is weaker than the reference's.\n(7) On the dual-nozzle H2D the nozzle stat reads 'Düse L · R / 45 · 220 °C' (both nozzles, as the spec asks), while the reference shows one nozzle.\nThe structure, order, colours, pill buttons, segmented gradient bar with glowing cap, toggle and bottom bar with glowing active indicator match.",
+   "Strings moved behind ⓘ (both languages):\n(a) 37 kept their text verbatim and were renamed to *_info: about_disclaimer, about_engine, about_license, about_privacy, about_summary, certificate_changed, certificate, clear_plate, discovery_pick, empty, failed, filament_nozzle, filament_sync, filaments (intro), form_code, form_ip, form_serial, link_certificate_changed, link_permission, link_retrying, machine_nozzle, machine_plate, object_copies, object_scale, option_auto, print_stop, printer_help_privacy, printer_help, printer_remove, reset_filament, reset_process, send_bed_leveling, send_done, send_flow_calibration, send_info (was send_note), send_nozzle_offset, starting.\n(b) 3 got a new short line, and their old text became the *_info: object_outside, printer_not_developer_mode, link_certificate_unknown.\n(c) 27 were split into a short visible line plus a *_info explanation: discovery_failed, discovery_searching, error_file_sliced, form_other_model, form_serial_missing, import_unit_meters, import_unit_inches, link_access_code, link_not_local, link_serial_mismatch, link_unreachable, preview_no_paths, printer_bad_storage, printer_messages, printer_no_storage, printer_none, send_failed_access_code/connection/no_answer/not_signed/storage, send_filament_missing, send_filaments (was the 'tap to choose' tail of send_spool_none, now the sentence 'Tap a filament to choose its spool.'), send_nozzle_differs (line machine_printer_differs; the printer's report is shown as detail), send_nozzle_size, send_offline, send_printer_busy.\n(d) view_failed and link_failed_detail: the technical detail moved into the info box, as Issue.detail.\nRemoved keys: link_failed_detail, send_no_printer (same text as the new printer_none) and send_nozzle_differs.\nRewordings beyond splitting: the short lines (e.g. 'Andere Seriennummer: %1$s'), send_filaments_info, and DE state_printing 'Druck läuft', print_remaining 'Noch …', print_bed 'Druckbett', EN print_layer 'Layer'.",
+   "Left visible on purpose (status, values or consequences, not explanations):\n- process_change_warning: the consequence has to be seen before choosing.\n- settings_none: an empty state.\n- notice_not_all_inside, notice_busy, error_outside_plate: short status lines.\n- object_multicolor: a fact about the object.\n- preview_not_printable, send_nothing: state.\n- send_starting_text: progress state.\n- send_no_spools, send_spool_unknown, send_spool_other_material, send_other_model, send_failed_refused: short problem lines.\n- form_ip_invalid: a validation error with an example.\n- State texts, dashboard_no_job, history_empty, hero_no_camera.\n- legend_left_limit/legend_right_limit: the legend of the plate.\n- Defaults and ranges of settings, certificate fields, engine start error detail and nozzle detail values: data.\nAutomatic guard: Journey.shot() calls assertExplanationsAreHidden(), which fails if the text of any *_info string (placeholders as wildcards) is visible outside an INFO_BOX_TAG node.",
+   "New or changed APIs:\n- DashboardTab(printerState, printers, prefs, ui, onOpen, hero3d, heroLive): the Drucker tab, wired to PrinterRepository.\n- Dashboard(state, actions, heroMode, onHeroMode, onHeroFullScreen, modifier, hero3d, heroLive): a pure view of PrintersState.\n- DashboardActions: callbacks for settings, add/edit/select printer, reconnect, accept certificate, pause, resume, stop.\n- dashboardModel(PrintersState) -> DashboardModel, DashboardPhase, NozzleReading, internal errorCode(Long): pure logic, unit-tested.\n- Hero(mode, hero3d, heroLive, modifier, onFullScreen), HeroToggle, HeroFullScreen, HeroMode {MODEL, LIVE}, EmptyPlateHero, NoCameraHero: the hero slots; a later step passes the real 3D view and camera as hero3d/heroLive.\n- Tab, Screen, Navigator(start): tabs plus a stack of sub-screens.\n- UiState.heroMode/heroFullScreen/plateCamera/showFiles().\n- InfoButton(title, text) (48dp, description 'Info: <title>'), InfoDialog, INFO_BOX_TAG, StatusLine, MessageLine, Issue(line, info, detail), StatusKind: the info boxes.\n- Modifier.glow, Panel, Hairline, PillButton/PillStyle, RoundIconButton, Chip, PillToggle/ToggleOption, StatusDot, StateLine, StatTile, Stat, SegmentedProgress, internal litMarks(fraction, count) (unit-tested), BottomBar(selected, onSelect, printerOnline): building blocks.\n- SlicyColors, DisplayFont, SlicyTheme: the theme.\n- SlicyIcons: thin line ImageVectors, including Eye.\n- SlicyDialog, ChoiceDialog(warning, note), TextInputDialog(note), ConfirmDialog(subject), SectionTitle(info), TopBar, SubScreen: dialogs and screen frames.\n- PrinterSettingsScreen (replaces PrinterScreen), LinkStatus, LocalNetworkPermission, public PrinterFilaments, linkProblemText(...) now returns Issue.\n- Notice.Failure(titleRes, detail, infoRes).\n- ProfileScreen, HistoryScreen.",
+   "To run the app tests with the stand-in printer: bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree <log> :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=<dir> -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf. The whole suite takes about 1m40s with a warm daemon.",
+   "Journey coverage: every string resource the 1.0.0 tests referenced is still referenced by the current tests, except printer_title. That was the old workspace printer icon, now reached with openTab(R.string.tab_printer). The functions the old journeys exercised are all still exercised: opening files incl. project import options, object tools, settings, slicing, preview, export, printer search/add/certificate, send with filament mapping, pause/resume/stop, about.",
+   "The inventory (/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/inventory.md) has 99 numbered rows in sections A… (one per 1.0.0 function, each with '1.0.0 place' and 'Where it lives now') and a closing table of what is new.",
+   "Merge note: the GL tree changes gl/PlateView.kt but keeps CameraMemory and the PlateView(context, memory) constructor, which Workspace and UiState use. It also keeps RenderInput.dark with default true."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "minor",
+   "title": "Setting dialog hides the allowed range when it reports 'out of range' (regression vs 1.0.0)",
+   "evidence": "/home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Common.kt:513: `supportingText = (error ?: note.takeIf { it.isNotEmpty() })?.let { message -> { Text(message) } }`. The error replaces the note. In SettingsList.kt:204-205 the note is the range and default (`note = listOf(rangeText, defaultNote)...`), and the error is `settings_out_of_range` = 'Außerhalb des erlaubten Bereichs' / 'Outside the allowed range', which gives no numbers. So the range ('Erlaubt: %1$s bis %2$s') disappears exactly when the user needs it, until the next keystroke clears the error. In 1.0.0 (bb990ff Common.kt:275 and 279-285) the error went into supportingText and the explanation stayed visible below the field. That explanation held the range, tooltip and default (old SettingsList.kt:202, `explanation = listOf(rangeText, explanation)...`).",
+   "suggestion": "Show both: `supportingText = listOfNotNull(error, note.ifEmpty { null }).joinToString(\" · \")`. Or put the range into the out-of-range message. Add a small look or journey check: type a value out of range, press OK, and assert that the range text is still on screen."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "The eye toggle still displays the stored access code; the report says the BRIEF rule is now met",
+   "evidence": "BRIEF §2 (non-negotiable): 'Never log or display access codes'. In PrinterScreens.kt:380, `var code by remember { mutableStateOf(existing?.accessCode.orEmpty()) }` fills in the decrypted stored code when an existing printer is edited. Line 510 adds `RevealToggle(...)`, and line 518 sets `visualTransformation = if (codeShown) VisualTransformation.None else PasswordVisualTransformation()`. One tap shows the saved code in clear text. JourneyTest.kt:256-257 asserts exactly that ('the eye shows the access code'). The report calls this 'Fixed one rule violation'. It is an improvement over 1.0.0, which always showed the code, but a strict reading of the rule still forbids it.",
+   "suggestion": "Get an explicit decision instead of treating the rule as met. A version that fits the rule: when editing, do not load the stored code into the field (empty means unchanged; the `code.trim() == existing.accessCode` shortcut becomes `code.isBlank()`), and let the eye show only what was typed in this session. Or drop the eye. If the eye stays as it is, state it in the report as a deliberate exception."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "Irreversible consequences in confirmation dialogs are now hidden behind ⓘ",
+   "evidence": "ConfirmDialog doc, Common.kt:525: '@param info what will happen, behind the ⓘ of the title'. Users: Dashboard.kt:197 `info = stringResource(R.string.print_stop_info)` ('Der Druck lässt sich danach nicht fortsetzen.'), PrinterScreens.kt:612 printer_remove_info, Workspace.kt:260 clear_plate_info, SettingsScreens.kt:176/553 reset_*_info, SettingsScreens.kt:351 filament_sync_info ('Die Filamentliste wird ... ersetzt'). DashboardLookTest.kt:253 asserts that print_stop_info is NOT shown in the stop question. 1.0.0 showed these sentences in the dialog. The report keeps process_change_warning visible (SettingsScreens.kt:165) 'because the consequence has to be seen before choosing', and the same argument fits stopping a print. Spec 6.3 does allow hiding static explanations, so this needs a product decision rather than being a clear bug.",
+   "suggestion": "Decide on one rule. My suggestion: keep the one-sentence consequence of irreversible actions (print stop, replacing the filament list) visible as a short warning line in ConfirmDialog, as ChoiceDialog already does with `warning`, and keep only longer explanations behind ⓘ. Otherwise record the decision and the static/dynamic distinction in the report. Adjust DashboardLookTest.kt:253 to match."
+  },
+  {
+   "id": "R4",
+   "severity": "minor",
+   "title": "Bundled Montserrat ships without its OFL licence text (release blocker for the orchestrator; outside the step's files)",
+   "evidence": "I read the name table of both TTFs (python3 -I). nameID 0 is 'Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)', nameID 5 is 'Version 9.000', nameID 14 is 'https://openfontlicense.org'. There is no nameID 13 licence text; fsType is 0; sizes are 180584 and 181028 bytes. The in-app notices come from THIRD_PARTY_NOTICES.md (app/build.gradle.kts:147-159 copies it to assets legal/NOTICES.txt), and `grep -i 'montserrat\\|OFL' THIRD_PARTY_NOTICES.md` finds nothing. OFL 1.1 requires the licence to go with every copy. The implementer reported this correctly as open: BRIEF §4 says THIRD_PARTY_NOTICES is edited only when the prompt says so.",
+   "suggestion": "Before merging or releasing: add a Montserrat entry (name, version, copyright, files) and the full SIL OFL 1.1 text to THIRD_PARTY_NOTICES.md, or ship OFL.txt as an extra legal asset and link it from the About screen."
+  },
+  {
+   "id": "R5",
+   "severity": "minor",
+   "title": "material-icons-core is now an unused runtime dependency",
+   "evidence": "`grep -rn 'material.icons' app/src` finds no import anymore. Only app/build.gradle.kts:184 `implementation(libs.androidx.compose.material.icons.core)` and gradle/libs.versions.toml:13,26 remain. THIRD_PARTY_NOTICES.md:96 still lists 'Material Icons'. The implementer kept it on purpose to avoid a merge conflict with the GL tree.",
+   "suggestion": "After the GL merge, remove the dependency and the version-catalog entries, and update THIRD_PARTY_NOTICES.md:96, unless a later step needs it."
+  },
+  {
+   "id": "T1",
+   "severity": "major",
+   "title": "Dashboard values are cut off without any mark: the unit, the second nozzle temperature, the minutes and the total layer count disappear",
+   "evidence": "Code: Design.kt:327-343 StatTile draws the value with maxLines = 1 and no overflow setting, so overflowing text is clipped, not ellipsized. Its autoSize stops at minFontSize = 12.sp (Design.kt:339). The dual-nozzle value is one string, joinToString(\" · \") + \" °C\" (Dashboard.kt:540). The remaining-time text (Dashboard.kt:409) and the layer text (Dashboard.kt:434) are also maxLines = 1 without overflow. When a line does not fit, the text wraps and the second line is hidden, so whole words vanish silently.\nProbe (temporary Robolectric test that renders Dashboard + BottomBar, measured with TextLayoutResult):\n- 720x1280, qualifiers de-rDE-w360dp-h640dp-xhdpi, font 1.0: probe-out/dash-small-printing.txt:9 reports 'TEXT-OVERFLOW \"245 · 220 °C\" overflowH=true lines=1'. The screenshot shots-probe/review-small-printing.png shows 'Düse L · R / 245 · 220' without °C. The English run (review-en-small-printing.png) shows the same. Only the width matters here, so every 360 dp wide phone is affected (e.g. 1080x2400 at 3x), whenever both nozzles report three-digit temperatures.\n- w411dp-h891dp, font 1.3: review-font13-printing.png shows '245 · 220' without °C and the label 'Druck…'.\n- SDK 28, w360dp, font 1.3 (largest step of Android 9): '45 · 220 °C' has overflowH=true, and the Stop button label 'Stopp' is ellipsized (probe-out/dash2-api28-small-font13-printing.txt).\n- w360dp, font 2.0 (allowed on Android 14+): review-small-font2-printing.png shows 'Noch 2 h' instead of 'Noch 2 h 22 min', 'Schicht 340 /' without '1500', '245 ·' without the right nozzle, '55' without °C, the labels 'Düs…', 'Dr…', 'L…', and the tab label 'Drucke'.\nAll screenshots are under /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-review/shots-probe/ and all analysis files under /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-review/probe-out/.",
+   "suggestion": "Never clip a value silently:\n- Let the remaining-time and layer lines wrap (maxLines = 2), or use TextOverflow.Ellipsis.\n- Give the dual nozzle a value that fits, e.g. one line per nozzle, or '245/220 °C'.\n- Let the stats row change its layout when the values do not fit, e.g. measure with BoxWithConstraints and stack the tiles or use a FlowRow.\n- Do not let StatTile's autosize end in a clip.\n- Add a permanent look test at w360dp with fontScale 1.0, 1.3 and 2.0 that asserts no value or button text has hasVisualOverflow or an ellipsized last line. reviewAnalyze() in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-review/probes/ReviewProbeTest.kt shows how."
+  },
+  {
+   "id": "T2",
+   "severity": "major",
+   "title": "Empty Dateien tab: the 'Datei öffnen' button is clipped to zero height on 360x640 dp screens, and the card covers the nozzle legend",
+   "evidence": "Code: Workspace.kt:217 puts EmptyPlate (Workspace.kt:269-283) at the centre of the plate Box, which has weight(1f) (Workspace.kt:185-218). The card has 28 dp padding. Inside it, EmptyState (Common.kt:302-338) adds 32 dp padding, a 96 dp circle (Common.kt:312), 20 dp, the title, 16 dp and the PillButton. Nothing in this stack scrolls or adapts. The bottom bar and the set-up panel below leave too little height.\nProbe (whole app via a temporary Journey subclass, qualifiers de-rDE-w360dp-h640dp-xhdpi, font 1.0, engine started):\n- probe-out/shell-small-05-files-empty.txt reports 'TEXT-OVERFLOW \"Datei öffnen\" ... layout=194 x 0 box=194 x 0'.\n- Screenshot shots-probe/reviewprobeshellsmall-06-05-files-empty.png: the card shows the cube and 'STL- oder 3MF-Datei öffnen ⓘ' but no button. The card also lies over the legend 'Grenze der linken/rechten Düse'.\n- At font 2.0 (shell-small-font2-05-files-empty.txt) the title is 0 px high as well, so the card is empty.\nThe '+' in the top bar still opens files, so the function stays reachable. I did not measure whether 1.0.0 had room at this size: it had the same overlay, but no bottom bar.",
+   "suggestion": "Make the empty state fit the room it gets:\n- Use BoxWithConstraints to drop or shrink the 96 dp circle and the paddings when the box is short, or let the card scroll.\n- Keep the card clear of the nozzle legend, or hide the legend while the plate is empty.\n- Add a test at w360dp-h640dp (font 1.0 and 1.3) that the open-file button of the empty plate is displayed and has a non-zero size (assertIsDisplayed)."
+  },
+  {
+   "id": "T3",
+   "severity": "major",
+   "title": "The tests do not prove that every ⓘ opens its box: 35 of the 67 explanations are never opened by any test",
+   "evidence": "There are 67 '*_info' strings, and all are used in main code. 33 are not referenced by any test:\n- certificate_changed_info\n- discovery_failed_info, discovery_pick_info, discovery_searching_info\n- form_ip_info, form_other_model_info, form_serial_info, form_serial_missing_info\n- import_unit_inches_info\n- link_access_code_info, link_certificate_changed_info, link_certificate_unknown_info, link_not_local_info, link_permission_info, link_serial_mismatch_info\n- object_outside_info, option_auto_info, preview_no_paths_info\n- reset_filament_info, reset_process_info\n- send_failed_access_code/connection/no_answer/not_signed/storage_info\n- send_filament_missing_info, send_flow_calibration_info, send_nozzle_differs_info, send_nozzle_offset_info, send_nozzle_size_info, send_offline_info, send_printer_busy_info\nTwo more, printer_messages_info and printer_not_developer_mode_info, appear only in assertNotShown.\nJourney.assertExplanationsAreHidden() (Journey.kt:120-145) only proves that explanations are hidden, not that a ⓘ opens one. DashboardLookTest and ProfileLookTest have their own shot() and do not run that guard at all. Their many states (all link problems, warnings, certificate dialogs) are covered only by a few hand-picked assertNotShown calls.\nWhat works today: my temporary probes found no fault.\n- They tapped every ⓘ in 18 dashboard states, including all 8 LinkProblem values and both certificate dialogs, in German, in English and on SDK 28. Logs: probe-out/dash2-de-log.txt, dash2-en-log.txt, dash2-api28-small-font13-log.txt.\n- They did the same on the app screens at font 1.3 (probe-out/shell2-font13-log.txt): form, printer settings, empty plate, machine, filaments, filament settings, process (first 12), about and send.\n- Each opened a non-empty box with the right text and closed it again. The hidden-explanation guard over all dashboard states found nothing.\nSo the gap is regression protection, not current behaviour. The send screen's problem and calibration boxes and the discovery boxes were not exercised anywhere, not even by me.",
+   "suggestion": "1. Add a helper to Journey that taps every 'Info: …' node of the current screen, asserts that exactly one non-empty INFO_BOX_TAG box opens, and closes it. Call it from shot(). reviewOpenEveryInfo() in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-review/probes/ReviewProbe2Test.kt is a working version.\n2. Run the hidden-explanation guard in DashboardLookTest and ProfileLookTest too.\n3. Add look cases for SendScreen with an offline printer, a busy printer, a wrong nozzle size or other nozzles, a missing filament and each SendProblem, and for the Discovery states."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "The certificate dialog does not scroll: at a large font the fingerprint is invisible while 'Akzeptieren' can be pressed",
+   "evidence": "Code: in CertificateDialog (PrinterScreens.kt:231-258) the content is a plain Column inside SlicyDialog. SlicyDialog's content Column is only weight(1f, fill = false) (Common.kt:392) and does not scroll. InfoDialog, ChoiceDialog and TextInputDialog do scroll.\nProbe at w360dp, font 2.0, CERTIFICATE_UNKNOWN (probe-out/dash-small-font2-certificate-dialog.txt): 'Fingerabdruck (SHA-256):' and the fingerprint text are laid out with height 0 ('layout=528 x 0'), and the serial line is cut. Screenshot shots-probe/review-small-font2-certificate-dialog.png shows the warning, part of the serial, and the buttons 'Abbrechen' and 'Akze/ptiere/n', but no fingerprint.\nThe user would trust a TLS certificate without being able to compare it. 1.0.0's AlertDialog did not scroll either, so this is carried over. The new dialog adds a warning StatusLine above the data, which takes even more room.",
+   "suggestion": "Wrap the dialog content in Column(Modifier.verticalScroll(rememberScrollState())), or make SlicyDialog's content area scroll for every dialog. Add a test at w360dp, fontScale 2: after performScrollTo the fingerprint node is displayed."
+  },
+  {
+   "id": "T5",
+   "severity": "minor",
+   "title": "Two dynamic states moved behind the ⓘ of the 'printer does not answer' line instead of staying visible (BRIEF 6.3): automatic retrying and the denied local-network permission",
+   "evidence": "PrinterScreens.kt:193-200 joins two texts into the info-box text of the UNREACHABLE StatusLine: link_permission_info (only when the local-network permission is denied) and link_retrying_info (only while link.retrying). Both are live states, not static explanations.\n1.0.0 showed both inline (bb990ff PrinterScreens.kt:275-278).\nBRIEF 6.3 says: 'Still visible inline: labels, values, states, and dynamic warnings/errors as one short line'.\nWith the permission denied (Android 17 path), the only visible line is 'Der Drucker antwortet unter … nicht.'. That points the user at the printer, while the real cause is the app's missing permission, and it can only be found by tapping ⓘ. The probe confirms the box text: 'Ist er eingeschaltet …? / Die App versucht es weiter.' (probe-out/dash2-de-log.txt).",
+   "suggestion": "Show retrying as part of the state, e.g. 'Nicht verbunden · versucht es weiter'. Show the denied permission as its own short StatusLine, e.g. 'Zugriff auf das lokale Netz nicht erlaubt', with the remedy behind its ⓘ. Cover both in DashboardLookTest; localNetworkDenied can be faked through a parameter."
+  },
+  {
+   "id": "T6",
+   "severity": "minor",
+   "title": "The bottom bar has a fixed 62 dp height: at font scale 2.0 the labels are cut ('Drucke') and the glowing indicator is pushed out",
+   "evidence": "Design.kt:418 sets BAR_HEIGHT = 62.dp. The Row (Design.kt:440) and each item Column (Design.kt:449) use .height(BAR_HEIGHT). Each item stacks icon 26 dp + 3 + a labelMedium Text with maxLines = 1 and no overflow + 5 + a 2.5 dp indicator.\nProbe at w360dp, font 2.0: the 'Drucker' label has overflowH=true (probe-out/dash-small-font2-printing.txt). Screenshots review-small-font2-printing.png and reviewprobeshellsmallfont2-06-05-files-empty.png show 'Drucke Dateien Verlauf Profil' in oversized letters and no active indicator. 'Drucke' is a different German word.\nAt font 1.3 the bar is fine.",
+   "suggestion": "Use heightIn(min = 62.dp) instead of a fixed height. Let the label shrink (TextAutoSize) or ellipsize, or cap its font scale and keep the full name as the semantics label."
+  },
+  {
+   "id": "T7",
+   "severity": "minor",
+   "title": "Landscape: the hero keeps at least 220 dp and pushes job name, percentage and Pause/Stop below the fold",
+   "evidence": "Dashboard.kt:206 sets MIN_HERO = 220.dp. FirstPage computes heroHeight = maxOf(MIN_HERO, viewport - body) (Dashboard.kt:219). The manifest does not lock the orientation; configChanges includes orientation.\nProbe on a 1280x720 phone (de-rDE-w640dp-h360dp-land-xhdpi, font 1.3), screenshot shots-probe/review-land-font13-printing.png: below the top bar and toggle, only the plate and 'Druck läuft' are visible. The job, '68 %', the progress bar, the stats and Pause/Stop all need scrolling. This is still usable, but it is the opposite of 'what matters most fills the screen'.",
+   "suggestion": "In landscape, or when the viewport is short, cap the hero at a share of the viewport, e.g. min(220dp, viewport*0.35), or put hero and status side by side when width > height. Add a landscape look shot."
+  },
+  {
+   "id": "T8",
+   "severity": "minor",
+   "title": "The access code can still be displayed, including the stored code of a saved printer; the report presents the eye as compliance with 'never display access codes'",
+   "evidence": "BRIEF §2: 'Never log or display access codes'.\nPrinterFormScreen fills the field with the stored secret: var code by remember { mutableStateOf(existing?.accessCode.orEmpty()) } (PrinterScreens.kt:380). RevealToggle (PrinterScreens.kt:510, 629-640) switches to VisualTransformation.None. So editing a saved printer and tapping the eye shows the decrypted stored code.\nThe field is masked by default and uses KeyboardType.Password with autoCorrect off. That is a clear improvement over 1.0.0, which always showed it. The report still says the BRIEF rule is now met.",
+   "suggestion": "Decide and document the rule. If the BRIEF is meant literally, leave the field empty when editing (keep the stored code unless a new one is typed) and allow the eye only for freshly typed text. Otherwise state explicitly in the report that reveal-on-request is an accepted exception."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "TextInputDialog (Common.kt ~537-546) now shows the error and the note (range and default) together in supportingText, so 'Außerhalb des erlaubten Bereichs' appears with 'Erlaubt: 0 bis 1000' below it (shot main-10-setting-out-of-range). Regression test: JourneyTest.aValueOutOfRange types max+1 and presses OK. It asserts that settings_out_of_range and settings_range(min, max) are both shown, then cancels and asserts nothing was changed."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Same cause as T8, fixed once. PrinterFormScreen never loads a saved code into the field (PrinterScreens.kt:384 savedCode, 404 accessCode() = code.trim().ifEmpty { savedCode }). When a printer is edited, the field starts empty and shows 'Gespeichert' (form_code_saved). An empty field keeps the saved code; its ⓘ says so (form_code_keep_info). The eye can only show what was typed in this form. Regression tests: JourneyTest edit step (the saved code is nowhere on screen, also not after the eye; saving with an empty field keeps the stored code and reconnects) and SendLookTest form-other-model. Deliberate exception, stated plainly: while the user types a new code, the eye shows it on request, to compare with the printer's display. If BRIEF §2 is meant to forbid even that, remove RevealToggle (one call site)."
+     },
+     {
+      "id": "R3",
+      "status": "rejected",
+      "note": "Kept as is; the rule is now written down. The user asked to move 'sämtliche Erklärungen und Bedienungshinweise' behind ⓘ. BRIEF 6.3 keeps only labels, values, states and dynamic warnings or errors inline. The consequence sentences (print_stop_info, printer_remove_info, clear_plate_info, reset_*_info, filament_sync_info) are static. Each dialog's title and confirm button already name the irreversible action ('Druck abbrechen?' / 'Druck abbrechen', 'Platte leeren?', 'Drucker entfernen', 'Einstellungen zurücksetzen?', 'Filamente des Druckers übernehmen?'). process_change_warning stays visible because it is dynamic: it appears only when settings were changed. Every dialog ⓘ is now opened by the automatic check on each shot, or by readInfo. DashboardLookTest still asserts that print_stop_info is hidden until its ⓘ is tapped."
+     },
+     {
+      "id": "R4",
+      "status": "deferred",
+      "note": "Outside this step's files: BRIEF §4 says THIRD_PARTY_NOTICES.md is edited only when the prompt says so. Must be added before merge or release. Entry: Montserrat SemiBold and Bold, Version 9.000, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat), SIL Open Font License 1.1 with its full licence text. Files: app/src/main/res/font/montserrat_semibold.ttf (180584 bytes) and montserrat_bold.ttf (181028 bytes)."
+     },
+     {
+      "id": "R5",
+      "status": "deferred",
+      "note": "The finding is right: no app code imports material icons any more. Removing it now would conflict with the GL tree, which adds lwjgl entries next to materialIcons (gradle/libs.versions.toml:13 and 26) and test dependencies near app/build.gradle.kts:184. BRIEF says shared files are only added to, and the GL step owns those test dependencies. After the GL merge, remove app/build.gradle.kts:184, libs.versions.toml:13/26 and 'Material Icons' at THIRD_PARTY_NOTICES.md:96."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Values no longer clip silently:\n- StatTile has no clipping autosize; FitRow puts the stat tiles below each other when they do not fit.\n- The dual nozzle value has room.\n- The remaining time and the layer line wrap.\n- The job takes 2 lines with an ellipsis.\n- The percent shrinks from 70 to 40 sp, then moves below the job (JobAndPercent).\n- Pill labels shrink, then wrap between words (OneLineFirst).\nRegression tests: a 'nothing cut' check (ScreenChecks.kt) fails on visual overflow, an ellipsized line (names excepted) or a word split mid-word. 7 look classes run it on about 40 dashboard states each: w440, w360 at font 1.0/1.3/2.0, SDK 28 at 1.3, English, and landscape at 1.3. One of the states is printing-hot, which asserts '238 · 245 °C' and 'Schicht 1340 / 15000'."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "EmptyPlate (Workspace.kt):\n- Below 340 dp of plate height the card drops its picture and scrolls.\n- If even that card is taller than the plate (360×640 at font 2.0), its line moves into the ⓘ beside the button. This is detected after layout with onGloballyPositioned on the scroll state.\n- The nozzle legend shows only when objects are on the plate.\n- The round view buttons are drawn above the card.\nRegression test: ShellJourneyTest.assertTheEmptyPlate checks that the button's clipped bounds equal its size, at w411 and at 360×640 with font 1.0, 1.3 and 2.0, before and after clearing the plate. The check failed as intended against the old code at font 2.0 (A1a-r5-whole1: only 3 of 96 px visible)."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Journey.shot() and every look test now run ScreenChecks:\n- no explanation is visible outside its box;\n- every ⓘ opens exactly one non-empty box and closes (an ⓘ in a dialog or menu is reopened every time);\n- no text is cut.\nScreenChecksTest has 10 self-tests of these checks.\nNew coverage: SendLookTest (all send obstacles, every SendProblem, the Discovery states, the preview), all LinkProblems and both certificate dialogs in DashboardLookTest, both reset questions in JourneyTest, inches in FilesJourneyTest, object-outside in ShellJourneyTest.\nFinal run: 62 of 67 explanations opened by the automatic check, plus 4 by readInfo (filament_sync, object_copies, object_scale, printer_remove), so 66 of 67. Only form_serial_missing_info is not reached: it needs a printer certificate without a serial number, and the stand-in printer must not be reconfigured."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "The content of SlicyDialog now scrolls for every dialog, and the buttons go into a FlowRow (Common.kt ~411-426). Dialogs that had their own scroll container (in AppRoot, Info, SendScreen and SettingsScreens) dropped it. Regression test: DashboardLookTest and its 6 size variants scroll to the fingerprint and assert it is displayed. This covers the unknown and the changed certificate dialog, including w360 at font 2.0. A further test asserts that cancelling accepts nothing."
+     },
+     {
+      "id": "T5",
+      "status": "fixed",
+      "note": "Retrying is now part of the visible state: 'Nicht verbunden · versucht es weiter' (link_closed_retrying). A denied local-network permission gets its own StatusLine (link_permission) with an ⓘ (link_permission_info), shown only while the printer does not answer (PrinterScreens.kt:193-197). The string link_retrying_info was removed. DashboardLookTest covers offline-given-up (no 'versucht es weiter'), offline-no-permission (both lines, ⓘ opened) and offline-access-code-no-permission (no permission line)."
+     },
+     {
+      "id": "T6",
+      "status": "fixed",
+      "note": "BottomBar uses heightIn(min = 62.dp) for the row and the items, and the label autosizes from 13 down to 9 sp on one line. Covered by the 'nothing cut' check at w360 with font 2.0 (SmallHugeFontDashboardLookTest, SmallHugeFontShellJourneyTest). The shots show 'Drucker Dateien Verlauf Profil' complete, with the indicator visible."
+     },
+     {
+      "id": "T7",
+      "status": "fixed",
+      "note": "In landscape the hero stands beside the state (weights 0.8/1.2). On short screens its minimum is min(220 dp, 0.4 × viewport) (Dashboard.kt:153, 236, 257). SidewaysDashboardLookTest (w640-h360-land, font 1.3) asserts that the state, job, percent and Pause are in view. Shot: look-sideways-font13-printing."
+     },
+     {
+      "id": "T8",
+      "status": "fixed",
+      "note": "Same fix as R2: the saved code is never displayed or loaded into the field. Only a code typed in this form can be revealed on request; this is stated as the one deliberate exception."
+     }
+    ],
+    "files_changed": [
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/MainActivity.kt (first attempt): bars always dark; files from other apps open the Dateien tab via UiState.showFiles().",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/core/EngineRepository.kt (first attempt): Notice.Failure.infoRes; PrintFileException.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AboutScreen.kt (first attempt): restyled; texts behind ⓘ.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AppRoot.kt: Tab, Screen, Navigator, UiState (first attempt). This round: its dialogs dropped their own scroll containers (SlicyDialog now scrolls).",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Common.kt: dialogs, TopBar, EmptyState and SectionTitle in the new look (first attempt). This round: SlicyDialog content scrolls with buttons in a FlowRow (T4); TextInputDialog shows error plus note (R1); TopBar heightIn(min 60) with a 2-line title, WholeWords and Hyphens.Auto; EmptyState(compact); ValueRow label WholeWords.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/PrinterScreens.kt: PrinterSettingsScreen, LinkStatus, LocalNetworkPermission (first attempt); masked access code and RevealToggle (r2). This round: the saved code is never put into the field (savedCode, accessCode(), form_code_saved, form_code_keep_info) (R2/T8); link_closed_retrying and a separate link_permission line (T5); Discovery made internal for SendLookTest.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SendScreen.kt: restyled, Issue lines with ⓘ (first attempt). This round: its own dialog scroll container removed.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SettingsList.kt (first attempt): restyled.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/SettingsScreens.kt: restyled, hints behind ⓘ (first attempt). This round: its own dialog scroll container removed.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Theme.kt (first attempt): SlicyColors, DisplayFont, SlicyTheme.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Workspace.kt: the Dateien tab (first attempt). This round: EmptyPlate compact/bare card (T2); nozzle legend only with objects; round buttons drawn above the card; PreviewPanel internal with FitRow buttons; StepButton sign with a fixed size.",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Dashboard.kt (first attempt). This round: FitRow stats, JobAndPercent, wrapping time and layer lines, landscape side by side, hero minimum (T1, T7).",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/DashboardModel.kt (first attempt)",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Design.kt (first attempt). This round: StatTile without clipping, FitRow, WholeWords, OneLineFirst (PillButton labels), breaksAWord, BottomBar heightIn plus label autosize (T1, T6).",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Hero.kt (first attempt). This round: gives way on short screens.",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/HistoryScreen.kt (first attempt)",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Icons.kt (first attempt; Eye added in r2)",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Info.kt (first attempt). This round: InfoDialog relies on SlicyDialog's scroll.",
+     "A /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/ProfileScreen.kt (first attempt)",
+     "A /home/user/Slicy/.work/apptree/app/src/main/res/font/montserrat_semibold.ttf (first attempt)",
+     "A /home/user/Slicy/.work/apptree/app/src/main/res/font/montserrat_bold.ttf (first attempt)",
+     "M /home/user/Slicy/.work/apptree/app/src/main/res/values/strings.xml and /home/user/Slicy/.work/apptree/app/src/main/res/values-de/strings.xml: explanations moved behind ⓘ (first attempt); form_code_show (r2). This round: added link_closed_retrying, link_permission, form_code_saved and form_code_keep_info; removed link_retrying_info. EN has 340 entries, DE 335, plus 5 non-translatable.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/res/values/colors.xml, M /home/user/Slicy/.work/apptree/app/src/main/res/values/themes.xml (first attempt)",
+     "D /home/user/Slicy/.work/apptree/app/src/main/res/values-night/colors.xml, D /home/user/Slicy/.work/apptree/app/src/main/res/values-night/themes.xml, D /home/user/Slicy/.work/apptree/app/src/main/res/drawable/ic_arrange.xml, D /home/user/Slicy/.work/apptree/app/src/main/res/drawable/ic_printer.xml (first attempt)",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Journey.kt: tab helpers (first attempt). This round: shot() runs all three ScreenChecks.",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Screens.kt (this round): no window capture below API 29 (WindowInspector), so the Android 9 look test checks screens without pictures.",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/JourneyTest.kt: tabs (first attempt) and masked access code (r2). This round: aValueOutOfRange (R1); saved code never shown and kept when the field is empty (R2/T8); aChangeTakenBack for filament and process (both reset questions).",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/FilesJourneyTest.kt: first attempt. This round: inches import case with its ⓘ.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ShellJourneyTest.kt: first attempt; now open. This round: assertTheEmptyPlate (the button is wholly visible), the object-outside step with its ⓘ, roomForTheLineOfTheEmptyPlate.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/SmallShellJourneyTest.kt (this round): Small, SmallLargeFont (1.3) and SmallHugeFont (2.0) shell journeys at 360×640 dp.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ScreenChecks.kt (this round): explanations hidden, every ⓘ opens one box, nothing cut or split.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ScreenChecksTest.kt (this round): 10 self-tests of the checks.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/DashboardLookTest.kt: first attempt; now an abstract DashboardLook base. This round: all link problems, permission lines, both certificate dialogs with the fingerprint scrolled to, and the ScreenChecks.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/DashboardSizesLookTest.kt (this round): Small, SmallLargeFont, SmallHugeFont, Android9 (sdk 28), English and Sideways (landscape) variants.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/SendLookTest.kt (this round): send obstacles, every SendProblem, Discovery states, preview results, the form for another printer model.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/ProfileLookTest.kt: first attempt. This round: runs the ScreenChecks.",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/ui/DashboardModelTest.kt, NavigatorTest.kt, ProgressMarksTest.kt (first attempt)",
+     "Scratch, not in the tree: /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/inventory.md (rows updated: D9, H4, H6, H20, G6, C4, D13, D19, F6, G2 and the 'new' table); final shots in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots/ (317 PNGs from A1a-r5-final2); sheets in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/sheets-r5/ and sheets-r5b/."
+    ],
+    "commands_run": [
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r3-final :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=<scratch>/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf",
+      "result": "87 tests, 0 failures. This was an intermediate tree, superseded."
+     },
+     {
+      "command": "gw2.sh ... A1a-r4-tests1..5 (shell journeys with the new object-outside step, same -P options)",
+      "result": "tests1–3 failed because of how the test made an object too large: a metres model is converted by an instance scale of 1000; a 400 mm cube is placed beside the plate; '+' copies are limited to what fits. Final approach: a 200 mm cube scaled to 200 %. tests4 and tests5 passed."
+     },
+     {
+      "command": "gw2.sh ... A1a-r4-final :app:testDebugUnitTest (same -P options)",
+      "result": "89 tests, 0 failures. This was before the font-2.0 fixes, superseded."
+     },
+     {
+      "command": "gw2.sh ... A1a-r4-huge1..4 --tests '*SmallHugeFontShellJourneyTest'",
+      "result": "huge1–3 failed on real cuts at font 2.0: the title 'Drucker-Einstellungen' split mid-word, a pill label ellipsized, 'Druckeinstellungen' split in Profil, and the −/+ signs too tall. Fixed with Hyphens.Auto plus WholeWords, OneLineFirst, a ValueRow WholeWords label and a fixed sign size. huge4 passed."
+     },
+     {
+      "command": "gw2.sh ... A1a-r5-whole1 --tests '*SmallHugeFontShellJourneyTest' (new 'button stands there whole' check, old EmptyPlate)",
+      "result": "Failed as intended: 'the button to open a file stands there whole: Rect.fromLTRB(122.0, 414.0, 599.0, 417.0) of 477 x 96'. Only 3 px of 96 were visible."
+     },
+     {
+      "command": "gw2.sh ... A1a-r5-whole2 / A1a-r5-whole3 --tests '*ShellJourneyTest' (after the bare empty-plate card)",
+      "result": "whole2: 1 of 4 failed, because the test still expected the line after clearing the plate; the check moved into assertTheEmptyPlate(). whole3: 4 of 4 passed (Shell, Small, SmallLargeFont, SmallHugeFont)."
+     },
+     {
+      "command": "gw2.sh ... A1a-r5-final :app:testDebugUnitTest (full suite, same -P options)",
+      "result": "90 tests, 1 failed. ShellJourneyTest threw RuntimeException \"Can't create handler inside thread slicy-engine ... Looper.prepare()\": a frame with the BusyDialog was composed on the engine thread while a file was opening. This is a race in the old Compose test rule (UnconfinedTestDispatcher); see open issues. The other 89 passed. Log copied to /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/A1a-r5-final-flake.log."
+     },
+     {
+      "command": "gw2.sh ... A1a-r5-final2 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf (FINAL tree; started 10:51:41, after the last source change at 10:48:45; recompiled)",
+      "result": "BUILD SUCCESSFUL in 10m 21s. 90 tests, 0 failures, 0 errors, 0 skipped, in 30 classes (results.py). 317 screenshots written."
+     },
+     {
+      "command": "python3 -I scripts/infocoverage.py app/build/test-results/testDebugUnitTest app/src/main/res/values/strings.xml",
+      "result": "67 explanations, 62 opened by the automatic check. Never opened automatically: filament_sync_info, object_copies_info, object_scale_info and printer_remove_info, which JourneyTest reads with readInfo; and form_serial_missing_info, which is not reached. So 66 of 67 are covered."
+     },
+     {
+      "command": "gw2.sh ... A1a-r5-lint :app:assembleDebug :app:lintAnalyzeDebug --rerun :app:lintDebug (FINAL tree)",
+      "result": "BUILD SUCCESSFUL in 2m 59s. lint-results-debug.txt: 0 errors, 0 warnings, 12 hints (1 AndroidGradlePluginVersion, 5 GradleDependency, 6 NewerVersionAvailable), identical to the 1.0.0 baseline."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk (FINAL APK, 48525809 bytes)",
+      "result": "1044 classes checked against API 28; all 650 platform uses exist there; exit 0."
+     },
+     {
+      "command": "python3 -I inline check of res/values/strings.xml and res/values-de/strings.xml",
+      "result": "EN 340, DE 335, 5 non-translatable. Nothing missing in DE, nothing only in DE, no placeholder differences, every key referenced. 67 *_info strings per language."
+     },
+     {
+      "command": "git status --short; git diff --stat bb990ff -- printerlink engine app/src/main/kotlin/**/gl app/src/test/kotlin/**/gl gradle app/build.gradle.kts AndroidManifest assets jniLibs THIRD_PARTY_NOTICES.md README.md",
+      "result": "HEAD is still bb990ff. Nothing committed. 43 entries, all under app/. Nothing outside the step's files changed."
+     },
+     {
+      "command": "Visual check: sheets-r5/sheet-smallshell-03-files-empty.png and sheets-r5b/*.png",
+      "result": "Empty plate at 360×640 with font 1.0/1.3/2.0 and at w411: the button is whole everywhere; at 2.0 the card shows the button with its ⓘ. Also checked: dashboard at w360 font 2.0, the stop question, the permission and retrying lines, landscape, the out-of-range dialog with error and range, and the edit form with an empty code field and 'Gespeichert'."
+     }
+    ],
+    "open_issues": [
+     "R4 (outside step files): THIRD_PARTY_NOTICES.md needs the Montserrat entry and the full SIL OFL 1.1 text before release; the text is given in the R4 resolution.",
+     "R5 (after the GL merge): remove material-icons-core from app/build.gradle.kts:184 and gradle/libs.versions.toml:13/26, and 'Material Icons' from THIRD_PARTY_NOTICES.md:96.",
+     "Rare test flake, not an app bug:\n- What happened: in A1a-r5-final, ShellJourneyTest failed once because a frame was composed on the slicy-engine thread ('Can't create handler … Looper.prepare()' when the BusyDialog was created).\n- Likely cause: the journeys use createEmptyComposeRule() (v1, as in 1.0.0), which runs composition coroutines on an UnconfinedTestDispatcher. An engine-thread StateFlow update (EngineRepository.progress) resumed a collector in place, the apply notification resumed the Recomposer on that thread, and the test frame clock's delay was apparently resumed before that thread suspended.\n- How rare: first occurrence among about 154 logged :app:testDebugUnitTest runs. The full rerun on the final tree passed 90/90.\n- Not fixed here because it would change the test infrastructure for all 30 classes. Possible later fix: an effect context with StandardTestDispatcher, or the newer test rule.",
+     "form_serial_missing_info is never opened by a test: it needs a printer certificate without a serial number, and the stand-in printer must not be reconfigured.",
+     "Pre-existing 1.0.0 behaviour found while testing: after a model is converted from metres or inches on import, 'Größe' shows the import scale (e.g. 100000 %) and rejects it, because the engine applies the conversion as an instance scale.",
+     "At 360×640 dp with the largest font, the empty-plate card shows only 'Datei öffnen' with its ⓘ; the line 'STL- oder 3MF-Datei öffnen' becomes the title of that box. This is by design. The '+' in the top bar also opens files.",
+     "Not verified: a real device or emulator, API 28 hardware (only the Robolectric sdk-28 look test and the static API check ran), a real Bambu printer (only the stand-in at 192.168.77.2), and TalkBack beyond the semantics the tests use. The English UI was seen only on the dashboard (EnglishDashboardLookTest, w360) and in the string checks.",
+     "Unchanged from the first report:\n- The hero has interim content; the 3D model and camera come in a later step.\n- The fan stat shows '–'.\n- Verlauf has only its empty state.\n- The H2D-only restriction belongs to a later step.\n- Workspace relies on the default RenderInput.dark = true."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "Common.kt TextInputDialog (~537-546) now puts the error and, below it, the note (range · default, TextSecondary) together in supportingText. SettingsList.kt still passes note = range + default and returns settings_out_of_range from check. The regression test JourneyTest.aValueOutOfRange (JourneyTest.kt:249) types max+1, presses OK, asserts that settings_out_of_range and settings_range(min, max) are both shown, cancels and asserts that nothing changed. It passed in my full run (A1a-verify-suite). The screenshot /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/shots/main-10-setting-out-of-range.png shows 'Außerhalb des erlaubten Bereichs' with 'Erlaubt: 0 bis 1000' below it."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "PrinterScreens.kt PrinterFormScreen: savedCode = existing?.accessCode.orEmpty(); the field state starts as mutableStateOf(\"\"); accessCode() = code.trim().ifEmpty { savedCode }. 'Gespeichert' (form_code_saved) shows only while a code is saved and the field is empty. The field is masked (PasswordVisualTransformation, KeyboardType.Password). The eye can reveal only text typed in this form. This is exactly the rule-compliant variant the reviewer suggested. JourneyTest's edit step asserts form_code_saved, that the stored code is nowhere on screen (also after the eye is tapped), and that saving with an empty field keeps the code and reconnects. SendLookTest form-other-model asserts that '12345678' is not shown. Both passed in my run. Screenshot main-20-printer-edit.png shows an empty masked field with 'Gespeichert'. No other UI or log path renders accessCode (grep). The remaining exception (a code typed right now can be revealed on request, to compare it with the printer's display) is stated openly as deliberate. If BRIEF §2 is read strictly, removing it means deleting one RevealToggle call site."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "The rejection holds. BRIEF 6.3 keeps only labels, values, states and dynamic warnings or errors inline, and the user asked to move 'sämtliche Erklärungen' behind ⓘ. The hidden consequence sentences (print_stop_info, printer_remove_info, clear_plate_info, reset_*_info, filament_sync_info) are static. Each dialog's title and confirm button already name the irreversible action: screenshot main-31-stop-question.png shows 'Druck abbrechen?' with the button 'Druck abbrechen'. process_change_warning is conditional (it appears only after changes), so keeping it visible is consistent. The reviewer itself called this a product decision rather than a bug, and the decision is now recorded. print_stop_info is now opened by the automatic ⓘ check (infocoverage). If the product owner wants consequence lines visible, it is a small change in ConfirmDialog."
+     },
+     {
+      "id": "R4",
+      "resolved": true,
+      "evidence": "The deferral is valid but the item is NOT fixed in the tree; it stays a release blocker for the orchestrator. BRIEF §4 allows THIRD_PARTY_NOTICES edits only when the prompt says so, so it is outside this step's files. I verified the data with python3 -I (my script /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/scripts/fontname.py): both TTFs are 'Version 9.000', nameID0 'Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)', nameID14 'https://openfontlicense.org', no nameID13, fsType 0, 180584 and 181028 bytes. `grep -i 'montserrat|OFL' THIRD_PARTY_NOTICES.md` finds nothing. The entry text in the resolution is correct and complete enough to apply (name, version, copyright, files, full OFL 1.1 text)."
+     },
+     {
+      "id": "R5",
+      "resolved": true,
+      "evidence": "The deferral is valid; the dependency is still present. No app source imports material icons (grep), and app/build.gradle.kts:184 plus gradle/libs.versions.toml:13/26 still declare it. The GL tree (/home/user/Slicy/.work/gltree, 748a46e) adds `lwjgl = \"3.3.6\"` directly after the materialIcons line 13, and test dependencies after build.gradle.kts:190. Removing the lines now would conflict with that merge. The reviewer itself suggested 'after the GL merge'. Carried as an open item with exact lines."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "Design.kt: StatTile no longer clips (no maxLines=1 or autosize floor), FitRow wraps tiles into rows, PillButton labels use OneLineFirst. Dashboard.kt: the remaining-time and layer lines wrap, the job name has maxLines 2 with Ellipsis, and JobAndPercent moves the percent below the job. ScreenChecks.assertNothingIsCut fails on didOverflowHeight, on an ellipsized line (names excepted), on too-wide lines and on mid-word splits. It runs on about 40 states in 7 dashboard look classes (w440; w360 at 1.0, 1.3 and 2.0; sdk 28 at 1.3; English; landscape at 1.3); all passed in my run. The screenshots look-small-printing.png and look-small-font20-printing-hot.png show '238 · 245 °C' and 'Schicht 1340 / 15000' complete, with the percent moved below the job."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "Resolved for the reported portrait case. Workspace.kt EmptyPlate: below 340 dp it is compact (no picture, scrolls). It becomes a 'bare' button plus ⓘ when even that overflows (onGloballyPositioned, scroll.maxValue > 0). The nozzle legend shows only with objects, and the round buttons are drawn above the card. ShellJourneyTest.assertTheEmptyPlate asserts that the button's bounds are whole; it passed in all 4 shell journeys of my run (w411; 360x640 at font 1.0, 1.3 and 2.0). The screenshots smallshell-03-files-empty.png and smallhugefontshell-03-files-empty.png show the whole button. However, the same symptom persists in landscape, because the plate itself gets 0-51 dp there. That has a different root cause and is reported as the new finding V1."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "Journey.shot() and every look test run ScreenChecks: assertExplanationsAreHidden, assertEveryInfoOpens (taps each ⓘ, exactly one non-empty INFO_BOX_TAG box opens and closes) and assertNothingIsCut. ScreenChecksTest has 10 self-tests, all passing. SendLookTest covers the send obstacles, every SendProblem and the Discovery states. I ran the engineer's infocoverage.py (python3 -I) on my run's XML results. 62 of 67 explanations were opened by the automatic check. filament_sync_info, object_copies_info, object_scale_info and printer_remove_info are opened via readInfo in JourneyTest (lines 77, 80, 360, 386). Only form_serial_missing_info is never opened: it needs a certificate without a serial, and that gap is documented. So 66 of 67, up from 32 of 67."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "Common.kt SlicyDialog: the content Column is now weight(1f, fill = false).verticalScroll(...) (~415-416), and the buttons are in a FlowRow. A grep found no nested vertical scroll or lazy list inside any SlicyDialog: the remaining verticalScroll and LazyColumn uses are screen-level, or PresetPicker's own Dialog, or Workspace's preview panel with heightIn(max). DashboardLookTest and its 6 size variants call performScrollTo plus assertIsDisplayed on the fingerprint for the unknown and the changed certificate; all passed. Screenshot look-small-font20-certificate.png shows the fingerprint reachable and the buttons stacked."
+     },
+     {
+      "id": "T5",
+      "resolved": true,
+      "evidence": "PrinterScreens.kt LinkStatus: while link.retrying the state line reads link_closed_retrying ('Nicht verbunden · versucht es weiter'). When the printer is UNREACHABLE and local-network access is refused, a separate StatusLine(link_permission, ERROR, info = link_permission_info) appears. link_retrying_info is removed (strings check: no unused or missing keys). DashboardLookTest offline-given-up, offline-no-permission and offline-access-code-no-permission pass. Screenshot look-small-offline-no-permission.png shows the retrying state, the permission line with its ⓘ, and the unreachable line."
+     },
+     {
+      "id": "T6",
+      "resolved": true,
+      "evidence": "Design.kt BottomBar: heightIn(min = 62.dp) on the row and the items; the label uses TextAutoSize.StepBased(9.sp..13.sp) on one line. The nothing-cut check passes at w360 with font 2.0 (SmallHugeFontDashboardLookTest, SmallHugeFontShellJourneyTest). The screenshots show 'Drucker Dateien Verlauf Profil' complete, with the active indicator visible."
+     },
+     {
+      "id": "T7",
+      "resolved": true,
+      "evidence": "Dashboard.kt: hero and state stand side by side when maxWidth > maxHeight and maxWidth >= 560 dp (weights 0.8/1.2). FirstPage's hero minimum is min(220 dp, 0.4 x viewport). SidewaysDashboardLookTest (w640-h360-land, font 1.3) asserts that the state, job, percent and Pause are in view; it passed. Screenshot look-sideways-font13-printing.png confirms it. Only the dashboard got landscape handling; for the Dateien tab see V1."
+     },
+     {
+      "id": "T8",
+      "resolved": true,
+      "evidence": "Same fix and evidence as R2. The saved code is never loaded into the field or displayed, also not via the eye (JourneyTest edit step, SendLookTest). The only exception, revealing a code typed right now on request, is documented as deliberate."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "V1",
+      "severity": "major",
+      "title": "Dateien tab in landscape: the plate view shrinks to 51 dp (891x411 dp) or 0 dp (640x360 dp); the empty-plate button is cut or invisible and objects cannot be selected",
+      "evidence": "I ran temporary probes, then removed them from the tree; their sources are in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/probes/.\n(1) ShellJourneyTest subclasses with the qualifiers de-rDE-w891dp-h411dp-land-xhdpi and de-rDE-w640dp-h360dp-land-xhdpi (log /tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify-probe1.log). Both fail in assertTheEmptyPlate. At 891x411: 'the button to open a file stands there whole: Rect.fromLTRB(682.0, 168.0, 1004.0, 198.0) of 322 x 96', so 30 of 96 px are visible. At 640x360: 'Datei öffnen … is not displayed!'.\n(2) A measurement probe (log /tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify-probe2.log).\n- At 891x411: window 1782x822 px, PlateView 1782x102 px (51 dp), both empty and with a cube. It grows to 254 px once the object is selected and the object panel replaces the set-up panel.\n- At 640x360: PlateView 1280x0 px in all states. tapPlate(0.5, 0.5) leaves selectedObject = -1, so Anzahl, Größe, rotate, filament and delete cannot be reached. The arrange and reset-view buttons are gone too; only the 3 set-up rows and Slicen remain.\n- Screenshots: /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/shots-probe/vlp-land411-files-empty.png (only a cyan sliver of the open button) and /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/shots-probe/vlp-land360-files-object.png ('Wuerfel' loaded, no plate at all).\nCause: the Workspace column is TopBar 60 dp + plate weight(1f) + SetupPanel about 236 dp (3 x 56 dp rows + the Slicen row) + BottomBar 62 dp + hairlines, which leaves the plate about H - 360 dp. On real phones the status and navigation insets take another 24-48 dp, so a typical 411 dp-tall phone held sideways gets about 0 dp.\nComparison with 1.0.0 (estimated from bb990ff code, not measured): with no bottom bar, it left about H - 289 dp (about 122 dp at 411 and 71 dp at 360). So the new bottom bar made this worse.\nBy the same arithmetic, the slice preview (panel capped at 0.34 x window, plus slider and buttons) leaves almost nothing for the toolpath picture in landscape. This part is not measured.\nLandscape is a supported state: the manifest does not lock orientation (configChanges includes orientation), and T7 made the dashboard landscape-aware.\nWhy the tests miss it: the only landscape test is SidewaysDashboardLookTest (dashboard only). ScreenChecks.assertNothingIsCut skips the bounds check for nodes inside scroll containers (ScreenChecks.kt:175, 203-209), and the empty-plate card scrolls. No shell or files journey runs in landscape.",
+      "suggestion": "When the window is wider than tall, or the plate would get less than about 160 dp, lay out the Dateien tab side by side, like the dashboard: the plate on the left (weight 1), and the set-up, object and preview panel on the right (about 320-380 dp wide, scrolling). Alternatives: a NavigationRail instead of the bottom bar in landscape, or a collapsible panel.\nAdd landscape variants of ShellJourneyTest and FilesJourneyTest (w640-h360-land and w891-h411-land, font 1.0 and 1.3). They should run assertTheEmptyPlate, assert that the PlateView is at least about 160 dp high, select an object with tapPlate, assert that its panel appears, and check the slice preview.\nConsider a ScreenChecks rule that a scroll viewport holding a clickable must be at least as tall as that clickable."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-verify-suite :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD SUCCESSFUL in 4m 42s, on the final tree (no source change after 10:48:45). Results XML parsed with python3 -I: 30 classes, 90 tests, 0 failures, 0 errors, 0 skipped. 317 screenshots. The engineer's earlier engine-thread composition flake did not recur."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/scripts/infocoverage.py app/build/test-results/testDebugUnitTest app/src/main/res/values/strings.xml -v",
+      "result": "67 explanations; 62 opened by the automatic check. Not opened automatically: filament_sync_info, object_copies_info, object_scale_info and printer_remove_info, which readInfo opens in JourneyTest; form_serial_missing_info is not reached at all. So 66 of 67 are covered."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-verify-lint :app:assembleDebug :app:lintAnalyzeDebug --rerun :app:lintDebug --console=plain",
+      "result": "BUILD SUCCESSFUL in 1m 8s. lintAnalyzeDebug re-executed. lint-definite.xml has only 12 informational hints (1 AndroidGradlePluginVersion, 5 GradleDependency, 6 NewerVersionAvailable); 0 errors and 0 warnings, the same as the 1.0.0 baseline."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk",
+      "result": "1044 classes checked against Android API 28; all 650 platform uses exist there; exit 0. The APK is 48525809 bytes."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/scripts/strings_check.py /home/user/Slicy/.work/apptree",
+      "result": "EN 340, DE 335, 5 non-translatable. Nothing missing in DE, nothing only in DE, no placeholder differences, no unused keys, 67 *_info strings per language. link_retrying_info is gone; the new strings are present in both languages."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/scripts/fontname.py app/src/main/res/font/*.ttf; grep -i 'montserrat\\|OFL' THIRD_PARTY_NOTICES.md",
+      "result": "Montserrat Version 9.000, Copyright 2011 The Montserrat Project Authors, OFL URL, fsType 0, 180584 and 181028 bytes. The notices have no entry (R4 still open, deferral valid)."
+     },
+     {
+      "command": "gw2.sh ... A1a-verify-probe1 --tests '*VerifyLandscapeProbeTest' '*VerifySmallLandscapeProbeTest' (temporary ShellJourneyTest subclasses at w891-h411-land and w640-h360-land, same -P options)",
+      "result": "2 tests, 2 failed in assertTheEmptyPlate (V1): 30 of 96 px of the button visible at 891x411; not displayed at 640x360. The probe file was removed."
+     },
+     {
+      "command": "gw2.sh ... A1a-verify-probe2 --tests '*VerifyLandscapeFilesProbeTest' '*VerifySmallLandscapeFilesProbeTest' (temporary landscape measurement of the Dateien tab)",
+      "result": "Passed. PlateView 102 px (51 dp) at 891x411 and 0 px at 640x360. At 640x360 an object cannot be selected (selectedObject -1). Screenshots are in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/shots-probe/. The probe file was removed."
+     },
+     {
+      "command": "git -C /home/user/Slicy/.work/apptree status --short; git diff --stat bb990ff; find app/src -name '*Verify*' -o -name '*Probe*'; find . -newermt '2026-12-16 10:48:50' (sources)",
+      "result": "HEAD is still bb990ff and nothing is committed. 43 entries, all under app/. app/build.gradle.kts and libs.versions.toml are unchanged. No probe files remain. No source file changed after the engineer's last edit, so my runs tested the final tree."
+     },
+     {
+      "command": "Visual check of screenshots from my run",
+      "result": "Checked: main-10-setting-out-of-range, main-20-printer-edit, main-31-stop-question, smallshell-03-files-empty, smallhugefontshell-03-files-empty, look-printing (w440 reference look intact), look-small-printing, look-small-font20-printing-hot, look-small-font20-certificate, look-sideways-font13-printing, look-small-offline-no-permission, smallhugefontshell-07-files-object-outside and smallhugefontshell-02-printer-settings-empty. All are as the resolutions claim. The landscape Drucker tab and the printer settings also look fine."
+     }
+    ],
+    "verdict": "All 13 findings are resolved or validly rejected or deferred. R1, R2/T8, T1, T2 (portrait), T3, T4, T5, T6 and T7 are fixed and covered by regression tests that I ran myself. The R3 rejection holds: the consequence sentences are static, the titles and buttons name the action, and the decision is recorded. The R4 and R5 deferrals hold, but both stay open items for the orchestrator. R4 (Montserrat OFL notice in THIRD_PARTY_NOTICES.md) is a release blocker. R5 (remove material-icons-core after the GL merge) is not. The remaining access-code exception (a freshly typed code can be revealed on request) is stated openly and is a product decision.\\nOn the final tree: full app suite 90/90 green, lint 0 errors and 0 warnings (12 informational hints, as in 1.0.0), API-28 check passes, strings consistent in DE and EN. The tree is unmodified (temporary probes removed).\\nOne new major defect: V1. In landscape the Dateien tab leaves the 3D plate 51 dp (891x411) or 0 dp (640x360). The empty-plate button is cut or invisible, and at 360 dp height objects cannot be selected. No landscape test covers this tab. The step should get one more fix round for V1. Everything else is ready from the verifier's side."
+   }
+  },
+  {
+   "round": 2,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "V1-1",
+      "status": "fixed",
+      "note": "The finding is real. I checked it before changing anything. The reviewer's probes used the same qualifiers as my new tests and failed on the old code (/tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify-probe1.log and probe2.log): at 891x411 only 30 of 96 px of 'Datei öffnen' were visible and the plate was 51 dp high; at 640x360 the plate was 0 px and tapPlate selected nothing. The old Workspace column (TopBar + plate weight(1f) + panel + BottomBar) explains this.\n\nThe fix, in Workspace.kt, is a new private layout, PlateAndPanel:\n- Wider than high and at least 560 dp: the set-up, object or preview panel stands beside the plate. The panel takes 40% of the width, clamped to 300-400 dp, and the full height under the bar. The plate keeps the full height. The rule is sideBySide() in Design.kt, which the dashboard now shares.\n- Stacked: the plate keeps at least min(140 dp, half the room). The panel scrolls: the set-up rows scroll with Slicen / 'Ergebnis zeigen' pinned, and the object panel scrolls below its pinned header.\n- PlateAndPanel keeps the plate in the same composition slot in both arrangements.\n- Beside the plate, PreviewPanel puts the layer label above a full-width slider and wraps its stats (FlowRow); Save and Send stay pinned.\n- AppRoot's root now pads horizontal safe-drawing insets, so a side navigation bar or camera cutout covers nothing in landscape.\n- Portrait layouts are unchanged. The before/after sheet /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/sheets-r6/portrait-before-after.png shows identical portrait Dateien screens.\n\nRegression tests:\n- New classes: SidewaysShellJourneyTest (891x411), SmallSidewaysShellJourneyTest (640x360), SmallSidewaysLargeFontShellJourneyTest (640x360, font 1.3), SidewaysFilesJourneyTest (891x411), SmallSidewaysLargeFontFilesJourneyTest (640x360, font 1.3) and SplitScreenShellJourneyTest (411x420, stacked).\n- What they run: assertTheEmptyPlate (the button must be whole); tapPlate(0.5, 0.5) to select an object, then the object panel and its Größe chip; the slice preview (slider at least 160 dp wide, 'Datei speichern' and 'An Drucker senden' whole).\n- The new Journey.assertThePlateHasRoom requires a plate at least 140 dp high; held sideways, at least 160 dp high and at most 70% of the window width. It runs on the empty plate, with an object, with the object panel open, and in the preview.\n- New ScreenChecks rule, applied on every journey and look shot: nothing tappable may scroll in an area smaller than itself. ScreenChecksTest has two new tests for it.\n\nAll new classes pass in the full suite. I did not run the new tests against the old layout. The evidence that the old layout fails at these sizes is the reviewer's probe with the same qualifiers and the same assertTheEmptyPlate assertion."
+     }
+    ],
+    "files_changed": [
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Workspace.kt: WorkspaceScreen uses the new private PlateAndPanel, a custom Layout: plate and panel side by side when sideways, otherwise stacked with at least min(140 dp, half the room) for the plate. New constants LEAST_PLATE, PANEL_SHARE, PANEL_MIN and PANEL_MAX. SetupPanel and ObjectPanel scroll their middle and keep the button and the header pinned. PreviewPanel has a new parameter beside (label above the slider, FlowRow stats, no 0.34 height cap beside the plate).",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Design.kt: new internal sideBySide(width, height) (wider than high and at least 560 dp), shared by the dashboard and the Dateien tab.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/Dashboard.kt: uses sideBySide() instead of its own private constant; no change in behaviour.",
+     "M /home/user/Slicy/.work/apptree/app/src/main/kotlin/io/github/madtreasures/slicy/ui/AppRoot.kt: the shell root pads horizontal safe-drawing insets (side navigation bar or cutout when held sideways).",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ScreenChecks.kt: assertNothingIsCut adds tooLittleRoomToScroll(): a clickable larger than the viewport of its nearest vertical or horizontal scroll area fails.",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ScreenChecksTest.kt: two new tests, aButtonThatScrollsInAnAreaTooSmallForItIsCut and buttonsThatScrollInAnAreaThatCanShowEachOfThemPass.",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/Journey.kt: new helpers sideways, assertThePlateHasRoom() and assertWhole(label).",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/ShellJourneyTest.kt: assertThePlateHasRoom() on the empty plate, after a delivered file, and with the object panel open.",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/FilesJourneyTest.kt: the class is now open. The preview checks are new: plate room, a slider at least 160 dp wide, Save and Send whole, and a new 'preview' shot. New classes SidewaysFilesJourneyTest (w891dp-h411dp-land) and SmallSidewaysLargeFontFilesJourneyTest (w640dp-h360dp-land, fontScale 1.3).",
+     "M /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/SmallShellJourneyTest.kt (untracked file from an earlier round): new class SplitScreenShellJourneyTest (w411dp-h420dp).",
+     "A /home/user/Slicy/.work/apptree/app/src/test/kotlin/io/github/madtreasures/slicy/journey/SidewaysShellJourneyTest.kt: SidewaysShellJourneyTest (w891dp-h411dp-land), SmallSidewaysShellJourneyTest (w640dp-h360dp-land) and SmallSidewaysLargeFontShellJourneyTest (w640dp-h360dp-land, fontScale 1.3).",
+     "Scratch, not in the tree: /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/inventory.md. Rows 184 and 185 now describe the side-by-side Dateien tab, the 140 dp safety net, the horizontal insets, the scroll-room check and the new landscape and split-screen test classes. Screenshots of this round's final run are in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots/ (358 PNGs); round 5's set was moved to /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots-r5-final/."
+    ],
+    "commands_run": [
+     {
+      "command": "Read the reviewer's probe sources (/tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/probes/), the logs A1a-verify-probe1.log and A1a-verify-probe2.log, and the shots-probe screenshots; read Workspace.kt",
+      "result": "Finding confirmed. At 891x411 only 30 of 96 px of the open button are visible and the PlateView is 102 px (51 dp). At 640x360 the PlateView is 0 px and tapPlate selects nothing. The stacked column with the bottom bar is the cause."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r6-compile :app:compileDebugUnitTestKotlin --console=plain",
+      "result": "BUILD SUCCESSFUL in 13s, no warnings."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r6-land1 :app:testDebugUnitTest --tests for ScreenChecksTest and the 6 new landscape/split classes (-PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots-r6 -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf)",
+      "result": "BUILD FAILED in 1m 42s: 18 tests, 1 failure. SplitScreenShellJourneyTest failed at files-object-outside: '\"Ausrichten\" is 186 px wide, and the area it scrolls in shows 0.0 px of it'. This was a false positive of my new rule: the chip row was scrolled out of view inside the vertical scroll, so its boundsInRoot was empty. I fixed the rule to compare against the scroll area's own size. The app code did not change, and no assertion was weakened. All other classes passed."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r6-land2 :app:testDebugUnitTest --tests '*ScreenChecksTest' --tests '*SplitScreenShellJourneyTest' (same -P options)",
+      "result": "BUILD SUCCESSFUL in 53s. ScreenChecksTest 12/12 and SplitScreenShellJourneyTest 1/1 pass."
+     },
+     {
+      "command": "Visual check of /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots-r6/ (sideways, small sideways at font 1.3, split screen) and of /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/sheets-r6/portrait-before-after.png (round 5 against this round)",
+      "result": "Held sideways: the plate is on the left with the empty-plate card whole; the panel on the right has the rows scrolling and Slicen, or Speichern and Senden, pinned; the object panel shows its header, warning, Anzahl and chips; the preview has the label above a full-width slider. Split screen stays stacked with a 140 dp plate. Portrait Dateien screens are identical to round 5."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r6-final :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain, then python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/scripts/results.py /home/user/Slicy/.work/apptree/app/build/test-results/testDebugUnitTest (FINAL tree, fresh shots dir)",
+      "result": "BUILD SUCCESSFUL in 6m 39s. TOTAL 98 tests, 0 failures, 0 errors, 0 skipped, in 36 classes. Round 5 had 90 tests in 30 classes; this round adds 2 ScreenChecksTest methods and 6 new journey classes. Result XML timestamps run from 11:47:57 to 11:53:56 UTC. All 358 screenshots in shots/ were written by this run (11:48:18 to 11:54:17). The earlier BusyDialog 'Can't create handler … Looper.prepare()' flake did not occur (0 matches in the r6 logs)."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-r6-lint :app:assembleDebug :app:lintAnalyzeDebug --rerun :app:lintDebug --console=plain (FINAL tree)",
+      "result": "BUILD SUCCESSFUL in 1m 23s. packageDebug, assembleDebug, lintAnalyzeDebug, lintAnalyzeDebugUnitTest, lintAnalyzeDebugAndroidTest, lintReportDebug and lintDebug all ran. app/build/reports/lint-results-debug.txt: 0 errors, 0 warnings, 12 hints (1 AndroidGradlePluginVersion, 5 GradleDependency, 6 NewerVersionAvailable), the same as the 1.0.0 baseline. Debug APK: 48544729 bytes."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/apptree && ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk (FINAL APK)",
+      "result": "1055 classes checked against Android API 28 (4332 classes); all 650 platform uses exist there; exit 0."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/apptree && git status --short --untracked-files=all; git diff --stat bb990ff -- printerlink engine gradle app/build.gradle.kts app/src/main/AndroidManifest.xml app/src/main/assets app/src/main/jniLibs app/src/main/kotlin/io/github/madtreasures/slicy/gl app/src/test/kotlin/io/github/madtreasures/slicy/gl; grep -rln Probe app/src/test/kotlin",
+      "result": "HEAD is still bb990ff and nothing is committed. Everything else listed is unchanged; all changes are in this step's app files. None of the reviewer's probe files are left in the tree."
+     }
+    ],
+    "open_issues": [
+     "Not checked on a real device or emulator. Robolectric gives zero window insets and draws nothing for PlateView (a GLSurfaceView). So these are unverified: the horizontal safe-drawing padding with a real side navigation bar or display cutout, and the GL picture inside the side-by-side layout. That turning the phone keeps the same PlateView is reasoning only: the activity handles orientation through configChanges, and PlateAndPanel keeps the plate in one composition slot. No test covers it.",
+     "By design, short windows that are narrower than 560 dp (for example split screen at 411x420 dp) stay stacked. The plate keeps min(140 dp, half the room) and the panel scrolls, so only about 1.5 set-up rows show at once; Slicen stays pinned. SplitScreenShellJourneyTest covers this.",
+     "Still open from earlier rounds, outside this finding: THIRD_PARTY_NOTICES.md (outside this step's files) needs a Montserrat SemiBold/Bold entry with the SIL OFL 1.1 text. The unused material-icons-core dependency (app/build.gradle.kts, gradle/libs.versions.toml) should be removed after the GL tree is merged, to avoid a merge conflict now. The hero content is interim (the 3D model and camera come in a later step), and the fan stat shows '–'.",
+     "An intermittent test failure was seen in an earlier round: BusyDialog, 'Can't create handler inside thread … slicy-engine … Looper.prepare()' (/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/A1a-r5-final-flake.log). It did not occur in any run of this round, but its cause is not fixed."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "V1-1",
+      "resolved": true,
+      "evidence": "Resolved and verified under Robolectric. Not checked on a device or emulator, and the GL picture is not drawn.\n\nCODE: WorkspaceScreen (Workspace.kt) now lays out through the private PlateAndPanel Layout.\n- When sideBySide(w, h) holds (Design.kt: wider than high and at least 560 dp), the set-up, object or preview panel stands beside the plate. It takes 40% of the width, clamped to 300-400 dp, and the full height under the top bar.\n- Otherwise the layout stacks and the plate keeps at least min(140 dp, half the room). The middle of each panel scrolls; Slicen, the object header and Save/Send stay pinned.\n- PreviewPanel(beside = true) drops the 0.34 height cap.\n- AppRoot pads horizontal safe-drawing insets.\n- Dashboard.kt only swapped its private 560 dp rule for the shared sideBySide(); this is a pure refactor.\n\nTHE NEW TESTS DETECT THE DEFECT: I rebuilt the round-5 Workspace.kt. Re-applying the engineer's 5 edits to it reproduces the current file byte for byte. I put it into a scratch copy of the tree (/tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/mutant) and ran the 6 new classes there (/tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify2-mutant.log). All 6 FAIL with the reviewer's symptoms:\n- SidewaysShellJourneyTest: 'Rect.fromLTRB(682.0, 168.0, 1004.0, 198.0) of 322 x 96'.\n- Both 640x360 shell classes: 'Datei öffnen ... is not displayed!'.\n- SplitScreenShellJourneyTest: 'Rect.fromLTRB(202.0, 168.0, 524.0, 216.0) of 322 x 96'.\n- SidewaysFilesJourneyTest and SmallSidewaysLargeFontFilesJourneyTest: the nozzle legend gets 13 px and 0 px.\nOn the current code all 6 pass in my complete run, and ScreenChecksTest passes 12/12.\n\nMEASURED with my own probes on the current code (/tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify2-probe1.log; shots in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/shots-probe1/). The plate was 51 dp and 0 dp before. Now:\n- 891x411, font 1.3: 533.5x286 dp.\n- 891x411, font 2.0: 533.5x276.5 dp.\n- 640x360, font 1.3, English: 339x235 dp.\n- 640x360, font 2.0: 339x225.5 dp.\n- Split screen 411x420, font 1.3: 411x140 dp.\n- In the preview the plate is 351 dp high (891x411) and 300 dp high (640x360).\nIn every configuration tapPlate(0.5, 0.5) selects the object, the empty-plate button is whole, Save and Send are whole, and the slider is at least 160 dp wide.\n\nROTATION (probe2): configurationChange 411x891 -> 891x411 -> 411x891 keeps the same activity and the same PlateView instance. The plate goes 411x531 -> 533.5x288 (beside) -> 411x607 dp, and the selection survives.\n\nINSETS: I simulated a 48 px status bar and a 96 px navigation bar on the right. Nothing tappable is under a bar:\n- 'Profil' ends at x=1686 = 1782-96, so there is no double padding.\n- The plate starts at y=168 = 48+120.\n- 'An Drucker senden' ends at y=794.\nA control run with the AppRoot padding taken out (in the scratch copy only) FAILS: the printer gear (x 1670-1774), 'Drucker hinzufügen', 'Mehr' and the set-up rows reach under the bar. So the padding is what fixes it.\n\nNO REGRESSION: all 317 round-5 screenshots (/tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots-r5-final) are byte-identical to this round's. That covers portrait Dateien, the dashboard and the other screens. My 355 complete-run shots are byte-identical to the engineer's final set.\n\nWhat remains is a smaller gap at font 2.0 held sideways and in split screen at font 1.3 (see N2)."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "major",
+      "title": "The complete app test suite is not reliably green: the BusyDialog crash 'Can't create handler ... slicy-engine ... Looper.prepare()' failed my complete run. It predates this round and was not caused by the V1-1 fix.",
+      "evidence": "My complete :app:testDebugUnitTest run on the unchanged tree (/tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify2-suite.log) ended BUILD FAILED: 98 tests in 36 classes, 1 failed.\n\nThe failure: SmallLargeFontShellJourneyTest.thePartsOfTheAppAndTheWayBack died with 'java.lang.RuntimeException: Can't create handler inside thread Thread[#34,slicy-engine @coroutine#191,5,SDK 36] that has not called Looper.prepare()' while opening the delivered 'in Metern' file.\n\nThe stack, step by step:\n1. EngineRepository.progress (EngineRepository.kt:683) updates a StateFlow on the engine thread.\n2. The collector (engine.state.collectAsStateWithLifecycle, AppRoot.kt:164) is resumed in place through the Compose test interceptors (FrameDeferringContinuationInterceptor / ApplyingContinuationInterceptor).\n3. Snapshot.sendApplyNotifications recomposes on the engine thread.\n4. BusyDialog (AppRoot.kt:411) -> SlicyDialog (Common.kt:384) creates a Dialog, whose Handler fails.\n\nA rerun of SmallLargeFontShellJourneyTest and ShellJourneyTest passed 2/2 (A1a-verify2-rerun1.log). The same crash also failed A1a-r5-final.log (ShellJourneyTest). It hit 2 of the 8 complete-suite runs logged for this step; r3-all1 failed for a different reason that has since been fixed. The engineer lists the crash as open with its cause not fixed.\n\nThe step's Done means asks that all app tests pass, so this gate is not deterministic. Production is probably not affected, because there the effect coroutines run on AndroidUiDispatcher on the main thread. That is my reasoning; I did not check it on a device.",
+      "suggestion": "Read the repository state on the main thread only. Two ways:\n- Collect engine.state and the other repository StateFlows in AppRoot with collectAsStateWithLifecycle(context = Dispatchers.Main.immediate).\n- Or publish state updates from the main thread, for example withContext(Dispatchers.Main) around the state write in EngineRepository.progress.\nThen run the Shell journey family and the complete suite several times in a row and show that the crash no longer occurs."
+     },
+     {
+      "id": "N2",
+      "severity": "minor",
+      "title": "At font 2.0 held sideways (640x360 dp) and in split screen at font 1.3 (411x420 dp), parts of the panel are cut and the step's own ScreenChecks rules fail. No test covers these cases.",
+      "evidence": "My probes on the current code (scratch copy; sources /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/probes/VerifyR2SidewaysProbeTest.kt; log /tmp/claude-0/s/909065034985/scratchpad/work/A1a-verify2-probe1.log, 6 tests, 3 failed; shots in /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/shots-probe1/) run ScreenChecks.assertNothingIsCut.\n\n(a) 640x360 land, font 2.0. The suite's SmallHugeFontShellJourneyTest calls 2.0 'the most that Android offers', but tests it only in portrait.\n- On the empty plate, with an object, and after the preview: '\"Düsen und Druckplatte\" is 390 px high, and the area it scrolls in only 315 px'. Because Slicen is pinned, this set-up row can never be shown whole.\n- In the preview, the role chips (Außenwand, Innere Wand, Füllung, Innere massive Füllung, Oberfläche, Untere Fläche) are 96 px high in a scroll area of 66 px (33 dp).\n- '\"Innere massive Füllung\" does not get the lines it needs (60 px high)'.\n- The nozzle legend overlaps the reset-view and arrange buttons (/tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/legend-crop.png). This is cosmetic, because the legend takes no input.\n\n(b) Split screen 411x420, font 1.3: in the preview the same chips are 96 px high in a scroll area of 82 px (41 dp).\n\nThe main functions still work in both cases: the plate has at least 140 dp (225.5 dp held sideways), tapping selects the object, and Slicen, Save and Send are whole. The filament row can be reached after scrolling the vertical area (probe2). 891x411 at font 1.3 and 2.0, and 640x360 at font 1.3, pass every check.",
+      "suggestion": "When the scrolling middle of a panel is shorter than its tallest element, let the whole panel scroll or unpin Slicen / Save+Send. Alternatively give the preview details a minimum height (or move them into a sheet), let chip labels wrap, and keep the nozzle legend clear of the reset-view and arrange buttons.\nAdd journeys at w640dp-h360dp-land with fontScale 2.0 (shell and files, including the preview), and a split-screen 411x420 case with fontScale 1.3 that opens the preview."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "Read BRIEF.md and steps/A1a-shell.md completely; read the engineer's changes (Workspace.kt, Design.kt, Dashboard.kt, AppRoot.kt, Journey.kt, ScreenChecks.kt, ScreenChecksTest.kt, ShellJourneyTest.kt, FilesJourneyTest.kt, SidewaysShellJourneyTest.kt, SmallShellJourneyTest.kt); extracted the engineer's Edit calls from the transcript",
+      "result": "The code matches the engineer's description. Dashboard.kt is a pure refactor: the old code was maxWidth > maxHeight && maxWidth >= SIDE_BY_SIDE with a private 560 dp. The tooLittleRoomToScroll rule runs on every journey and look shot."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/apptree && git status --short --untracked-files=all; git diff bb990ff; sha256sum of the 83 step files (saved to /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/status-before.txt, diff-before.patch, src-sums-before.txt)",
+      "result": "Before-state recorded. HEAD is bb990ff and nothing is committed. All changes are in this step's app files. printerlink, engine, gradle, app/build.gradle.kts, the manifest, assets, jniLibs and gl/ are unchanged."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-verify2-suite :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan2/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD FAILED in 6m 48s: 98 tests in 36 classes (37 test JVMs), 97 passed, 1 failed. The failure is SmallLargeFontShellJourneyTest, the BusyDialog Looper crash (N1). All 6 new landscape and split-screen classes and ScreenChecksTest (12/12) passed."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-verify2-rerun1 :app:testDebugUnitTest --tests for SmallLargeFontShellJourneyTest and ShellJourneyTest (same -P options, shots to .../A1a-verify/r2/shots-rerun1)",
+      "result": "BUILD SUCCESSFUL in 55s, 2/2 pass. The crash is intermittent."
+     },
+     {
+      "command": "Byte comparison of screenshots: r2/shots and shots-rerun1 against /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots (engineer's final set) and /tmp/claude-0/s/909065034985/scratchpad/agents/A1a/shots-r5-final (round 5)",
+      "result": "355 of my shots are byte-identical to the engineer's. The 3 cut short by the crash are identical in the rerun. All 317 round-5 shots are byte-identical to this round's (files-05-print-file is now files-06), so portrait, dashboard and the other screens are unchanged."
+     },
+     {
+      "command": "Scratch copy of the tree (tar) with the round-5 Workspace.kt (re-applying the engineer's 5 edits reproduces the current file exactly); bash .../gw2.sh /tmp/claude-0/s/909065034985/scratchpad/agents/A1a-verify/r2/mutant A1a-verify2-mutant :app:testDebugUnitTest --tests for the 6 new classes (same -P options)",
+      "result": "BUILD FAILED in 1m 41s: 6 tests, 6 failed, all with the reviewer's symptoms (open button 30/96 px or not displayed; nozzle legend 13 px or 0 px). The regression tests detect V1-1."
+     },
+     {
+      "command": "bash .../gw2.sh <scratch copy, current code> A1a-verify2-probe1 :app:testDebugUnitTest --tests '*VerifyR2*ProbeTest' (probes at 891x411 f1.3/f2.0, 640x360 f2.0 (twice; the 'F10' class inherited font 2.0), 640x360 f1.3 en, split 411x420 f1.3)",
+      "result": "BUILD FAILED in 1m 50s: 6 tests, 3 failed (640x360 f2.0 twice, split f1.3). These failures are N2. The other 3 pass. Plate sizes 225.5-286 dp held sideways and 140 dp in split screen; selection, Save/Send and the slider are OK everywhere."
+     },
+     {
+      "command": "bash .../gw2.sh <scratch copy> A1a-verify2-probe2 :app:testDebugUnitTest --tests for the rotation probe and the filament-row probes",
+      "result": "BUILD SUCCESSFUL in 1m 17s. Rotation 411x891 -> 891x411 -> 411x891 keeps the same activity and PlateView. The plate goes 411x531 -> 533.5x288 -> 411x607 dp, and the selection is kept. The filament row can be reached by scrolling the vertical area."
+     },
+     {
+      "command": "bash .../gw2.sh <scratch copy> A1a-verify2-insets :app:testDebugUnitTest --tests '*VerifyR2InsetsProbeTest' (48 px status bar, 96 px right navigation bar); then A1a-verify2-insets-control with the AppRoot horizontal padding removed in the copy only",
+      "result": "Insets: BUILD SUCCESSFUL in 2m 2s; nothing tappable sits under a bar. Control: BUILD FAILED in 43s as expected (gear, 'Drucker hinzufügen', 'Mehr' and the set-up rows reach under the bar)."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/apptree A1a-verify2-lint :app:assembleDebug :app:lintAnalyzeDebug --rerun :app:lintDebug --console=plain",
+      "result": "BUILD SUCCESSFUL in 1m 23s. lintAnalyzeDebug re-ran; assembleDebug and lintReportDebug were up to date. app/build/reports/lint-results-debug.txt: 0 errors, 0 warnings, 12 hints (1 AndroidGradlePluginVersion, 5 GradleDependency, 6 NewerVersionAvailable), the same as the 1.0.0 baseline. Debug APK is 48544729 bytes."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/apptree && ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk",
+      "result": "exit 0: 1055 classes checked against Android API 28; all 650 platform uses exist there."
+     },
+     {
+      "command": "grep over /tmp/claude-0/s/909065034985/scratchpad/work/A1a-*.log for BUILD results, failed tests and 'Can't create handler'",
+      "result": "There are 8 complete-suite runs. The Looper crash failed A1a-r5-final (ShellJourneyTest) and A1a-verify2-suite (SmallLargeFontShellJourneyTest). A1a-r3-all1 failed on a cut-off assertion that has since been fixed. The other 5 runs, including the engineer's A1a-r6-final, were green."
+     },
+     {
+      "command": "cd /home/user/Slicy/.work/apptree && sha256sum -c --quiet src-sums-before.txt; git status --short --untracked-files=all (diff against status-before.txt); git rev-parse HEAD; grep -rln Probe app/src/test/kotlin",
+      "result": "All 83 sums match, git status is unchanged, HEAD is bb990ff2957d5122ccd215e23fcac37bf16e6c70, and no probe files are present. The real tree was never modified; every probe and mutation ran in the scratch copy."
+     }
+    ],
+    "verdict": "V1-1 is RESOLVED.\\n\\nThe Dateien tab now puts the panel beside the plate when the phone is held sideways. The plate is about 225-288 dp high instead of 51 dp or 0 dp. Short stacked windows keep at least 140 dp of plate. The empty-plate button is whole, objects can be selected, and the slice preview has room.\\n\\nHow I know:\\n- The 6 new regression classes fail on the old layout (mutation run, 6 of 6) and pass on the new one.\\n- Rotation keeps the same PlateView, and the side-inset padding works; a control run without the padding fails. Both were checked under Robolectric only, not on a device.\\n- Portrait and dashboard screenshots are byte-identical to round 5.\\n- Lint is clean (0 errors, 0 warnings, 12 hints as in the baseline), and the API-28 check passes.\\n\\nOne gate is not met: my complete suite run had 97 of 98 tests passing. The failure is the BusyDialog/Looper crash that was already there before this round (N1, major). It passed on rerun and hit 2 of 8 complete runs, so the step's 'all app tests pass' gate stays unreliable until it is fixed.\\n\\nNew minor gap: N2. At font 2.0 held sideways and in split screen at font 1.3, panel rows and chips are cut. No test covers these cases.\\n\\nThe tree is unmodified."
+   }
+  }
+ ]
+}

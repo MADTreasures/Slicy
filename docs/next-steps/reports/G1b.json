@@ -1,0 +1,378 @@
+{
+ "step": "G1b",
+ "impl": {
+  "summary": "I fixed all four items of step G1b in the GL tree (/home/user/Slicy/.work/gltree). Nothing is committed: there are 7 modified files, all inside the two allowed gl directories. The final state passes the GL suite (135 tests) and the whole app suite (166 tests) with no failures and no skips. The 8 new tests all fail on the code of 748a46e.\n\n(1) V1-1, errors on the background thread:\n- JobView.work now runs one loop over three attempts: with wires, without wires, plate only. The plate-only attempt goes through a new internal seam, plateOf, which by default calls JobGeometry.bare.\n- There is a single handler. An OutOfMemoryError moves on to the next attempt. Any other Throwable is logged with Log.e, the first one is kept for onFailure, and the loop jumps to the plate-only attempt.\n- If not even the plate can be made, the picture stays as it is and onFailure is called once. When the cause was lack of memory, that error is logged and reported; before, it escaped and ended the app.\n- Background.run (PlateView.kt) wraps every task. Any Throwable goes to Log.e with tag \"Background\", the slicy-3d thread survives, and the tasks after it still run.\n\n(2) V1-2, crease search:\n- In Sides, the sides that leave each corner are sorted by (end corner, side number): insertion sort up to 16 sides, otherwise a sort of packed longs.\n- forEachEdge finds the sides along an edge with a binary search (new firstTowards). The sets and their order are unchanged, so the results are identical.\n- Cone of 40,000 segments / fan disc of 100,000 boundary vertices: 0.07–0.20 s / 0.08–0.47 s over six runs, against 8.0 s / 27.2 s on the old code.\n\n(3) V1-3, duplicates and the line cap:\n- weld() drops triangles that have the same three corners in any order or orientation, using a new open-addressing TriangleSet keyed on the sorted triple.\n- When the boundary degree has more edges than fit, creases() keeps an evenly spaced selection, `wanted` of `total`, ordered along a Z curve through the edge midpoints (new spread/spreadBits). Edges sharper than that degree are all kept, as before.\n- A doubled sphere, faceted figure or gear, stored twice or with reversed own corners, now gives the same wireframe and outline as the single one: sphere 1998 lines, where the old code gave 6000.\n- 30×30 boxes: all 900 boxes get lines (2..10 per box), 190..215 per row and 185..212 per column. The old code put lines on 500 boxes and none in rows 17..29.\n- I looked at the two pictures, shots/hero-boxes-033.png and shots/hero-boxes-above.png, plus enlarged crops of the four corners: lines are spread over the whole array.\n\n(4) PlateView outline work:\n- An @Volatile outlineSerial goes up in onDetachedFromWindow, which also clears outlineInWork. prepareOutline queues nothing while the view is detached, and both the task and its post drop work from an older serial. onAttachedToWindow calls prepareOutline again.\n- New internal test seams: outlineOf and shownOutlines.\n\nResult counts by class (final runs):\n- New tests: ViewsTest has 4 new (25 now), MeshEdgesTest 3 new (16), JobPictureTest 1 new (13). TestModels has new cone, disc and boxes helpers.\n- G1b-gl4 (--rerun, final state): 135 tests, 0 failed, 0 skipped.\n- G1b-app2 (whole app suite, lan3, final state): 166 tests (24 classes), 0 failed, 0 skipped. Journey screenshots 14-sent.png and 15-printing.png were written.\n- assembleDebug and lintDebug pass. check-android-api says all uses exist in API 28. LWJGL is not in the APK.\n\nPictures:\n- All 41 hero, plate, views and rig pictures of the GL run are byte-identical to G1-verify/shots2.\n- All 66 pictures of the app run (25 journey screens included) are byte-identical to G1-verify/app-shots. Nothing differs; only hero-boxes-033 and hero-boxes-above are new.\n- Printed line counts are unchanged from the earlier 748a46e results found in the tree: 1.3M fox 1139 / 133678, gears 1600 / 2080 / 5120. Only timings differ.\n\nOld-code check: a scratch copy of 748a46e, with test seams only (no behaviour change) and the 4 new test files, gave 135 tests, 8 failed (exactly the 8 new tests), 0 skipped. The other 127 pass. How each failed:\n- aMistakeAfterTooLittleMemoryIsToldOnceAndThePlateIsShown: expected [a mistake in the bodies] but was [] (ViewsTest.kt:553).\n- aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndThePictureStays: expected [no room for the plate] but was [] (:585).\n- aTaskThatFailsOnTheBackgroundThreadGoesToTheLogAndTheTasksAfterItRun: fails at :609; all 3 recording tasks ran, but not all on the same thread.\n- aPlateViewThatLeavesTheScreenDropsItsWorkAndTakesItUpWhenItComesBack: fails at :807; the outline was worked out for the detached view.\n- aCornerWhereTensOfThousandsOfTrianglesMeetIsWorkedThroughQuickly: printed cone 8.025 s with rim lines in 54 of 360 degrees, disc 27.213 s with 22 degrees; failed on the rim check (54, 306.0).\n- aSurfaceStoredTwiceHasTheEdgesOfOne: \"a sphere stored twice\", 1998 against 6000 lines.\n- moreEdgesOfOneAngleThanFitAreTakenFromAllOverTheBody: boxes with lines expected 900 but was 500.\n- anArrayOfManyBoxesHasLinesOnEveryBox: \"the box in row 17, column 21: 0.0\"; the least share per row is 0.00 for rows 17..29.",
+  "files_changed": [
+   "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt",
+   "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/MeshEdges.kt",
+   "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateView.kt",
+   "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobPictureTest.kt",
+   "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/MeshEdgesTest.kt",
+   "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/TestModels.kt",
+   "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/ViewsTest.kt"
+  ],
+  "commands_run": [
+   {
+    "command": "SLICY_GL_RIG=required bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1b-t1 :app:testDebugUnitTest --tests '*.gl.MeshEdgesTest' --tests '*.gl.ViewsTest' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/shots --console=plain",
+    "result": "Intermediate state. GRADLE OK: 40 tests (MeshEdges 16, Views 24), 0 failed, 0 skipped. Cone 0.195 s, disc 0.467 s."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-t2-boxes|G1b-t3-boxes|G1b-t4-boxes :app:testDebugUnitTest --tests '*.gl.JobPictureTest.anArrayOfManyBoxesHasLinesOnEveryBox' (same -PslicyHostLib/-PslicyShots)",
+    "result": "Drafts of the picture test. All GRADLE OK. t4 printed least 0.105, tenth 0.225, middle 0.336, most 0.604."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-gl1 :app:testDebugUnitTest --tests '*.gl.*' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/shots --console=plain",
+    "result": "BUILD SUCCESSFUL. 135 tests, 0 failed, 0 skipped. Ran before the cone test was reordered to print before it asserts."
+   },
+   {
+    "command": "python3 -I .../agents/G1b/scripts/seams.py .../agents/G1b/old (old = git archive 748a46e); cp of MeshEdgesTest/ViewsTest/JobPictureTest/TestModels.kt into it; SLICY_GL_RIG=required bash .../gw2.sh /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/old G1b-old1 :app:testDebugUnitTest --tests '*.gl.*' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/old-shots --console=plain",
+    "result": "Old code with test seams only. BUILD FAILED as expected: 135 tests, 8 failed (exactly the 8 new tests, failures as in the summary), 0 skipped. Cone 8.025 s, disc 27.213 s."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-gl2 :app:testDebugUnitTest --tests '*.gl.*' -PslicyHostLib=... -PslicyShots=.../agents/G1b/shots --console=plain",
+    "result": "BUILD SUCCESSFUL in 1m 51s. 135 tests, 0 failed, 0 errors, 0 skipped. Cone 0.073 s, disc 0.081 s."
+   },
+   {
+    "command": "python3 -I .../agents/G1b/scripts/compare.py .../agents/G1-verify/shots2 .../agents/G1b/shots",
+    "result": "41 identical (md5), 0 differing. Only in mine: hero-boxes-033.png, hero-boxes-above.png. Same result after gl4."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-app1 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=.../agents/G1b/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+    "result": "BUILD SUCCESSFUL in 2m 32s. 166 tests, 0 failed, 0 skipped. This was before one KDoc-only edit in MeshEdges.kt."
+   },
+   {
+    "command": "bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-lint :app:assembleDebug :app:lintDebug --console=plain",
+    "result": "BUILD SUCCESSFUL in 1m 34s. lintAnalyzeDebug ran; lintReportDebug was UP-TO-DATE, so the report is unchanged: 12 Hint-level issues (dependency versions), none in gl files."
+   },
+   {
+    "command": "ANDROID_HOME=/opt/android-sdk python3 /home/user/Slicy/.work/gltree/scripts/check-android-api.py /home/user/Slicy/.work/gltree/app/build/outputs/apk/debug/app-debug.apk; unzip -l app-debug.apk | grep -ic lwjgl",
+    "result": "'840 classes ... checked against Android API 28 ... all of them exist there'. 0 LWJGL entries in the APK."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-gl3 :app:testDebugUnitTest --tests '*.gl.*' ...",
+    "result": "testDebugUnitTest FROM-CACHE: inputs were identical to gl2, so no tests executed. Not counted; replaced by gl4."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-app2 :app:testDebugUnitTest -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=.../agents/G1b/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+    "result": "Final state, executed. BUILD SUCCESSFUL in 2m 51s. 166 tests in 24 classes (core 25, gl 135, journey 3, ui 3), 0 failed, 0 errors, 0 skipped. Copies in .../agents/G1b/results-app2."
+   },
+   {
+    "command": "python3 -I .../agents/G1b/scripts/compare.py .../agents/G1-verify/app-shots .../agents/G1b/app-shots",
+    "result": "66 identical (25 journey screens and 41 GL pictures), 0 differing."
+   },
+   {
+    "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-gl4 :app:testDebugUnitTest --tests '*.gl.*' --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=.../agents/G1b/shots --console=plain",
+    "result": "Final state, executed. BUILD SUCCESSFUL in 2m 1s. 135 tests, 0 failed, 0 errors, 0 skipped. Bed 9, Camera 16, GlRig 14, GlShadows 2, GlViewsCompose 1, GlViews 5, JobGeometry 9, JobPicture 13, JobScene 10, MeshEdges 16, NoOpenGl 3, PlatePicture 8, Shaders 4, Views 25. Cone 0.144 s, disc 0.175 s."
+   }
+  ],
+  "unverified": [
+   "Nothing ran on a phone. Everything ran under Robolectric and Mesa llvmpipe on this shared PC, so the cone and disc times (0.07–0.47 s here) will be several times longer on a phone.",
+   "PlateView: only the case where outline work is still queued when the view is detached is tested. If the work is already running at detach, its result should be dropped by the serial check in post when the view comes back; no test covers that.",
+   "JobView: the 'not even the plate' path is tested only with an injected plateOf. No real OutOfMemoryError in JobGeometry.bare was produced, and Background's protection when Log.e itself fails is not tested.",
+   "Memory: TriangleSet holds a temporary IntArray of 1.5 to 3 times the triangle count (8 MB at 1.3M triangles). It is freed before the larger Sides table is built, so I expect the peak not to rise, but I did not measure it.",
+   "Rims at the cap (cone and disc) keep 6000 of 40,000 or 100,000 rim pieces, spread all around (widest gap 0.19° and 0.21°). I did not look at a picture of such a thinned rim, so it is not checked whether it reads as one line or as dashes."
+  ],
+  "open_issues": [
+   "At the cap, each box of the 30×30 array keeps 2 to 10 of its 12 edges. Every box is marked, but none is complete. Choosing whole features (connected chains of edges) would need a different selection; I did not do that.",
+   "If neither the bodies nor the plate fit into memory, JobView keeps the previous picture and calls onFailure once. Later scenes with the same arrays do not retry, because setScene sees the same shapes and waits for work that has already ended. Only a different job, or the view leaving and coming back to the screen, starts it again. Before this step the case ended the app."
+  ],
+  "notes_for_next": [
+   "New internal APIs:\n- JobView.plateOf: (JobScene) -> JobGeometry, the plate-only attempt; defaults to JobGeometry.bare. Test seam.\n- PlateView.outlineOf: (ObjectMesh) -> FloatArray, the outline work run on Background; defaults to MeshEdges.outline. Test seam.\n- PlateView.shownOutlines: Map<Long, FloatArray>, the outlines the renderer was given (for tests).\n- PlateView now overrides onAttachedToWindow and onDetachedFromWindow, and both call super.",
+   "Background.run catches every Throwable a task throws and logs it (tag \"Background\", message \"a task of the 3D views failed\"). The slicy-3d thread survives. A task that must tell the UI about a failure still has to catch it itself.",
+   "JobView.work runs one loop over the attempts with wires, without wires, and plate only:\n- OutOfMemoryError: go to the next attempt.\n- Any other Throwable: Log.e(\"JobView\", \"the job cannot be shown\"), keep the first one for onFailure, jump to the plate attempt.\n- Nothing made: no show(); onFailure once, reporting the mistake, or the lack of memory if there was no mistake.",
+   "MeshEdges changes:\n- weld() drops duplicate triangles. This affects both wireframe() and outline().\n- Sides sorts each corner's leaving sides by (end, number); firstTowards() is a binary search.\n- creases() uses spread() only when the boundary degree has more edges than fit: midpoints in Z-curve order, every k-th edge kept, exactly wanted of total.\n- For meshes without duplicates that stay under the cap, the output is byte-identical to 748a46e.",
+   "TestModels additions:\n- cone(segments, radius, height): rim on z=0, tip index n, middle n+1.\n- disc(segments, radius): fan around the middle.\n- boxes(n, pitch, size, height): n×n unit cubes, 8 corners and 36 indices each, box = row*n + column.",
+   "Gradle restored the test task FROM-CACHE when its inputs equalled an earlier run's (G1b-gl3). Use --rerun on :app:testDebugUnitTest to force the tests to run.",
+   "Scratch locations, all under /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/:\n- old/ is the old-code check: git archive of 748a46e, seams added by scripts/seams.py, plus the new tests; results in old/app/build/test-results/testDebugUnitTest.\n- Pictures: shots/hero-boxes-033.png, shots/hero-boxes-above.png, boxes-above-old-new.png (old left, new right), crop-boxes-corners.png.\n- Scripts: scripts/results.py summarizes JUnit XML; scripts/compare.py compares pictures."
+  ]
+ },
+ "reviewsMissing": [],
+ "findings": [
+  {
+   "id": "R1",
+   "severity": "minor",
+   "title": "When not even the plate can be made, JobView keeps showing the previous job's bodies, driven by the new job's progress, and the new test locks this in",
+   "evidence": "JobView.kt:139-150: if every attempt fails, `made` stays null. `failure = lack` is reported, but `if (shown != null) show(...)` leaves `geometry` as the previous scene's geometry. setScene has already set `scene = newScene` (line 90), and setProgress keeps updating `renderer.progress` (line 207) for the new job. So the screen shows another job's model at the new job's printed height. Later statuses of the same job never retry: setScene takes the `sameShapes(newScene, old) -> {}` branch (line 101), which waits for work that has already ended. Only a different job or a detach/attach starts it again. The implementer lists this as an open issue, but the test cements the wrong content: ViewsTest.kt:584 and :591 assert `assertSame(before, view.shownGeometry)`. There `before` is the fox at x=128, while the scene is the fox at x=60 and then at x=30. Before this step the same case crashed the app, so this is still an improvement. The trigger is extreme: an OutOfMemoryError, or a mistake, even in JobGeometry.bare.",
+   "suggestion": "When no attempt yields a geometry, stop showing the other job. Show `JobRenderer.NOTHING` (a static instance, JobRenderer.kt:430, so it needs no new memory), or a cached bare plate when it belongs to the same job. Record that no work is pending (for example a `pendingSerial` cleared in the post), so that setScene line 101 or the next attach retries once. Keep onFailure to once per job. Change ViewsTest.aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndThePictureStays to assert that the old bodies are no longer shown."
+  },
+  {
+   "id": "R2",
+   "severity": "minor",
+   "title": "The thinning at the line cap ignores edge length: long, shape-defining edges are dropped as often as tiny pieces of finely tessellated rims",
+   "evidence": "MeshEdges.kt:604 and 640-670: spread() sorts the edges of the boundary degree in Z order and keeps every (total/wanted)-th one. Length plays no part. This matches the letter of the spec ('every k-th edge in a spatial order') but works against the goal that the shape reads. I replicated spread() exactly in a standalone simulation (same numberBits/cellBits, Morton code and keep rule). Input: a 100x100x5 mm plate with 100 holes of 128 segments, giving 25,612 edges at exactly 90 deg. Result: 6000 kept, but only 3 of the plate's 12 outer edges. With 64 segments: 4 of 12. With 36 holes of 256 segments: 4 of 12. These are the parts V1-3 named (perforated panels, pegboards, Gridfinity plates). Most of the outer outline disappears, and every hole rim becomes dashed. In addition, LINE_VERTEX extends each stripe by u_reach beyond both ends (Shaders.kt:253-254). The 6000 kept rim pieces of the cone and disc tests (about 0.006 and 0.003 mm long) are therefore drawn as overlapping dot-sized stripes, and their wireLength, which feeds edgeSpacing dimming, is about 15% / 6% of the real rim. The report says (unverified, item 5) that nobody has looked at such a thinned rim.",
+   "suggestion": "Make the selection length-aware. Option one: walk the Z-ordered list, add up edge length, and keep an edge each time the running total passes the next multiple of totalLength/wanted; edges longer than one step are then always kept, and the rest of the budget is filled evenly. Option two: keep the longest boundary-degree edges first and spread the remainder. Add a MeshEdgesTest with a perforated plate like the one above that asserts all 12 outer edges are among the 6000 lines. Render the 40,000-segment cone and the disc into hero pictures and look at the thinned rims."
+  },
+  {
+   "id": "R3",
+   "severity": "minor",
+   "title": "The new PlateView detach test covers only work that is still queued and a changed selection; the in-work reset and the post-side serial check are untested",
+   "evidence": "ViewsTest.kt:797-819 (aPlateViewThatLeavesTheScreenDropsItsWorkAndTakesItUpWhenItComesBack) detaches while the fox's outline task is queued. While detached, it changes the selection to the cube, then re-attaches. The stale task returns at the start check (PlateView.kt:161) and never posts. Two mutations survive this test and every other one. (1) Delete `outlineInWork = NO_MESH` (PlateView.kt:195). The traced run still ends with made == [cube], because the cube differs from the stale in-work fox. In production, though, a view that comes back with the same object selected would never get its outline again: prepareOutline returns at line 154 (`outlineInWork == mesh.id`), and the stale task has already exited without posting. (2) Delete the post-side check `if (mine != outlineSerial) return@post` (line 173). No test makes a task finish after a detach. The implementer's own unverified list names the running-at-detach case.",
+   "suggestion": "Extend the test. (a) Hold the background, select the fox, detach, release and settle, then re-attach with the same selection. Assert that the fox's outline is worked out and shown, which kills the line-195 mutation. (b) Block inside the outlineOf seam with a latch so that the work is running at detach. Release it while detached and settle: assert shownOutlines is still empty. Re-attach and settle: assert the stale result was dropped (made == [fox, fox]) and the fresh outline is shown, which kills the line-173 mutation."
+  },
+  {
+   "id": "T1",
+   "severity": "minor",
+   "title": "Dense meshes got 1.5 to 2.3 times slower (wireframe and selection outline), and the report says only that 'timings differ'",
+   "evidence": "I timed the old MeshEdges (748a46e, copied into the test set as OldMeshEdges), the new one, and the new one with only the TriangleSet removed (NoDedupMeshEdges). All three ran in one JVM, interleaved, 6 rounds, median of rounds 2-6; all outputs were identical. Two runs gave consistent results.\n- 1.3M-triangle fox(8), wireframe: old 283 / 233 ms, new 535 / 511 ms, no-dedup 319 ms.\n- 1.3M-triangle fox(8), outline: old 176 / 181 ms, new 401 / 306 ms, no-dedup 158 ms (the same as old).\n- sphere(7), wireframe 43 -> 68 ms, outline 57 -> 81 ms. Fine cube of 397k triangles: 68 -> 104 ms and 51 -> 82 ms.\n- Cause: TriangleSet.add stores triangle numbers, so every probe re-reads `triangles[found * 3..]` (MeshEdges.kt:180-188). That is a dependent random read into a 15.6 MB array, called for every triangle (MeshEdges.kt:129, 145). The duplicate check accounts for about 150-190 ms per 1.3M triangles; the new sort in Sides (MeshEdges.kt:413-437) for about 85 ms.\n- The selection outline (PlateView) and the job wireframe (JobGeometry) both pay this for every model, although duplicates are rare.\n- The report's unverified list mentions only TriangleSet memory; the summary says 'Only timings differ'.\n- Probe: /tmp/claude-0/s/909065034985/scratchpad/agents/G1b-review/probes/ReviewTimingProbe.kt (+ OldMeshEdges.kt, NoDedupMeshEdges.kt).",
+   "suggestion": "Make the duplicate check cheap or conditional:\n- Option A: store the packed sorted triple (or a 32-bit fingerprint) in the hash slots, so a probe needs no read of `triangles`.\n- Option B: drop duplicates only when one is possible. A duplicate always produces an edge with more than two sides, so detect that first, then weld again with deduplication. Places to detect it: `other == -2` in lines(), or the first forEachEdge pass in creases().\n- Add a same-JVM comparison for the 1.3M-triangle mesh (print old/new, or assert a budget), and state the slowdown in the report."
+  },
+  {
+   "id": "T2",
+   "severity": "minor",
+   "title": "At the line cap, float noise splits one real angle across two whole-degree buckets; the lower bucket is dropped entirely, so boundary-angle edges are not thinned evenly",
+   "evidence": "creases() buckets by truncation: `sharper[angle.toInt()...]` (MeshEdges.kt:577) and `angle >= least + 1f` (MeshEdges.kt:611). spread() thins only the bucket `least`.\n- Probe: TestModels-style 30x30 array of 2.4x2.4x6 mm boxes, pitch 4, rotated 17 degrees about z (x' = x cos - y sin, y' = x sin + y cos).\n- Result: the 10,800 right-angle edges fall into buckets {89: 1,710, 90: 9,090}. A float32 replica in Python shows all 1,710 in bucket 89 are vertical edges; bucket 90 holds 7,200 horizontal and 1,890 vertical.\n- The cap is reached in bucket 90, so the 1,710 are never eligible and 6,000 of 9,090 are spread.\n- The wireframe ends up with 1,250 vertical against 4,750 horizontal lines; an even thinning of the 90-degree edges gives about 2,000 against 4,000.\n- Axis-aligned arrays (the step's test) put all edges in bucket 90, so the test cannot see this.\n- Probe: ReviewMeshProbe.angleBuckets and ReviewPictureProbe.boxArrays in /tmp/claude-0/s/909065034985/scratchpad/agents/G1b-review/probes/; picture: /tmp/claude-0/s/909065034985/scratchpad/agents/G1b-review/shots-probe/probe-boxes-30-turned17-above.png.",
+   "suggestion": "Bucket by the nearest degree, or with a small tolerance, in both passes and in spread(), e.g. `(angle + 0.5f).toInt()` or `floor(angle + 0.01f)`. Exact CAD angles (90, 45, 120 ...) would then never straddle a bucket boundary. Add a MeshEdgesTest with the rotated 30x30 array: all 900 boxes have lines, and vertical lines are about one third of the total."
+  },
+  {
+   "id": "T3",
+   "severity": "minor",
+   "title": "When nothing can be made, the job view keeps showing the previous, different job and never retries for later statuses of the same job",
+   "evidence": "Probe ReviewViewsProbe.jobViewAfterNothingCouldBeMade:\n- Job A (fox at x=128) is shown. Then geometryOf and plateOf throw OutOfMemoryError for job B (x=60).\n- Result: shownGeometry stays A's object while `scene` is B, and onFailure gives ['no room for the plate']. The hero thus draws job A's model under job B's status.\n- With memory back, the next status of job B (same arrays, another background) hits `sameShapes(newScene, old) -> {}` (JobView.kt:101). Nothing is worked out ('a later status of the same job with memory back is shown: false').\n- Only leaving and returning to the screen recovers it (JobView.kt:165).\n- The report discloses the no-retry part, but 'keeps the previous picture' does not say that the picture is another job.\n- ViewsTest.aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndThePictureStays (ViewsTest.kt:570, asserts at 584/591) enshrines this behaviour.\n- Before this step the same case crashed the app, so this is an improvement with a wrong-content side effect.",
+   "suggestion": "On the 'nothing made' path (JobView.kt:149), show a geometry for the new scene that needs no allocation, so the old job is never drawn for a new one. Examples: JobRenderer.NOTHING restyled to the scene, or a cached bare plate per bed.\nThen remember that the work for `scene` failed, so a later setScene of the same job retries once instead of taking the `sameShapes(newScene, old)` short cut. onFailure can still be told once per job.\nAdapt the test to expect the empty plate of job B."
+  },
+  {
+   "id": "T4",
+   "severity": "minor",
+   "title": "No permanent test covers outline work that is already running when the PlateView leaves the screen",
+   "evidence": "The only new PlateView test (ViewsTest.kt:797) detaches while the task is still queued, so only the task-side serial check is exercised. The post-side check (`if (mine != outlineSerial) return@post`, PlateView.kt:173) is untested; the report lists this as unverified.\nMy probe ReviewViewsProbe.plateViewDetachedWhileTheWorkRuns passes on the new code:\n1. Show the view. Set outlineOf to { made.add(id); started.countDown(); gate.await(); MeshEdges.outline(...) }.\n2. setInput(plateInput(selected = 1)), then started.await(), layout.removeView(view), gate.countDown(), settle().\n3. shownOutlines is empty.\n4. show(view); settle(): made == [foxId, foxId] and shownOutlines == {foxId}.\n5. Remove and show again: no third computation.\nplateViewDetachedAndBackWhileTheWorkRuns (detach and re-attach while blocked) also gives the right outline.",
+   "suggestion": "Add the steps above as a ViewsTest (e.g. 'aPlateViewThatLeavesTheScreenWhileItsOutlineIsWorkedOutDropsTheResult'). It fails if the post-side serial check is removed."
+  }
+ ],
+ "rounds": [
+  {
+   "round": 1,
+   "fix": {
+    "resolutions": [
+     {
+      "id": "R1",
+      "status": "fixed",
+      "note": "Checked: the defect was real. On the first version the fox of job A was still shown under job B's progress, and my changed test fails there. Fix in JobView: when no attempt makes anything, the post now shows JobRenderer.NOTHING. That empty plate is a static object, so showing it needs no memory. The one exception: if the picture already on screen is of the same job (same arrays on the same plate, only other layers), it stays. The view records this state in a new `unmade` flag. A later setScene of the same job (an identical status or only a new look) tries once more, via tryAgain/triedAgain. Coming back to the screen also retries, through the existing check in onAttachedToWindow. onFailure is now told once per job (failureTold, which resets when another job comes). The snapshot renderer shows the same as the view. Tests: (1) aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndThePictureStays is renamed ...AndNoOtherJobIsShown. It is stricter now: it sets the new job's progress and asserts NOTHING and NOTHING's framing, where it used to assert the old fox. (2) New aJobOfWhichNothingCouldBeMadeIsTriedOnceMoreWhenItComesAgain. (3) New aJobWhoseNewLayersCannotBeMadeKeepsItsPicture. Mutations in a scratch copy are all caught: keeps-other-job (2 tests fail), no-retry, retry-always and told-every-time (1 each)."
+     },
+     {
+      "id": "T3",
+      "status": "fixed",
+      "note": "Same defect as R1, fixed by the same change: the empty plate instead of the other job, one retry on a later status of the same job, a retry on return to the screen, and onFailure once per job. On the first version, aJobOfWhichNothingCouldBeMadeIsTriedOnceMoreWhenItComesAgain fails with expected [edges, bodies, plate] but was []."
+     },
+     {
+      "id": "R2",
+      "status": "fixed",
+      "note": "Checked: the defect was real. On the first version the new plate test kept 19 of 80 border pieces, and the picture test found the plate's sides lit at only 111 of 404 places. Fix: spread() now looks at edge length. Starting from the longest edge, every edge at least as long as the length each remaining line stands for is kept. The rest are walked in Z order, and an edge is kept each time the walked length passes the next multiple of that length. This gives exactly `wanted` lines. New TestModels.perforatedPlate: 10x10 holes of 128 segments, 25,684 edges at 90 degrees. The plate's sides are split at the square corners: 80 pieces of 10 mm above and below, plus 4 upright corners. New MeshEdgesTest.theLongEdgesOfAPartAreAllKeptWhenItsLinesAreThinned: all 84 long edges are kept. The 5916 other lines lie on all 200 rims, 29 to 31 per rim, with the widest gap 30.9 degrees (bound: under 45). New JobPictureTest.linesThinnedOutAreStillWholeLines draws three bodies, both as the hero view and from above (shots/hero-cone*, hero-disc*, hero-plate-holes*): the 40,000-segment cone, the 100,000-segment disc and the plate. The cone and disc are raised 10 mm, because the job view draws no lines at the plate's height. The test checks that the lines add light at every half degree of the rims and every millimetre of the plate's top sides: 720/720, 720/720 and 404/404. The light added is 208..236, 160..190 and 95..188 against a threshold of 40. I looked at the pictures: the cone and disc rims read as whole lines, and the plate's sides are whole. The hole rims read as dotted circles (see open issues). Mutation no-long-edges is caught (5018 lines instead of 6000)."
+     },
+     {
+      "id": "R3",
+      "status": "fixed",
+      "note": "Checked: the gap was real. PlateView's code was right, but no test covered these two cases. PlateView.kt itself is not changed in this round. New ViewsTest (1): aPlateViewThatComesBackWithTheSameObjectSelectedWorksOutTheOutlineItLeftUndone. The view is detached while its work is queued, comes back with the same selection, and the outline is worked out and shown. New ViewsTest (2): aPlateViewThatLeavesTheScreenWhileItsOutlineIsWorkedOutDropsWhatWasMadeThen. A latch inside outlineOf keeps the work running at detach. It finishes while the view is away: nothing is shown. The view comes back while the background thread is held: the stale post is dropped and still nothing is shown. Then made == [fox, fox] and the fresh outline is shown. Away and back once more: there is no third computation. Mutations in a scratch copy: deleting `outlineInWork = NO_MESH` fails both tests; deleting the post-side serial check fails the second."
+     },
+     {
+      "id": "T4",
+      "status": "fixed",
+      "note": "Same gap as R3. The reviewer's probe steps are now the permanent test aPlateViewThatLeavesTheScreenWhileItsOutlineIsWorkedOutDropsWhatWasMadeThen. It fails if the post-side serial check is removed."
+     },
+     {
+      "id": "T1",
+      "status": "fixed",
+      "note": "Checked: the slowdown was real. In one JVM, the first version took 331 ms against 218 ms for the 1.3M fox wireframe, and 211 ms against 126 ms for the outline. Fix: the TriangleSet is replaced by withoutTwins. It counting-sorts the triangles by their lowest corner and packs each triangle's other two corners into one Long, so the triangles array is never read at random. Groups are compared pairwise up to 16, through a table above that. A final in-place pass runs only when a twin exists. Sides now sorts only corners with more than 16 sides. The outputs are identical to 748a46e for all meshes under the cap. Scratch probe: 748a46e, the first version and the tree in one JVM, 7 interleaved rounds, median of rounds 2-7, times in ms. Fox 1.3M: wireframe 218 / 331 / 225 (+3%), outline 126 / 211 / 144 (+14%). STL-like fox: wireframe 338 / 415 / 350, outline 221 / 299 / 254. Sphere(7): 57 / 73 / 63 and 52 / 65 / 55. Fine cube: 106 / 104 / 103 and 44 / 66 / 49. 40,000-segment cone: 7266 / 63 / 67. Small bodies at the cap, 40 rounds: about 2 to 3 ms over 748a46e. No permanent timing test was added, because a relative test needs the old code in the tree. The existing 30 s budget stays."
+     },
+     {
+      "id": "T2",
+      "status": "fixed",
+      "note": "Checked: the defect was real. On the first version the turned array's upright share was 0.208 against 0.332 straight. Fix: creases are now counted by the nearest whole degree, via degree() = (angle + 0.5).toInt(), in both passes of creases() and in spread(). A right angle therefore lies in the middle of its degree. TestModels.boxes has a new optional `turn` parameter; at 0 the numbers are bit-identical. New MeshEdgesTest.aTurnedPartIsThinnedAsTheSamePartStraight, with the 30x30 boxes turned 17 degrees: 6000 lines, all 900 boxes have lines (3..10 each), and the upright share is 0.557, as for the straight array. Mutation truncated-degrees is caught (0.315 instead of 0.557)."
+     }
+    ],
+    "files_changed": [
+     "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/JobView.kt",
+     "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/MeshEdges.kt",
+     "/home/user/Slicy/.work/gltree/app/src/main/kotlin/io/github/madtreasures/slicy/gl/PlateView.kt",
+     "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/JobPictureTest.kt",
+     "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/MeshEdgesTest.kt",
+     "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/TestModels.kt",
+     "/home/user/Slicy/.work/gltree/app/src/test/kotlin/io/github/madtreasures/slicy/gl/ViewsTest.kt"
+    ],
+    "commands_run": [
+     {
+      "command": "SLICY_GL_RIG=required bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1b-f1 :app:testDebugUnitTest --tests '*.gl.*' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/shots --console=plain",
+      "result": "First compile of the fixes: 142 tests, 2 failed, both my own new tests. (1) The cone rim at z=0 was lit at 0 of 720 places, because the job view never draws lines below its cut at 0.01 mm; the cone and disc are now raised 10 mm. (2) The plate's widest rim gap was 30.9 degrees against my first guessed bound of 30; the bound is now 45, meaning every eighth of a rim has lines."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-f2 :app:testDebugUnitTest --tests '*.gl.JobPictureTest.linesThinnedOutAreStillWholeLines' (same -PslicyHostLib/-PslicyShots)",
+      "result": "Passed: cone 720/720, disc 720/720, plate 404/404. I looked at hero-cone, hero-disc-above, hero-plate-holes and enlarged crops in agents/G1b/fix/crop-plate-holes*.png."
+     },
+     {
+      "command": "bash .../gw2.sh /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/timing G1b-timing1 / G1b-timing2 / G1b-timing3 :app:testDebugUnitTest --tests '*.gl.TimingProbe' -PslicyHostLib=/home/user/Slicy/.work/hostlib/current",
+      "result": "Same-JVM probe in a scratch copy: OldMeshEdges = 748a46e, ImplMeshEdges = the first version, plus the tree's MeshEdges. timing2 showed the key-based twin check beats the earlier draft, so it was adopted. timing3 (final), fox 1.3M: wireframe 218 / 331 / 225 ms, outline 126 / 211 / 144 ms. All outputs are equal under the cap."
+     },
+     {
+      "command": "bash .../gw2.sh .../agents/G1b/timing G1b-timing4 :app:testDebugUnitTest --tests '*.gl.GearProbe'",
+      "result": "Bodies at the cap, 40 rounds, median of the last 30 (748a46e / first / tree): gear(40,60) 4.2 / 7.5 / 6.7 ms, gear(120,30) 6.7 / 11.2 / 9.7 ms, 30x30 boxes 1.7 / 4.3 / 4.0 ms."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-f3 :app:testDebugUnitTest --tests '*.gl.*' (shots)",
+      "result": "After adopting the key-based twin check: 142 tests, 0 failed, 0 skipped."
+     },
+     {
+      "command": "bash /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/scripts/checks.sh (mutations.sh in scratch copy mut/, then the gl suite with --rerun in old/ and impl/)",
+      "result": "All 9 mutations are caught: detach-keeps-in-work (2 fail), post-takes-stale (1), keeps-other-job (2), no-retry (1), retry-always (1), told-every-time (1), truncated-degrees (1), no-long-edges (1), keeps-twins (1). old/ (748a46e plus seams only, with this round's tests): 142 tests, 15 failed, 0 skipped. These are exactly the 8 new tests from the first round and the 7 new or changed tests from this round. impl/ (the first G1b version with this round's tests): 142 tests, 5 failed: linesThinnedOutAreStillWholeLines (plate 111/404), theLongEdges... (19 of 80), aTurnedPart... (0.208 vs 0.332), aJobForWhichNotEvenThePlate... (old job shown), aJobOfWhichNothing... (no retry)."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1b-gl-final :app:testDebugUnitTest --tests '*.gl.*' --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/shots --console=plain",
+      "result": "BUILD SUCCESSFUL: 142 tests, 0 failed, 0 errors, 0 skipped. By class: Bed 9, Camera 16, GlRig 14, GlShadows 2, GlViewsCompose 1, GlViews 5, JobGeometry 9, JobPicture 14, JobScene 10, MeshEdges 18, NoOpenGl 3, PlatePicture 8, Shaders 4, Views 29. Copies of the results are in agents/G1b/fix/results-gl-final."
+     },
+     {
+      "command": "python3 -I /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/scripts/compare.py /tmp/claude-0/s/909065034985/scratchpad/agents/G1-verify/shots2 /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/shots",
+      "result": "41 identical (md5), 0 differing. Only in mine: hero-boxes-033/above (now with the length-aware selection), hero-cone/-above, hero-disc/-above and hero-plate-holes/-above."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-app-final :app:testDebugUnitTest --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD SUCCESSFUL: 173 tests in 24 classes (core 25, gl 142, journey 3, ui 3), 0 failed, 0 errors, 0 skipped. Copies of the results are in agents/G1b/fix/results-app-final."
+     },
+     {
+      "command": "python3 -I .../G1b/scripts/compare.py /tmp/claude-0/s/909065034985/scratchpad/agents/G1-verify/app-shots /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/app-shots",
+      "result": "66 identical (25 journey screens and 41 GL pictures), 0 differing, plus the 8 new GL pictures."
+     },
+     {
+      "command": "bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-lint-final :app:assembleDebug :app:lintDebug --console=plain",
+      "result": "BUILD SUCCESSFUL. lintAnalyzeDebug ran on the current code; lintReportDebug stayed UP-TO-DATE because the analysis gave the same results. The report has 12 Hint-level issues (dependency versions), none in GL files. No compiler warnings in GL files."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 /home/user/Slicy/.work/gltree/scripts/check-android-api.py .../app-debug.apk; unzip -l app-debug.apk | grep -ic lwjgl",
+      "result": "839 classes checked against Android API 28; all uses exist there. 0 LWJGL entries in the APK."
+     },
+     {
+      "command": "git -C /home/user/Slicy/.work/gltree status --short",
+      "result": "Only the 7 GL files are modified. Nothing is committed and there are no untracked files."
+     }
+    ],
+    "open_issues": [
+     "Hole rims at the line cap: the cone and disc rims read as whole lines, but each 128-segment hole rim of the perforated plate keeps about 30 pieces (widest gap 31 degrees) and reads as a dotted circle; see /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/fix/crop-plate-holes.png. Whole rims within 6000 lines would need merging chains of short crease edges into longer lines. That is a wider change to the wireframe than these findings, so I did not make it.",
+     "The job view never draws lines below 0.01 mm above the plate (its cut), yet edges at the plate's height count against the 6000. For the perforated plate, half of the rim lines are bottom rims that are never seen. MeshEdges works before the body is placed and cannot tell.",
+     "edgeSpacing counts only the length of the kept lines. A thinned rim of tiny pieces is drawn as overlapping dots whose halos add up, so it looks brighter and wider than one line would (hero-cone.png). For the cone, disc and plate the spacing is far above SPACIOUS_DP with either length, so no dimming changes. This was there before the step for any finely divided rim and was not changed.",
+     "A job of which nothing at all can be made shows JobRenderer.NOTHING: the default 350 x 320 plate in Palette.BACKGROUND, not the job's plate and screen colour, because making either needs the memory that just ran out. It is retried once on a later status of the same job and on every return to the screen; nothing else retries it.",
+     "Memory of the twin check: 8 bytes per triangle plus 4 per corner while weld runs, about 13 MB at 1.3M triangles. That is about 5 MB more than the first version's table. It is freed before the edges are searched; the corner-grouping table in weld (about 25 MB for that mesh) remains the higher peak. Not measured on a phone.",
+     "Nothing ran on a phone. All timings come from this shared 4-core PC (Robolectric, Mesa llvmpipe), and the times of small bodies varied up to 4x between rounds."
+    ]
+   },
+   "verify": {
+    "checked": [
+     {
+      "id": "R1",
+      "resolved": true,
+      "evidence": "Code (tree JobView.kt): when no attempt makes anything, the post now shows JobRenderer.NOTHING unless the picture on screen is of the same job (`!sameJob(geometry.scene, scene) -> show(JobRenderer.NOTHING)`). It sets `unmade = shown == null`. tryAgain()/triedAgain allow one more try on a later setScene of the same job, from both the sameScene early return and the `sameShapes(newScene, old)` branch; triedAgain resets when the shapes change. onAttachedToWindow retries (`geometry.scene !== scene`). failureTold makes onFailure once per job and resets when another job comes. snapshotRenderer uses `geometry.scene === scene || unmade`. Tests in the tree all pass (G1b-v2-gl): the renamed ...AndNoOtherJobIsShown asserts NOTHING and NOTHING's framing; aJobOfWhichNothingCouldBeMadeIsTriedOnceMoreWhenItComesAgain; aJobWhoseNewLayersCannotBeMadeKeepsItsPicture. With the first G1b JobView and this round's tests (scratch copy2, G1b-v2-first), the first two fail as claimed ('old job shown'; 'expected [edges, bodies, plate] but []'). Mutations in a scratch copy are caught: removing the NOTHING branch (2 tests fail), tryAgain as a no-op, retry-always ('expected [] but [edges, bodies, plate]'), and told-every-time ('[plate] vs [plate, plate]'). My VerifyViewsProbe passes 7 scenarios. After nothing is made, NOTHING is shown and the snapshot twin is NOTHING; the next status of the same job with memory back shows that job; no work runs while detached and it runs on re-attach; statuses that arrive while the retry runs start no second work; when new layers fail, the same-job picture is kept; failures are told once per job (A, B, A gives 3). The reviewer's ReviewViewsProbe now prints 'picture stays after nothing made: false' and 'a later status of the same job with memory back is shown: true' (7/7 pass)."
+     },
+     {
+      "id": "T3",
+      "resolved": true,
+      "evidence": "Same change as R1, checked by the same tests, mutations and probes. In the reviewer's own scenario (job A at x=128, then OOM for job B at x=60), the view now shows JobRenderer.NOTHING instead of A. It is told once. A later status of job B with memory back is worked out and shown, where before it was 'false'. Return to the screen also retries. One remaining difference from T3's wording ('expect the empty plate of job B'): NOTHING is the default 350x320 plate in Palette.BACKGROUND, not job B's bed and colour. The engineer discloses this (open issue 4). It happens only when not even the bare plate fits, and R1's suggestion explicitly allowed NOTHING, so I accept it."
+     },
+     {
+      "id": "R2",
+      "resolved": true,
+      "evidence": "spread() is now length-aware. Phase 1 keeps, from the longest edge down, every edge at least as long as the length each remaining line stands for. Phase 2 walks the Z order and keeps an edge each time the walked length passes the next multiple. In the tree, MeshEdgesTest.theLongEdgesOfAPartAreAllKeptWhenItsLinesAreThinned passes: 84 of 84 long edges, plus 5916 pieces on all 200 rims, 29..31 per rim, widest gap 30.9 degrees. The first version kept 19 of 80. JobPictureTest.linesThinnedOutAreStillWholeLines: cone 720/720 (light 208..236), disc 720/720 (160..190), plate 404/404 (95..188); the first version reached only 111/404 on the plate. Mutation no-long-edges is caught (5018 instead of 6000 lines). My VerifyMeshProbe used the reviewer's pegboard: a 100x100x5 plate with 12 single outer edges and 100 pins of 128, 64 or 512 segments, or 36 pins of 256. All 12 outer edges are kept in every case, the output is a unique subset of the creases, and every rim has lines (58..61 per pin; 164..168 for 36 pins). Edge cases (40x40 boxes, boxes plus a big box, boxes plus a wedge, tiles plus tall pins) give exactly 6000 unique lines with all long edges kept (12/12, 8/8, 6/6, 1600/1600). Pictures viewed: in hero-plate-holes and hero-plate-holes-above the plate sides are whole; in hero-cone and hero-disc-above the rims read as whole lines. The hole rims stay dotted at about 30 pieces per 128-segment rim; this is disclosed (open issue 1) and follows from the 6000 cap. See N1 for the dimming claim in the report."
+     },
+     {
+      "id": "R3",
+      "resolved": true,
+      "evidence": "PlateView.kt is unchanged this round (identical to the first G1b version). New ViewsTests pass in the tree: aPlateViewThatComesBackWithTheSameObjectSelectedWorksOutTheOutlineItLeftUndone and aPlateViewThatLeavesTheScreenWhileItsOutlineIsWorkedOutDropsWhatWasMadeThen (latch inside outlineOf). Mutations in a scratch copy: deleting `outlineInWork = NO_MESH` on detach fails both tests ('[101] vs []' and '[101, 101] vs [101]'); deleting the post-side `if (mine != outlineSerial) return@post` fails the second test. The reviewer's PlateView probes PV1-PV4 also pass."
+     },
+     {
+      "id": "T4",
+      "resolved": true,
+      "evidence": "The reviewer's probe steps are now the permanent test aPlateViewThatLeavesTheScreenWhileItsOutlineIsWorkedOutDropsWhatWasMadeThen. Work is running at detach and finishes while the view is away: nothing is shown. The stale post is dropped on re-attach, made == [fox, fox], the fresh outline is shown, and there is no third computation. It passes in the tree, and the mutation that removes the post-side serial check makes it fail (G1b-v2-mutB)."
+     },
+     {
+      "id": "T1",
+      "resolved": true,
+      "evidence": "TriangleSet is replaced by withoutTwins: a counting sort by the lowest corner, packed (middle<<32|highest) keys compared pairwise up to 16 and through a table above that, with no random reads of `triangles`, and compaction only when a twin exists. Sides now sorts only corners with more than 16 sides. I read the code; it is correct (the key is never 0, the start array is restored for the compaction, and the first occurrence is kept). My same-JVM interleaved timing (748a46e / first version / tree, medians, G1b-v2-timing1 and -timing2): 1.3M fox wireframe 234/346/265 and 258/353/297 ms; outline 158/249/195 and 149/258/180 ms. Fox with corners apart: +1..2% wireframe, +5..10% outline. sphere(7) 58/85/64 and 60/79/67 ms; fine cube 74/103/85 and 48/71/50 ms; cone 40,000: 58 ms in the tree. The 1.5-2.3x slowdown is gone. The rest on the 1.3M fox measured +13..15% (wireframe) and +21..23% (outline) here, about 30-45 ms. That is somewhat more than the report's +3%/+14%, but the report now gives numbers. Correctness of the new twin check, VerifyFuzzProbe (G1b-v2-fuzz1/2): 1200 random meshes with twins (turned and reversed corners, copied corners, inserted anywhere, fans over 16 for the table path, degenerate triangles) give output exactly equal to the first version's TriangleSet in 1200/1200. Twinned and base meshes give equal line sets in 1200/1200. On 600 twin-free meshes (131 non-manifold soups, fans up to 130 rim points), the tree equals 748a46e exactly for wireframe and outline (1200/1200). sameAsOldUnderTheCap is exact for sphere(5/7), fox(3/5/8), gear(40,30), fine cube, 20x20 boxes, cone 2000 and fox(4) apart. Mutations that drop withoutTwins, or make its table branch miss twins, are caught. The reason for not adding a permanent relative timing test (it needs the old code in the tree) holds; the 30 s budget stays."
+     },
+     {
+      "id": "T2",
+      "resolved": true,
+      "evidence": "degree(angle) = (angle + 0.5f).toInt().coerceIn(0, 180) is used in both passes of creases() and in spread(). The crease threshold stays `angle >= CREASE`, so nothing changes under the cap (the fuzz probe matches 748a46e exactly). MeshEdgesTest.aTurnedPartIsThinnedAsTheSamePartStraight passes in the tree: 6000 lines, all 900 boxes have lines (3..10 each), upright share 0.557, the same as straight. The first version gave 0.208, and mutation truncated-degrees is caught (0.315). VerifyMeshProbe turned the 30x30 array by 0, 1, 5, 17, 30, 33, 45, 60, 89.7, 123, 200 and 271.3 degrees: all 900 boxes have lines and the upright share is 0.552..0.558 against 0.557 straight (748a46e/first code: 0.21..0.33)."
+     }
+    ],
+    "new_findings": [
+     {
+      "id": "N1",
+      "severity": "minor",
+      "title": "The report's open issue on edgeSpacing is wrong for the perforated plate, and the R2 fix itself changed that plate's line strength",
+      "evidence": "Open issue 3 says: 'For the cone, disc and plate the spacing is far above SPACIOUS_DP with either length, so no dimming changes.' VerifySpacingProbe uses the JobPictureTest setup (1080x1100, density 2.75, JobView.framed, JobRenderer.edgeSpacing, strength = 0.2 + 0.8*clamp((s - CROWDED_DP 0.25)/(SPACIOUS_DP 0.9 - 0.25))). Results: plate-holes, kept 6000 lines = 1691.1 mm, spacing 0.688 dp, strength 0.74. All 25,684 edges = 4589.5 mm, 0.254 dp, strength 0.20. The first G1b version kept 1075.5 mm, 1.082 dp, strength 1.00. Disc: 0.109 dp (kept) / 0.007 dp (all), both at the minimum strength 0.20, not 'far above'. Cone: 183.2 / 27.5 dp, 1.00 both (here the claim holds). So the length-aware selection made the plate's lines about 26% dimmer than in the first version, and the choice of length changes the dimming (0.74 vs 0.20). The picture test still sees 95..188 of added light on the plate's sides, and I saw no glare in hero-plate-holes.png, so this is a reporting and intent issue, not a visible breakage.",
+      "suggestion": "Correct the open issue with the measured numbers: plate 0.74 kept vs 0.20 all edges vs 1.00 before the fix; disc at the minimum either way. State whether a thinned part should be dimmed by the kept length (the current behaviour) or by something closer to what is drawn (the real length, or kept pieces plus their reach). If the current behaviour is intended, say so in the report."
+     },
+     {
+      "id": "N2",
+      "severity": "minor",
+      "title": "snapshotRenderer's new `|| unmade` branch is not covered by any test",
+      "evidence": "JobView.snapshotRenderer now uses `if (geometry.scene === scene || unmade) geometry else JobGeometry(scene)`. In a scratch copy, the mutation that drops `|| unmade` survives ViewsTest and GlViewsTest (G1b-v2-mutC1: only the retry-always mutation's test failed). Without the branch, a snapshot of a job that could not be made would build the whole JobGeometry(scene) again on the caller's thread. That is the work that just ran out of memory, and the snapshot could show something other than the view (the job instead of NOTHING). My probe confirms that the current code is right: after nothing is made the twin's geometry is JobRenderer.NOTHING, and when new layers fail it is the kept same-job picture.",
+      "suggestion": "In aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndNoOtherJobIsShown, assert `(view.snapshotRenderer() as JobRenderer).geometry === JobRenderer.NOTHING`. In aJobWhoseNewLayersCannotBeMadeKeepsItsPicture, assert that the twin's geometry is the picture that is kept, so that the snapshot path cannot drift from the view."
+     }
+    ],
+    "commands_run": [
+     {
+      "command": "git -C /home/user/Slicy/.work/gltree status --short; git rev-parse HEAD; md5sum of the 7 modified GL files (before, after and final)",
+      "result": "Only the 7 GL files are modified and HEAD is 748a46e. The md5 sums are identical at the start and the end ('tree unchanged'), and there are no probe files in the tree."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash /tmp/claude-0/s/909065034985/scratchpad/tools/gw2.sh /home/user/Slicy/.work/gltree G1b-v2-gl :app:testDebugUnitTest --tests '*.gl.*' --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyShots=/tmp/claude-0/s/909065034985/scratchpad/agents/G1b/verify/shots --console=plain",
+      "result": "BUILD SUCCESSFUL: 142 tests, 0 failed, 0 errors, 0 skipped (Bed 9, Camera 16, GlRig 14, GlShadows 2, GlViewsCompose 1, GlViews 5, JobGeometry 9, JobPicture 14, JobScene 10, MeshEdges 18, NoOpenGl 3, PlatePicture 8, Shaders 4, Views 29). Printed: plate 84 sides + 5916 rim pieces (29..31 each, widest gap 30.9 deg); turned boxes 900 with lines, upright 0.557 = straight; pictures cone 720/720, disc 720/720, plate 404/404."
+     },
+     {
+      "command": "python3 -I compare.py G1-verify/shots2 vs verify/shots, and vs the engineer's agents/G1b/shots",
+      "result": "41 identical (md5), 0 differing, 8 new pictures (hero-boxes-033, hero-cone, hero-disc and hero-plate-holes, each also from above). All 49 are identical to the engineer's pictures. I looked at hero-plate-holes(-above), hero-cone, hero-disc-above and hero-boxes-above."
+     },
+     {
+      "command": "SLICY_GL_RIG=required bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-v2-app :app:testDebugUnitTest --rerun -PslicyHostLib=/home/user/Slicy/.work/hostlib/current -PslicyLan=/home/user/Slicy/.work/lan3/it.properties -PslicyShots=.../verify/app-shots -PslicySampleProject=/home/user/Slicy/.work/sample/flowrate-test-pass1.3mf --console=plain",
+      "result": "BUILD SUCCESSFUL: 173 tests in 24 classes (core 25, gl 142, journey 3, ui 3), 0 failed, 0 errors, 0 skipped. Against G1-verify/app-shots: 66 identical (25 journey screens and 41 GL pictures) and 8 new."
+     },
+     {
+      "command": "bash .../gw2.sh /home/user/Slicy/.work/gltree G1b-v2-lint :app:assembleDebug :app:lintDebug; then G1b-v2-lint2 :app:lintAnalyzeDebug --rerun :app:lintReportDebug --rerun :app:lintDebug",
+      "result": "BUILD SUCCESSFUL. The forced analysis ran on the current code: 0 errors, 0 warnings, 12 hints (dependency versions), none in GL files."
+     },
+     {
+      "command": "ANDROID_HOME=/opt/android-sdk python3 scripts/check-android-api.py app-debug.apk; unzip -l app-debug.apk | grep -ic lwjgl; dexdump app-debug.apk | grep for the new methods",
+      "result": "839 classes checked against API 28, all present. 0 LWJGL entries. The APK contains withoutTwins, capacityFor, degree, spread and tryAgain, so the build is current."
+     },
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh .../verify/copy2 G1b-v2-first :app:testDebugUnitTest --tests '*.gl.ViewsTest' --tests '*.gl.MeshEdgesTest' --tests '*.gl.JobPictureTest' (first G1b JobView/MeshEdges with this round's tests)",
+      "result": "61 tests, 5 failed, exactly as claimed: linesThinnedOut (plate 111/404), theLongEdges (19 of 80), aTurnedPart (0.208 vs 0.332), aJobForWhichNotEvenThePlate (old job shown), aJobOfWhichNothing (expected [edges, bodies, plate] but [])."
+     },
+     {
+      "command": "Mutation runs in the scratch copy: G1b-v2-mutA, -mutB, -mutC1, -mutC2 (the copy is restored afterwards and its diff to the tree is empty)",
+      "result": "Caught: removing outlineInWork reset (2 tests), the post-side serial check (1), the NOTHING branch (2), tryAgain no-op (1), retry-always (1), told-every-time (1), truncating degree (1), no long-edge phase (2), no withoutTwins (1), table branch misses twins (1). Survived: snapshotRenderer without `|| unmade` (N2)."
+     },
+     {
+      "command": "SLICY_GL_RIG=required gw2.sh .../verify/copy G1b-v2-probe1 / G1b-v2-reviewprobe (VerifyViewsProbe, VerifyMeshProbe, reviewer's ReviewViewsProbe)",
+      "result": "VerifyViewsProbe 7/7 (R1/T3 scenarios), ReviewViewsProbe 7/7 with the corrected outputs. Pegboard: 12/12 outer edges kept at 128/64/256/512 segments. Turned arrays at 12 angles: 900/900 boxes, upright 0.552..0.558. Spread edge cases: exactly 6000, all long edges. sameAsOldUnderTheCap: exact for all 11 meshes under the cap."
+     },
+     {
+      "command": "gw2.sh .../verify/copy G1b-v2-timing1 and G1b-v2-timing2 (VerifyMeshProbe.timing: 748a46e / first / tree interleaved in one JVM)",
+      "result": "Fox 1.3M wireframe 234/346/265 and 258/353/297 ms; outline 158/249/195 and 149/258/180 ms. Remaining slowdown +13..15% and +21..23% (report: +3%/+14%); the first version was about +50%."
+     },
+     {
+      "command": "gw2.sh .../verify/copy G1b-v2-fuzz1 and G1b-v2-fuzz2 (VerifyFuzzProbe)",
+      "result": "With twins: tree = first version exactly in 1200/1200, and twinned = base as sets in 1200/1200. Without twins: tree = 748a46e exactly in 1200/1200 (grid, fan, plain and non-manifold soups)."
+     },
+     {
+      "command": "gw2.sh .../verify/copy G1b-v2-spacing and G1b-v2-spacing2 (VerifySpacingProbe, hero setup 1080x1100, density 2.75)",
+      "result": "Plate-holes: 0.688 dp (strength 0.74) kept, 0.254 dp (0.20) all edges, 1.082 dp (1.00) in the first version. Disc: 0.109/0.007 dp, 0.20 both. Cone: 183.2/27.5 dp, 1.00 both (N1)."
+     }
+    ],
+    "verdict": "All seven findings are resolved in the tree: R1 and T3 (empty plate instead of another job, one retry, failure told once per job), R2 (length-aware thinning keeps the long edges), R3 and T4 (PlateView detach tests that kill both mutations), T1 (twin check without random reads; the 1.5-2.3x slowdown is down to about +13..23% on the 1.3M mesh) and T2 (nearest-degree buckets). The engineer's numbers and claims reproduce, except that the remaining T1 slowdown measured somewhat higher here than reported. The complete suites pass with SLICY_GL_RIG=required: gl 142 and app 173 tests, with 0 failed, 0 errors and 0 skipped. assembleDebug and the forced lint analysis pass (0 errors, 0 warnings), the API-28 check passes, and there is no LWJGL in the APK. All existing pictures are md5-identical, and the 8 new ones look as described. Fuzzing shows the new twin check matches the first version exactly, and the tree matches 748a46e exactly on twin-free meshes. Two new minor findings: N1, the report's dimming claim is wrong for the perforated plate (strength 0.74, not unchanged); N2, the snapshotRenderer `|| unmade` branch is untested. The tree was not modified; probes and copies live only under /tmp/claude-0/s/909065034985/scratchpad/agents/G1b/verify/."
+   },
+   "leftover": [
+    {
+     "id": "V1-1",
+     "severity": "minor",
+     "title": "The report's open issue on edgeSpacing is wrong for the perforated plate, and the R2 fix itself changed that plate's line strength",
+     "evidence": "Open issue 3 says: 'For the cone, disc and plate the spacing is far above SPACIOUS_DP with either length, so no dimming changes.' VerifySpacingProbe uses the JobPictureTest setup (1080x1100, density 2.75, JobView.framed, JobRenderer.edgeSpacing, strength = 0.2 + 0.8*clamp((s - CROWDED_DP 0.25)/(SPACIOUS_DP 0.9 - 0.25))). Results: plate-holes, kept 6000 lines = 1691.1 mm, spacing 0.688 dp, strength 0.74. All 25,684 edges = 4589.5 mm, 0.254 dp, strength 0.20. The first G1b version kept 1075.5 mm, 1.082 dp, strength 1.00. Disc: 0.109 dp (kept) / 0.007 dp (all), both at the minimum strength 0.20, not 'far above'. Cone: 183.2 / 27.5 dp, 1.00 both (here the claim holds). So the length-aware selection made the plate's lines about 26% dimmer than in the first version, and the choice of length changes the dimming (0.74 vs 0.20). The picture test still sees 95..188 of added light on the plate's sides, and I saw no glare in hero-plate-holes.png, so this is a reporting and intent issue, not a visible breakage.",
+     "suggestion": "Correct the open issue with the measured numbers: plate 0.74 kept vs 0.20 all edges vs 1.00 before the fix; disc at the minimum either way. State whether a thinned part should be dimmed by the kept length (the current behaviour) or by something closer to what is drawn (the real length, or kept pieces plus their reach). If the current behaviour is intended, say so in the report."
+    },
+    {
+     "id": "V1-2",
+     "severity": "minor",
+     "title": "snapshotRenderer's new `|| unmade` branch is not covered by any test",
+     "evidence": "JobView.snapshotRenderer now uses `if (geometry.scene === scene || unmade) geometry else JobGeometry(scene)`. In a scratch copy, the mutation that drops `|| unmade` survives ViewsTest and GlViewsTest (G1b-v2-mutC1: only the retry-always mutation's test failed). Without the branch, a snapshot of a job that could not be made would build the whole JobGeometry(scene) again on the caller's thread. That is the work that just ran out of memory, and the snapshot could show something other than the view (the job instead of NOTHING). My probe confirms that the current code is right: after nothing is made the twin's geometry is JobRenderer.NOTHING, and when new layers fail it is the kept same-job picture.",
+     "suggestion": "In aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndNoOtherJobIsShown, assert `(view.snapshotRenderer() as JobRenderer).geometry === JobRenderer.NOTHING`. In aJobWhoseNewLayersCannotBeMadeKeepsItsPicture, assert that the twin's geometry is the picture that is kept, so that the snapshot path cannot drift from the view."
+    }
+   ]
+  }
+ ]
+}
