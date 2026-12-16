@@ -9,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.AfterClass
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
@@ -38,6 +39,12 @@ class CopiesAndPrimeTowerTest {
                 }
             }
             return target
+        }
+
+        @AfterClass
+        @JvmStatic
+        fun removeFiles() {
+            if (::work.isInitialized) TestFiles.removeWorkDirectory(work.toPath())
         }
 
         @BeforeClass

@@ -11,6 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
+import org.junit.AfterClass
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
@@ -46,6 +47,12 @@ class PlatesTest {
                 }
             }
             return target
+        }
+
+        @AfterClass
+        @JvmStatic
+        fun removeFiles() {
+            if (::work.isInitialized) TestFiles.removeWorkDirectory(work.toPath())
         }
 
         @BeforeClass

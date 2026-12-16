@@ -173,8 +173,8 @@ class PaintToolsTest {
         }
 
         /** Start points of the outer walls in the G-code of a print file: where the first extrusion after "; FEATURE: Outer wall" begins. */
-        fun seams(file: File): List<Vec3> = ZipFile(file).use { zip ->
-            val text = zip.getInputStream(zip.getEntry("Metadata/plate_1.gcode")).bufferedReader().readText()
+        fun seams(file: File, plate: Int = 0): List<Vec3> = ZipFile(file).use { zip ->
+            val text = zip.getInputStream(zip.getEntry("Metadata/plate_${plate + 1}.gcode")).bufferedReader().readText()
             val out = ArrayList<Vec3>()
             var x = 0.0
             var y = 0.0
@@ -213,8 +213,8 @@ class PaintToolsTest {
          * Points where support is extruded in the G-code of a print file: the ends of the extrusion moves with X or Y in
          * the sections "; FEATURE: Support ..." (an un-retraction moves no head and is no point).
          */
-        fun supportExtrusions(file: File): List<Vec3> = ZipFile(file).use { zip ->
-            val text = zip.getInputStream(zip.getEntry("Metadata/plate_1.gcode")).bufferedReader().readText()
+        fun supportExtrusions(file: File, plate: Int = 0): List<Vec3> = ZipFile(file).use { zip ->
+            val text = zip.getInputStream(zip.getEntry("Metadata/plate_${plate + 1}.gcode")).bufferedReader().readText()
             val out = ArrayList<Vec3>()
             var x = 0.0
             var y = 0.0

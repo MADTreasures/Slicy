@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.AfterClass
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
@@ -34,6 +35,12 @@ class NozzleGroupingTest {
                 }
             }
             return target
+        }
+
+        @AfterClass
+        @JvmStatic
+        fun removeFiles() {
+            if (::work.isInitialized) TestFiles.removeWorkDirectory(work.toPath())
         }
 
         @BeforeClass

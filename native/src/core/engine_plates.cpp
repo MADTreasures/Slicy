@@ -128,6 +128,14 @@ void Engine::Impl::erase_plate(int plate)
         toolpaths_of.reset();
     }
     plates.erase(plates.begin() + plate);
+    // Custom changes are indexed by plate number, unlike the copies keyed by instance id.
+    auto &changes = model.plates_custom_gcodes;
+    changes.erase(plate);
+    for (auto it = changes.upper_bound(plate); it != changes.end();) {
+        auto entry = changes.extract(it++);
+        --entry.key();
+        changes.insert(std::move(entry));
+    }
     for (auto it = instance_plates.begin(); it != instance_plates.end();) {
         if (it->second == plate) {
             // (a copy that is gone)
@@ -341,6 +349,7 @@ int Engine::add_plate()
 void Engine::remove_plate(int plate)
 {
     p->require_init();
+    p->refuse_while_painting();
     p->require_plate(plate);
     if (p->plate_count() <= 1)
         throw Error("The last plate cannot be removed.", "last_plate");
@@ -375,6 +384,7 @@ void Engine::select_plate(int plate)
 int Engine::move_to_plate(int object_index, int instance_index, int plate)
 {
     p->require_init();
+    p->refuse_while_painting();
     ModelObject *obj = p->object_at(object_index);
     if (instance_index >= 0 && size_t(instance_index) >= obj->instances.size())
         throw Error("Invalid instance index");
@@ -409,6 +419,7 @@ int Engine::move_to_plate(int object_index, int instance_index, int plate)
 bool Engine::arrange_all()
 {
     p->require_init();
+    p->refuse_while_painting();
     std::vector<ModelInstance *> copies;
     std::vector<int>             was_on;
     for (ModelObject *obj : p->model.objects)
@@ -453,6 +464,7 @@ bool Engine::arrange_all()
 int Engine::move_outside_to_new_plates()
 {
     p->require_init();
+    p->refuse_while_painting();
     std::vector<ModelInstance *> outside;
     for (ModelInstance *inst : p->instances_on(p->current_plate))
         if (inst->print_volume_state == ModelInstancePVS_Fully_Outside)

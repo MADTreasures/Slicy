@@ -346,6 +346,7 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
 std::string Engine::export_plates(const std::string &output_path, const std::string &options_json, const ProgressFn &progress)
 {
     p->require_init();
+    p->refuse_while_painting();
     Impl &d = *p;
     // (from the start: a cancel() during the checks below stops the export as well)
     Impl::CancelableCall call(d);

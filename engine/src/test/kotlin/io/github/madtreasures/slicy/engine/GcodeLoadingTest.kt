@@ -72,6 +72,7 @@ class GcodeLoadingTest {
                 val path = file.toPath()
                 if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) Files.delete(path)
             }
+            TestFiles.removeWorkDirectory(work.toPath())
         }
 
         /** The large file, made once for the tests that need it. */

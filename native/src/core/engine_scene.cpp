@@ -1407,6 +1407,8 @@ std::string Engine::import_pending(const std::string &options_json)
     const bool   use_filaments = options.value("use_filaments", true);
     const bool   use_settings  = options.value("use_settings", true);
     const bool   keep_plates   = options.value("keep_plates", false);
+    if (keep_plates)
+        p->refuse_while_painting();
     if (!(scale > 0.) || !std::isfinite(scale))
         throw Error("Invalid scale");
 

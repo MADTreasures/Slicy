@@ -789,6 +789,7 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
 std::string Engine::slice_all(const ProgressFn &progress)
 {
     p->require_init();
+    p->refuse_while_painting();
     Impl          &d = *p;
     Impl::CancelableCall call(d);
 

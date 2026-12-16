@@ -1,0 +1,41 @@
+{
+  "base": "09e81203211dd2df7d5f82137f8483fca33ed937",
+  "summary": "Protect open paint sessions across plate operations. Shift the custom G-code map on plate removal. The CLI adds changes to the selected plate. PlatesPaintTest covers plate-local strokes on a shared object, the display mesh, moves, deletion and arrangement, per-plate towers, tool changes, remapping, supports, seams and reopening a three-plate export with its model. Test cleanup uses TestFiles without following links.",
+  "guards": {
+    "paint_session": "remove_plate deletes copies. move_to_plate, arrange_all and move_outside_to_new_plates reassign them. import_pending with keep_plates can change the plate layout. slice, slice_all and export_plates require committed paint.",
+    "allowed": "plates_json and plate_thumbnail read the model. add_plate, rename_plate and select_plate leave existing copies in place. Loading toolpaths or G-code and reading a print file only read or replace preview data. Ordinary additive imports remain supported. The first full suite caught two regressions from blocking ordinary imports. Restricting that guard to keep_plates restored both tests."
+  },
+  "filaments": "engine_scene.cpp used_filaments_of already calls ModelVolume::get_extruders (Model.cpp:3430), including segmentation facets. engine_plates.cpp fingerprints their timestamps. Applying paint refreshes towers across plates. No additional counting path was necessary. First and other layer sequences are not stored per plate. Maps are derived from project slots. On deletion erase_plate now shifts custom changes before subsequent filament remapping.",
+  "thumbnails": "Painted colours. GLCanvas3D.cpp:13809 calls GLVolume::simple_render (3DScene.cpp:1138,1162-1176), which splits by segmentation. engine_slice.cpp:193-204 already does so. Both copies show the painted patch.",
+  "api": "git diff 0b1b85e^1 HEAD and git diff 0b1b85e^2 HEAD scoped to NativeEngine.kt and slicy_jni.cpp each remove zero lines. JNI plate registrations precede paint. The host suite loads the library and reads both scene blocks.",
+  "commands": [
+    "native/scripts/build-host.sh",
+    "native/scripts/build-android-deps.sh",
+    "native/scripts/build-android.sh",
+    "./gradlew --max-workers=2 :engine:test -PslicyHostLib=$PWD/native/.work/build/host -PslicyResources=$PWD/native/.work/resources :app:compileDebugUnitTestKotlin",
+    "./gradlew --max-workers=2 :app:assembleRelease",
+    "python3 scripts/check-android-api.py app/build/outputs/apk/release/app-release.apk"
+  ],
+  "passed": {
+    "CopiesAndPrimeTowerTest": 5,
+    "EngineTest": 13,
+    "GcodeLoadingTest": 9,
+    "NozzleGroupingTest": 6,
+    "PaintTest": 29,
+    "PaintToolsTest": 31,
+    "PlateSlicingTest": 15,
+    "PlatesPaintTest": 5,
+    "PlatesTest": 13,
+    "PrinterModelsTest": 38,
+    "TestFilesTest": 3
+  },
+  "failed": 0,
+  "skipped": 0,
+  "checks": "2874 resource files, 9d7d8169d3693ebe. No new /tmp/slicy-* directories. All 287 undefined Android symbols match the previous library exactly (nm -D --undefined-only), no socket imports. APK verified with apksigner and zipalign -c -P 16 4. The embedded library matches. 822 platform uses compatible with API 28.",
+  "sha256": {
+    "host": "71e6ab66b047f539dd382e54226ab7aa55956d5dfc85c8dd7e772a17df000347",
+    "arm64": "4f745237b49d4502a07b47a8c04eeede9cb4cb967d4cc7e4ddcb50f7f6229be8"
+  },
+  "memory": "Linux wait4 per process, slicy_cli --threads 3, H2D, PaintTest.writeSphere(level 8, radius 50), 1310720 triangles. count 0 3, plate-move 0 1 -1, plate-move 0 2 -1. Three plates peak 638776 KiB in 11.12 s. Through paint 0 color peak 637352 KiB in 13.71 s. Through height-range 0 20 5 2, paint-apply, slice-all peak 637728 KiB in 41.96 s. Three printable plates with two filament changes each. The earlier import peak masks the incremental session cost, so these peaks cannot isolate E3a's 89 bytes per triangle. Below the E2b 3188.6 MiB peak on a different slicing workload.",
+  "limits": "Host measurements and tests only. No physical printer or phone. The APK uses the debug key. The partial arc-memory patch concerns a different G-code workload and was not applied."
+}

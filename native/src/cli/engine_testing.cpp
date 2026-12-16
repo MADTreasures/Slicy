@@ -176,7 +176,7 @@ void EngineTesting::add_filament_change(Engine &engine, double z, int filament, 
     item.print_z  = z;
     item.type     = color ? CustomGCode::ColorChange : CustomGCode::ToolChange;
     item.extruder = filament;
-    auto &gcodes  = d.model.plates_custom_gcodes[0].gcodes;
+    auto &gcodes  = d.model.plates_custom_gcodes[d.current_plate].gcodes;
     gcodes.push_back(item);
     std::sort(gcodes.begin(), gcodes.end());
     d.invalidate_slice();

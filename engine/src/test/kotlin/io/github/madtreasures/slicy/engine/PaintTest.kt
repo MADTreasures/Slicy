@@ -581,7 +581,7 @@ class PaintTest {
             "printer", PRINTER, "filaments", FILAMENTS, "add", wedge.path, "mirror-part", "0", "0", "x", "save-project", project.path,
             "clear", "add", project.path, "part-matrix", "0", "0",
         )
-        val matrix = output.single { it.startsWith("{\"matrix\"") }
+        val matrix = linesWith(output, "matrix").single()
         assertTrue("the part's matrix mirrors after reading the project back: $matrix", parseObject(matrix).double("det") < -0.99)
         engine {
             openFile(project)
@@ -895,7 +895,7 @@ class PaintTest {
         assertEquals(0, undone.undoSteps)
         assertEquals(1, undone.redoSteps)
         assertTrue("the dropped steps stay applied", undone.modified)
-        val hover = parseObject(output.last { it.startsWith("{\"hit\"") })
+        val hover = parseObject(linesWith(output, "hit").last())
         assertEquals("the first stroke cannot be undone anymore", 1, hover.int("state"))
     }
 
@@ -1125,13 +1125,13 @@ class PaintTest {
         assertEquals(2, scene.objects.size)
         assertTrue(scene.objects[1].paint.color)
         // the new object's colours are not hidden as those of a colour session would be
-        val mesh = output.single { it.startsWith("{\"vertices\"") }
+        val mesh = linesWith(output, "vertices").single()
         assertTrue(mesh, "\"filament\":2" in mesh)
         // the next painting call reports the closed session, the one after finds none
         val error = output.indexOf("{\"error\":\"paint_session\"}")
         assertTrue(output.joinToString("\n"), error >= 0)
         assertEquals("null", output[error + 1])
-        assertEquals(1, output.count { it.startsWith("{\"error\"") })
+        assertEquals(1, linesWith(output, "error").count())
         // and a new session can begin
         val next = PaintSessionInfo.parse(linesWith(output, "can_redo").last())!!
         assertEquals(PaintKind.SUPPORT, next.kind)
@@ -1315,7 +1315,7 @@ class PaintTest {
             "paint", "0", "seam", "stroke", "0", "triangle", "0", "2", ray(seam), "paint-apply",
             "object-paint", "0", "save-project", project.path,
         )
-        val stats = output.last { it.startsWith("{\"revision\"") }
+        val stats = linesWith(output, "revision").last()
         assertTrue(project.length() > 0)
 
         // the file carries the paint the way Bambu Studio writes it
