@@ -91,7 +91,7 @@ data class BedSize(val width: Double, val depth: Double, val height: Double, val
 data class PrinterModel(
     /** "Bambu Lab A1 mini" */
     val name: String,
-    /** the model as the printers announce it in the network ("N1") */
+    /** model id of the profiles ("N1"); a printer of the model can also show up under the other [modelIds] */
     val modelId: String,
     /** the generation that the model belongs to ("A1", "H2", ...) */
     val series: String,
@@ -112,10 +112,20 @@ data class PrinterModel(
     /** keys of the build plates that the model can use */
     val bedTypes: List<String>,
     val defaultBedType: String,
+    /**
+     * the ids that Bambu Studio's printer descriptions give for the model, [modelId] first: the type that the X1
+     * models report ("3DPrinter-X1-Carbon"), later revisions ("O1D-V2") and earlier ids ("O1C" of the H2C)
+     */
+    val modelIds: List<String> = listOf(modelId),
+    /** the first three characters of the serial numbers of the model's printers ("094") */
+    val serialPrefixes: List<String> = emptyList(),
 ) {
     /** The name without the vendor: "A1 mini". */
     val shortName: String get() = name.removePrefix("Bambu Lab ")
     val hasNozzleRack: Boolean get() = nozzleSlots.any { it > 1 }
+
+    /** Whether a printer that reports [id] as its model is of this model. */
+    fun hasId(id: String): Boolean = id.isNotEmpty() && (id == modelId || id in modelIds)
 
     fun presetFor(nozzle: String): String? = presets.firstOrNull { it.nozzle == nozzle }?.name
 
@@ -143,6 +153,8 @@ data class PrinterModel(
                 structure = o.str("structure"),
                 bedTypes = o.strings("bed_types"),
                 defaultBedType = o.str("default_bed_type"),
+                modelIds = o.strings("model_ids").ifEmpty { listOf(o.str("model_id")) },
+                serialPrefixes = o.strings("serial_prefixes"),
             )
         }
 
@@ -168,9 +180,12 @@ data class FilamentPreset(
  * A nozzle of the printer. [index] 1 is the left nozzle of a dual nozzle printer, 2 the right one.
  *
  * @param nozzleType kind of the hotend ("Standard", "High Flow", ...); "Hybrid" for a rack with hotends of several
- *   kinds, which is not one of [nozzleTypes]
+ *   kinds, see [nozzleKinds]
+ * @param nozzleTypes the kinds that [EngineSession.setNozzleVolumeType] accepts for this nozzle; "Hybrid" among them
+ *   is the mix of kinds that the rack of the printer comes with (the H3C: 8 standard hotends and one for 2.85 mm TPU)
  * @param nozzleSlots hotends that the nozzle can hold ready; more than one is a nozzle rack
  * @param nozzleCount hotends that it has at hand, see [EngineSession.setNozzleCount]
+ * @param nozzleKinds the hotends at hand by kind ({"Standard": 8, "TPU285": 1})
  */
 data class ExtruderInfo(
     val index: Int,
@@ -179,6 +194,7 @@ data class ExtruderInfo(
     val nozzleTypes: List<String>,
     val nozzleSlots: Int = 1,
     val nozzleCount: Int = 1,
+    val nozzleKinds: Map<String, Int> = emptyMap(),
 )
 
 data class BedTypeInfo(val key: String, val label: String)
@@ -220,8 +236,12 @@ data class Catalog(
     val currentProcess: ProcessPreset? get() = processes.firstOrNull { it.name == process }
     val currentModel: PrinterModel? get() = printerModels.firstOrNull { it.name == printerModel }
 
-    /** The model that a printer announces as [modelId] ("O1D"), if the profiles know it. */
-    fun printerModelById(modelId: String): PrinterModel? = printerModels.firstOrNull { it.modelId == modelId }
+    /** The model of a printer that reports [modelId] ("O1D", "3DPrinter-X1-Carbon"), if the profiles know it; see [PrinterModel.modelIds]. */
+    fun printerModelById(modelId: String): PrinterModel? = printerModels.firstOrNull { it.hasId(modelId) }
+
+    /** The model of a printer by its serial number, if the profiles know it; see [PrinterModel.serialPrefixes]. */
+    fun printerModelBySerial(serial: String): PrinterModel? =
+        serial.take(3).takeIf { it.length == 3 }?.let { prefix -> printerModels.firstOrNull { prefix in it.serialPrefixes } }
 
     fun filamentPreset(name: String): FilamentPreset? = filaments.firstOrNull { it.name == name }
 
@@ -271,6 +291,9 @@ data class Catalog(
                         nozzleTypes = it.strings("nozzle_types"),
                         nozzleSlots = it.int("nozzle_slots", 1),
                         nozzleCount = it.int("nozzle_count", 1),
+                        nozzleKinds = it.obj("nozzle_kinds")
+                            ?.mapNotNull { (kind, number) -> (number as? JsonPrimitive)?.intOrNull?.let { kind to it } }
+                            ?.toMap() ?: emptyMap(),
                     )
                 },
                 mainExtruder = o.int("main_extruder", 1),
@@ -554,6 +577,13 @@ data class SliceFilament(
 /** A kind of line in the preview (outer wall, infill, support, ...). */
 data class SliceRole(val id: Int, val name: String, val timeSeconds: Double)
 
+/**
+ * A warning of the slice with what identifies it: [key] is the slicer's name of the message
+ * ("not_support_traditional_timelapse") and [code] the number that the print file and Bambu Studio use for it
+ * ("10018003"); both are empty for warnings that have none.
+ */
+data class SliceWarning(val text: String, val key: String = "", val code: String = "")
+
 data class SliceResult(
     /** the .gcode.3mf file */
     val output: String,
@@ -583,6 +613,8 @@ data class SliceResult(
     val printer: String = "",
     /** name of its model ("Bambu Lab A1 mini") */
     val printerModel: String = "",
+    /** [warnings] with what identifies them, in the same order */
+    val warningDetails: List<SliceWarning> = warnings.map { SliceWarning(it) },
 ) {
     fun roleName(id: Int): String = roles.firstOrNull { it.id == id }?.name ?: ""
 
@@ -629,6 +661,9 @@ data class SliceResult(
                 wipeTower = o.bool("wipe_tower"),
                 printer = o.str("printer"),
                 printerModel = o.str("printer_model"),
+                warningDetails = o.objects("warning_details")
+                    .map { SliceWarning(it.str("text"), it.str("key"), it.str("code")) }
+                    .ifEmpty { o.strings("warnings").map { SliceWarning(it) } },
             )
         }
     }

@@ -92,11 +92,13 @@ struct Engine::Impl
 
     // What the user chose for the hotends of a printer with a nozzle rack, per printer model, for as long as the
     // engine runs. The engine keeps the hotends of such a printer for every nozzle size alike; here a printer has
-    // one nozzle size at a time, so the hotends are given the selected size.
+    // one nozzle size at a time, and the hotends are made up from these choices for the selected size.
     struct RackChoice
     {
         // extruder with a rack (0-based) -> the kind the user made all of its hotends; else the printer's own mix
         std::map<int, Slic3r::NozzleVolumeType> rack_kind;
+        // extruder with a rack (0-based) -> hotends at hand; else all slots
+        std::map<int, int> rack_count;
         // (nozzle size, extruder without a rack) -> kind of its hotend; else the printer's default for that size
         std::map<std::pair<std::string, int>, Slic3r::NozzleVolumeType> single_kind;
     };
@@ -137,13 +139,14 @@ struct Engine::Impl
     // Throws Error("validation") if a filament on the plate goes to a nozzle that cannot print it, as Bambu Studio
     // refuses to slice then.
     void check_filament_nozzles() const;
-    // Gives the hotends of a printer with a nozzle rack the nozzle size of the selected printer preset, and the
-    // single nozzles of such a printer the kind that the user chose for that size.
+    // Gives the hotends of a printer with a nozzle rack the nozzle size of the selected printer preset and the
+    // number and kinds that the user chose (see RackChoice), and the single nozzles of such a printer the kind that
+    // the user chose for that size.
     void fit_nozzle_rack();
     // Kinds of hotend that the printer profile puts into the slots of an extruder at the selected nozzle size.
     std::vector<Slic3r::NozzleVolumeType> default_slot_kinds(int extruder /* 0-based */) const;
-    // Fills the rack of an extruder with hotends of the given kinds, each where the printer profile has it.
-    void set_rack(int extruder /* 0-based */, std::map<Slic3r::NozzleVolumeType, int> counts);
+    // The hotends by kind that the rack of an extruder holds after the user's choices, at the selected nozzle size.
+    std::map<Slic3r::NozzleVolumeType, int> chosen_rack(int extruder /* 0-based */) const;
     // Makes the state of the bundle consistent after printer / filament changes.
     void after_printer_change();
     // Selects another printer preset and takes the project (process, filaments, settings, objects) along.
@@ -174,14 +177,14 @@ struct Engine::Impl
     // --- scene ---
     BedInfo                     bed() const;
     void                        update_volume_state();
-    // Every copy is inside the printable volume and clear of the places that the printer and the prime tower need.
-    // With `footprint_only` an object that is only too tall counts as fitting: no other place on the plate helps it.
+    // Every copy is inside the printable volume, where the nozzles of its filaments reach it, and clear of the places
+    // that the printer and the prime tower need. With `footprint_only` an object that is only too tall counts as
+    // fitting: no other place on the plate helps it.
     bool                        layout_fits(bool footprint_only = false) const;
-    // Puts the objects back onto the plate after the printer has changed or a project of another printer was opened.
-    // What is on the plate stays where it is.
+    // Puts the objects back onto the plate after the printer has changed. A layout that still fits stays as it is.
     void                        refit_objects();
-    // A new nozzle size: settings of objects, parts and height ranges that depend on it are dropped.
-    void                        drop_nozzle_bound_object_settings();
+    // A new nozzle size: settings of the objects, their parts and height ranges that depend on it are dropped.
+    void                        drop_nozzle_bound_object_settings(const std::vector<Slic3r::ModelObject *> &objects);
     Slic3r::ModelObject        *object_at(int index) const;
     // Objects must not refer to filaments that do not exist (anymore).
     void                        clamp_object_filaments();

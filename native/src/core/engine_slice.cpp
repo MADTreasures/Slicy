@@ -65,7 +65,7 @@ void collect_step_warnings(const Print &print, std::vector<std::string> &out)
 
 // Texts for the checks that the G-code generator runs on its own output. Bambu Studio shows them
 // in the preview; the wording (and with it the translation) is taken from there.
-// `codes` receives the key and the error code that Bambu Studio's printer firmware knows a warning by, per text.
+// `codes` receives per text the key of a warning and the error code that the print file carries for it.
 void collect_result_messages(const GCodeProcessorResult &result, int extruder_count, std::vector<std::string> &errors,
                              std::vector<std::string> &warnings, std::map<std::string, std::pair<std::string, std::string>> &codes)
 {

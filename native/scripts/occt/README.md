@@ -1,7 +1,13 @@
-# Patches for OCCT
+# OCCT for the STEP import
 
 `native/scripts/build-occt.sh` builds Open CASCADE Technology 7.6.0 (tag `V7_6_0`) for the
-STEP import. It applies two kinds of patches to the sources:
+STEP import. This directory holds what the script uses besides: the patches for OCCT and the
+checks of the built libraries. The last sections are for whoever enables the import: what
+OCCT does with damaged files, and what that asks of the app.
+
+## Patches
+
+The script applies two kinds of patches to the sources:
 
 1. the patch Bambu Studio applies to its OCCT, `deps/OCCT/0001-OCCT-fix.patch` in the Bambu
    Studio sources (it is not copied into this repository), and then
@@ -9,9 +15,11 @@ STEP import. It applies two kinds of patches to the sources:
 
 A patch here is a `git diff` of the OCCT checkout, with paths relative to its root. After
 adding or changing one, remove `native/.work/src/OCCT` and run the script again: it clones
-the sources anew and rebuilds for the platform it is called for.
+the sources anew and rebuilds for the platform it is called for. The script notes which
+patches it applied and what the checkout looked like afterwards, and it does not build from a
+checkout that has changed since (a patch undone, a file edited or added).
 
-## 01-no-host-lookup.patch
+### 01-no-host-lookup.patch
 
 Changes `src/OSD/OSD_Host.cxx` so that it calls no network or host name function:
 
@@ -28,5 +36,119 @@ the id of an organisation), and the writer cannot be separated from the reader: 
 would import `gethostbyname`. With it the writer leaves that id as `IP`. `HostName()` has
 one caller left, `UTL::LocalHost()`, which nothing in OCCT calls.
 
-The script checks after each build that no object file in the libraries refers to a socket,
-name service or host name function, and stops if one does.
+## Checks of every build
+
+The script checks the libraries in the build directory before it installs anything. A build
+that fails the checks is not installed, and the prefix keeps what it had. After installing,
+the script makes sure that the prefix holds exactly the libraries it checked; if not, it
+removes the prefix again.
+
+1. The libraries have to be exactly the 26 the engine links.
+2. `test-check-symbols.sh` tries the next check on two objects it compiles with the compiler
+   of the build: one calls network functions the way OCCT's code would, which the C library
+   then hands out under other names (`__recv_chk`, `__res_init`, ...), the other one is
+   harmless. Every reference of the first has to be reported and the second has to pass, so
+   the check is known to work with that compiler, archiver and `nm`.
+3. `check-symbols.sh` lists every name the libraries refer to, with the object that refers
+   to it, in `occt.undefined.txt`, and the names they need from outside in `occt.imports.txt`
+   (both in `native/.work/host/build/` or `native/.work/android/<abi>/build/`). It fails
+   * if any object refers to a function that reaches the network or starts another program:
+     sockets, name and address lookup, the resolver, network interfaces, the name and id of
+     the host, remote execution, RPC, `system`, `popen`, `fork`, `exec...`. Names count
+     without the decorations of the C libraries, so `__recv_chk` is `recv`;
+   * for Android, if the libraries need a C name from outside that `android-imports.txt`
+     does not list. The list holds the 194 names OCCT 7.6.0 for arm64-v8a needs from
+     Android's libc, libm, libdl and liblog, from the C++ runtime and from the compiler's
+     helper functions, each one looked at. Mangled C++ names come from the C++ runtime and
+     are not listed. For the PC there is no such list, its C library differs between
+     distributions.
+
+When a newer OCCT, a new patch or another ABI needs another name, the check stops and names
+it. Find out what it is for (`occt.undefined.txt` names the object) and add it to the list
+only if it neither reaches the network nor starts a program. A change of the check scripts or
+of the list makes the next run of the script check the installed build again, without
+compiling anything.
+
+## Linking
+
+The script prints at its end how to compile and link against the libraries. Two points of it:
+
+* OCCT was compiled with `OCC_CONVERT_SIGNALS` defined. The macro changes inline functions of
+  `Standard_ErrorHandler.hxx` (constructor, destructor and callbacks of
+  `Standard_ErrorHandler::Callback`, the base class of `Standard_Mutex`), so code compiled
+  against the headers has to define it as well; otherwise the program has two different
+  definitions of these functions. `find_package(OpenCASCADE)` adds it to the targets of the
+  directory that calls it, in Release builds only; other builds have to define it themselves.
+* On Android the libraries need `log` and `dl` (`${CMAKE_DL_LIBS}`). A static executable
+  (`-static`, as `slicy_cli` is linked) cannot have `log`, the NDK has no static liblog: leave
+  it out and give the program a stand-in for `__android_log_write`. It still needs `dl`:
+  `dlopen()` and its relatives are in the NDK's static libdl, not in its static libc.
+
+## Range checks are compiled out
+
+OCCT's build defines `No_Exception` for release builds unless `BUILD_RELEASE_DISABLE_EXCEPTIONS`
+is switched off, and the script leaves it on, as Bambu Studio's build does. `No_Exception`
+removes the checks of `Standard_OutOfRange_Raise_if()`, `Standard_NullObject_Raise_if()` and
+their relatives: an index out of range or an empty handle that a checked build would answer
+with a `Standard_Failure` goes on unchecked, and reads or writes wherever it points.
+
+Switching the checks on was tried once, for the PC (x86-64), with the files of the next
+section: it changes nothing there. All 126 crashing copies of the samples, both damaged files
+of `native/tests/data/step/bad/` and the deeply nested file still crash the reader the same
+way, because they fail in places that no such check guards (handles are used without one).
+The checks cost a reader linked like `libslicy.so` 2.07 MB more (22.40 MB instead of 20.34
+MB stripped, 10 %, 0.86 MB more compressed) and about 12 % more processor time for reading
+and meshing a file of twelve solids; the results were the same. So the build keeps Bambu
+Studio's choice. What protects the app from damaged files, whatever goes wrong in the reader,
+is the separate process of the next section.
+
+## Damaged files crash the reader
+
+OCCT 7.6 is not safe against damaged or hostile files; `native/tests/data/step/README.md`
+describes test files for both of the following.
+
+* A reference to an entity of the wrong type, one changed `#` number, crashes `Transfer()`
+  with a null pointer access (SIGSEGV), on x86-64 and on arm64. Of 480 such copies of the
+  samples, 126 crashed the reader on both. OCCT's own check of the file
+  (`ModelCheckList()` after `ReadFile()`) reported a fail for 122 of them, for 4 none. In
+  none of the 480 did an exception reach the caller.
+* Deeply nested lists overflow the stack in `ReadFile()`, with about 120 to 130 bytes per
+  level: in a thread with the 4 MiB of stack `STEP.cpp` gives its reader, a file of 64 KB is
+  enough.
+
+A `try`/`catch` cannot contain either. OCCT can turn signals into exceptions
+(`OSD::SetSignal()`), but that is no way out in the app's process: the Android runtime uses
+SIGSEGV itself (for null checks and to detect stack overflows), and after an access through a
+wrong pointer or past the end of the stack nothing ensures that the process is still sound.
+The engine is loaded into the app's process, so a crash of the reader would end the app, and
+everything the user was doing with it.
+
+So the import has to read STEP files in a process of its own that may crash:
+
+* a `Service` in a process of its own (`android:process`), best also with
+  `android:isolatedProcess="true"`: such a process has no permissions (no network) and cannot
+  reach the app's files;
+* the app hands it the file as a `ParcelFileDescriptor` and gets the meshes back through a
+  pipe or shared memory (`SharedMemory`, from API 27). OCCT can read from a stream:
+  `STEPCAFControl_Reader::ChangeReader().ReadStream(name, stream)`. `STEP.cpp` reads by path
+  (`isUtf8File()`, `ReadFile()`, and for GBK files it writes `temp.step` into the temporary
+  directory), which has to change for that;
+* if the process dies, the app reports that the file could not be read, and the next file
+  gets a new process;
+* a thread with a larger stack moves the limit of the nesting (roughly 8000 levels per MiB)
+  but does not remove it, and the check of the file (`ModelCheckList()`) can be a cheap first
+  filter, not a protection;
+* catch `Standard_Failure` (not derived from `std::exception`) and `...` around `ReadFile()`,
+  `Transfer()`, `getNamedSolids()` and the meshing all the same: `Step::load()` runs them in
+  a `boost::thread` without a handler around them, and an exception that leaves a thread's
+  function ends the process.
+
+Tests of the import with the files of `native/tests/data/step/bad/` expect an error report
+and a process that survives; on the PC each file is read in a child process.
+
+## Names
+
+OCCT reads names with letters outside ASCII correctly, but `STEP.cpp` of Bambu Studio
+02.09.02.65 turns them into numbers or replacement characters on Linux and Android ("Würfel"
+becomes "2"): `native/tests/data/step/README.md`, section "Names", says why and what the
+import has to do instead.

@@ -13,6 +13,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/Geometry.hpp"
+#include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/Orient.hpp"
 #include "libslic3r/Semver.hpp"
@@ -1184,6 +1185,20 @@ std::string Engine::import_pending(const std::string &options_json)
         }
     }
 
+    // Layer heights and line widths that the objects of a project got for another nozzle size do not suit this one,
+    // as on a change of the printer.
+    if (imp->is_project) {
+        double project_nozzle = 0.;
+        if (const auto *opt = imp->config.option<ConfigOptionString>("printer_variant"); opt != nullptr && !opt->value.empty())
+            project_nozzle = string_to_double_decimal_point(opt->value);
+        else if (const auto *diameters = imp->config.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+                 diameters != nullptr && !diameters->values.empty() && !diameters->is_nil(0))
+            project_nozzle = diameters->values.front();
+        const double nozzle = string_to_double_decimal_point(p->printer_config().opt_string("printer_variant"));
+        if (project_nozzle > 0. && std::abs(project_nozzle - nozzle) > 1e-3)
+            p->drop_nozzle_bound_object_settings(added_objects);
+    }
+
     p->clamp_object_filaments();
     p->update_volume_state();
     p->place_wipe_tower();
@@ -1209,6 +1224,10 @@ std::string Engine::import_pending(const std::string &options_json)
                         needs_arrange = true;
                 }
         }
+    // A project made for another printer can have objects where this one needs the plate for itself, or where the
+    // nozzle of their filament does not reach: the slice would refuse them.
+    if (!needs_arrange && imp->is_project)
+        needs_arrange = !p->layout_fits();
     if (needs_arrange) {
         if (scene_was_empty)
             p->arrange_instances({});

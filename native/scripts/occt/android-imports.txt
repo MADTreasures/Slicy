@@ -1,0 +1,217 @@
+# Names the OCCT libraries for Android may need from outside. native/scripts/build-occt.sh
+# checks every build against this list (with check-symbols.sh). Each name was looked at:
+# none of them reaches the network or starts a program. Mangled C++ names (_Z...) are not
+# listed, they belong to the C++ runtime.
+#
+# A build that needs a name that is not here stops. Find out what the name does before adding
+# it; <build directory>/occt.undefined.txt says which object file refers to it.
+
+# libc
+__cxa_atexit
+__errno
+__memcpy_chk
+__open_2
+__read_chk
+__stack_chk_fail
+__strcpy_chk
+__strlen_chk
+__strncpy_chk
+__strncpy_chk2
+__umask_chk
+__vsprintf_chk
+__write_chk
+access
+atoi
+atol
+calloc
+chdir
+chmod
+clearerr
+clock_gettime
+close
+closedir
+exit
+fclose
+fcntl
+fdopen
+feof
+ferror
+fflush
+fgets
+fileno
+fopen
+fprintf
+fputc
+fread
+free
+fseek
+fstat
+ftell
+fwrite
+getc
+getcwd
+getenv
+getpagesize
+getpid
+getpwuid                    # OSD_Process::UserName (STEP writer's header); local in bionic
+gettimeofday
+getuid                      # OSD_Process
+isatty
+ldexp
+localtime
+longjmp
+lseek
+mallinfo
+malloc
+memalign
+memchr
+memcmp
+memcpy
+memmove
+memset
+mkdir
+mkdtemp
+mkstemp
+mmap
+munmap
+open
+opendir
+perror
+printf
+pthread_cond_broadcast
+pthread_cond_destroy
+pthread_cond_init
+pthread_cond_timedwait
+pthread_cond_wait
+pthread_create
+pthread_detach
+pthread_join
+pthread_mutex_destroy
+pthread_mutex_init
+pthread_mutex_lock
+pthread_mutex_trylock
+pthread_mutex_unlock
+pthread_mutexattr_destroy
+pthread_mutexattr_init
+pthread_mutexattr_settype
+pthread_self
+putchar
+putenv                      # OSD_Environment
+puts
+read
+readdir
+readlink
+realloc
+rename
+rewind
+rmdir
+setjmp
+sigaction                   # OSD::SetSignal, not called when reading STEP
+sigaddset
+sigemptyset
+sigprocmask
+sscanf
+stat
+statfs
+stdin
+stdout
+strcasecmp
+strchr
+strcmp
+strcpy
+strdup
+strerror
+strftime
+strlen
+strncmp
+strncpy
+strstr
+strtol
+strtoul
+sysconf
+time
+times
+timezone
+uname                       # OSD_Host: system name and version, no lookup
+unlink
+usleep
+vfprintf
+vprintf
+vsnprintf
+vsprintf
+
+# libm
+acos
+acosf
+acosh
+asin
+asinh
+atan
+atan2
+atanh
+cos
+cosh
+exp
+exp2
+feclearexcept
+fedisableexcept
+feenableexcept
+fegetexcept
+fmod
+log
+log10
+modf
+pow
+powf
+sin
+sincos
+sincosf
+sinh
+tan
+tanh
+
+# libdl
+dlclose
+dlerror
+dlopen                      # OSD_SharedLibrary: plug-ins; reading STEP loads none
+dlsym
+
+# liblog (Message_PrinterSystemLog)
+__android_log_write
+
+# start files of the NDK
+__dso_handle
+atexit
+
+# C++ runtime (libc++abi)
+__cxa_allocate_exception
+__cxa_bad_cast
+__cxa_begin_catch
+__cxa_end_catch
+__cxa_free_exception
+__cxa_guard_abort
+__cxa_guard_acquire
+__cxa_guard_release
+__cxa_pure_virtual
+__cxa_rethrow
+__cxa_throw
+__dynamic_cast
+__gxx_personality_v0
+
+# C++ runtime (libunwind)
+_Unwind_Resume
+
+# compiler builtins: atomics, 128 bit long double
+__aarch64_cas4_acq_rel
+__aarch64_ldadd4_acq_rel
+__aarch64_ldadd8_acq_rel
+__aarch64_ldadd8_relax
+__addtf3
+__extenddftf2
+__extendsftf2
+__gttf2
+__letf2
+__lttf2
+__multf3
+__netf2
+__subtf3

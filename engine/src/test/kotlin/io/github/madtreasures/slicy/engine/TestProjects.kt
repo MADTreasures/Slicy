@@ -17,14 +17,101 @@ object TestProjects {
     const val PLATE_DEPTH = 320.0
 
     /**
+     * A cube of a project: [size] mm, standing on the plate with its middle at ([x], [y]) in the coordinates of the
+     * file, printed with [filament] (1-based). [settings] are its own settings, as Bambu Studio stores them.
+     */
+    data class Cube(
+        val name: String,
+        val size: Double,
+        val x: Double,
+        val y: Double,
+        val filament: Int = 1,
+        val plate: Int = 1,
+        val settings: Map<String, String> = emptyMap(),
+    )
+
+    /** A filament of a project file. */
+    data class Filament(val preset: String, val type: String, val color: String, val extruder: Int = 1)
+
+    /** The printer that a project was made for, as the project file names it. */
+    data class Printer(
+        val preset: String,
+        val model: String,
+        val nozzle: String,
+        val nozzles: Int,
+        val process: String,
+        val layerHeight: String,
+        val width: Double,
+        val depth: Double,
+        val height: Double,
+    )
+
+    /**
      * A project for the H2D with two plates: "first" with a cube of 20 mm printed with filament 1 (PLA, right nozzle),
      * "second" with a cube of 30 mm printed with filament 2 (PETG, left nozzle). The process is the one with 0.16 mm
      * layers, with the infill changed to 30 %.
      */
     fun twoPlates(target: File) {
-        val sizes = listOf(20.0, 30.0)
-        // Bambu Studio lays the plates out in a row, a fifth of their width apart
-        val origins = listOf(0.0, PLATE_WIDTH * 1.2)
+        val cubes = listOf(
+            Cube("cube20", 20.0, PLATE_WIDTH / 2, PLATE_DEPTH / 2, filament = 1, plate = 1),
+            // Bambu Studio lays the plates out in a row, a fifth of their width apart
+            Cube("cube30", 30.0, PLATE_WIDTH * 1.2 + PLATE_WIDTH / 2, PLATE_DEPTH / 2, filament = 2, plate = 2),
+        )
+        write(
+            target, cubes, listOf("first", "second"),
+            """{
+    "from": "project",
+    "name": "project_settings",
+    "version": "02.09.02.65",
+    "printer_settings_id": "Bambu Lab H2D 0.4 nozzle",
+    "printer_model": "Bambu Lab H2D",
+    "printer_variant": "0.4",
+    "print_settings_id": "0.16mm Standard @BBL H2D",
+    "layer_height": "0.16",
+    "filament_settings_id": ["Bambu PLA Basic @BBL H2D", "Bambu PETG HF @BBL H2D 0.4 nozzle"],
+    "filament_colour": ["#FF8000", "#0080FF"],
+    "filament_type": ["PLA", "PETG"],
+    "filament_map": ["2", "1"],
+    "nozzle_diameter": ["0.4", "0.4"],
+    "printable_area": ["0x0", "${PLATE_WIDTH.toInt()}x0", "${PLATE_WIDTH.toInt()}x${PLATE_DEPTH.toInt()}", "0x${PLATE_DEPTH.toInt()}"],
+    "printable_height": "325",
+    "sparse_infill_density": "30%",
+    "different_settings_to_system": ["sparse_infill_density", "", "", ""]
+}
+""",
+        )
+    }
+
+    /** A project with one plate, made for [printer], with [cubes] on it. */
+    fun onePlate(target: File, printer: Printer, filaments: List<Filament>, cubes: List<Cube>) {
+        fun list(values: List<String>) = values.joinToString(", ", "[", "]") { "\"$it\"" }
+        val w = printer.width.toInt()
+        val d = printer.depth.toInt()
+        write(
+            target, cubes, listOf(""),
+            """{
+    "from": "project",
+    "name": "project_settings",
+    "version": "02.09.02.65",
+    "printer_settings_id": "${printer.preset}",
+    "printer_model": "${printer.model}",
+    "printer_variant": "${printer.nozzle}",
+    "print_settings_id": "${printer.process}",
+    "layer_height": "${printer.layerHeight}",
+    "filament_settings_id": ${list(filaments.map { it.preset })},
+    "filament_colour": ${list(filaments.map { it.color })},
+    "filament_type": ${list(filaments.map { it.type })},
+    "filament_map": ${list(filaments.map { it.extruder.toString() })},
+    "nozzle_diameter": ${list(List(printer.nozzles) { printer.nozzle })},
+    "printable_area": ["0x0", "${w}x0", "${w}x$d", "0x$d"],
+    "printable_height": "${printer.height.toInt()}",
+    "different_settings_to_system": ["", "", "", ""]
+}
+""",
+        )
+    }
+
+    private fun write(target: File, cubes: List<Cube>, plateNames: List<String>, projectSettings: String) {
         val objects = StringBuilder()
         val build = StringBuilder()
         val settings = StringBuilder()
@@ -54,7 +141,7 @@ object TestProjects {
 </Relationships>
 """,
             )
-            for ((i, size) in sizes.withIndex()) {
+            for ((i, cube) in cubes.withIndex()) {
                 val meshId = 2 * i + 1
                 val objectId = 2 * i + 2
                 val path = "/3D/Objects/object_${i + 1}.model"
@@ -66,7 +153,7 @@ object TestProjects {
  <resources>
   <object id="$meshId" p:UUID="0001000$i-81cb-4c03-9d28-80fed5dfa1dc" type="model">
    <mesh>
-${cubeMesh(size)}   </mesh>
+${cubeMesh(cube.size)}   </mesh>
   </object>
  </resources>
  <build/>
@@ -82,35 +169,38 @@ ${cubeMesh(size)}   </mesh>
   </object>
 """
                 )
-                // in the middle of its plate, standing on it
-                val x = origins[i] + PLATE_WIDTH / 2
-                val y = PLATE_DEPTH / 2
                 build.append(
                     "  <item objectid=\"$objectId\" p:UUID=\"0000000${i + 2}-b1ec-4553-aec9-835e5b724bb4\" " +
-                        "transform=\"1 0 0 0 1 0 0 0 1 $x $y ${size / 2}\" printable=\"1\"/>\n"
+                        "transform=\"1 0 0 0 1 0 0 0 1 ${cube.x} ${cube.y} ${cube.size / 2}\" printable=\"1\"/>\n"
                 )
+                val own = cube.settings.entries.joinToString("") { (key, value) -> "    <metadata key=\"$key\" value=\"$value\"/>\n" }
                 settings.append(
                     """  <object id="$objectId">
-    <metadata key="name" value="cube${size.toInt()}"/>
-    <metadata key="extruder" value="${i + 1}"/>
-    <part id="$meshId" subtype="normal_part">
-      <metadata key="name" value="cube${size.toInt()}"/>
+    <metadata key="name" value="${cube.name}"/>
+    <metadata key="extruder" value="${cube.filament}"/>
+$own    <part id="$meshId" subtype="normal_part">
+      <metadata key="name" value="${cube.name}"/>
       <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
     </part>
   </object>
 """
                 )
-                plates.append(
-                    """  <plate>
-    <metadata key="plater_id" value="${i + 1}"/>
-    <metadata key="plater_name" value="${if (i == 0) "first" else "second"}"/>
-    <metadata key="locked" value="false"/>
-    <model_instance>
-      <metadata key="object_id" value="$objectId"/>
+            }
+            for ((p, name) in plateNames.withIndex()) {
+                val instances = cubes.withIndex().filter { it.value.plate == p + 1 }.joinToString("") { (i, _) ->
+                    """    <model_instance>
+      <metadata key="object_id" value="${2 * i + 2}"/>
       <metadata key="instance_id" value="0"/>
       <metadata key="identify_id" value="${100 + i}"/>
     </model_instance>
-  </plate>
+"""
+                }
+                plates.append(
+                    """  <plate>
+    <metadata key="plater_id" value="${p + 1}"/>
+    <metadata key="plater_name" value="$name"/>
+    <metadata key="locked" value="false"/>
+$instances  </plate>
 """
                 )
             }
@@ -133,29 +223,7 @@ $build </build>
                     "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n$relations</Relationships>\n",
             )
             entry("Metadata/model_settings.config", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n$settings$plates</config>\n")
-            entry(
-                "Metadata/project_settings.config",
-                """{
-    "from": "project",
-    "name": "project_settings",
-    "version": "02.09.02.65",
-    "printer_settings_id": "Bambu Lab H2D 0.4 nozzle",
-    "printer_model": "Bambu Lab H2D",
-    "printer_variant": "0.4",
-    "print_settings_id": "0.16mm Standard @BBL H2D",
-    "layer_height": "0.16",
-    "filament_settings_id": ["Bambu PLA Basic @BBL H2D", "Bambu PETG HF @BBL H2D 0.4 nozzle"],
-    "filament_colour": ["#FF8000", "#0080FF"],
-    "filament_type": ["PLA", "PETG"],
-    "filament_map": ["2", "1"],
-    "nozzle_diameter": ["0.4", "0.4"],
-    "printable_area": ["0x0", "${PLATE_WIDTH.toInt()}x0", "${PLATE_WIDTH.toInt()}x${PLATE_DEPTH.toInt()}", "0x${PLATE_DEPTH.toInt()}"],
-    "printable_height": "325",
-    "sparse_infill_density": "30%",
-    "different_settings_to_system": ["sparse_infill_density", "", "", ""]
-}
-""",
-            )
+            entry("Metadata/project_settings.config", projectSettings)
         }
     }
 

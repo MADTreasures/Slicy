@@ -47,9 +47,12 @@ class EngineSession internal constructor() {
     /**
      * Selects another printer preset and takes the project along: the process of the same name (or else of the same
      * layer height), for every filament the preset of the same material, the changed settings that still apply, the
-     * colours and the objects. Filaments of the main nozzle stay on the main nozzle. Objects that are not on the new
-     * plate anymore are put back onto it (the layout is centred or, if that is not enough, arranged anew); what fits
-     * nowhere lies beside the plate, see [Scene.allInside]. The result of the last slice is dropped.
+     * colours and the objects. Filaments of the main nozzle stay on the main nozzle. With another nozzle size the
+     * settings that depend on it (layer heights, line widths) are dropped from the process and from objects, parts and
+     * height ranges. Objects that are not on the new plate anymore, or not where their nozzles reach, are put back
+     * onto it (the layout is centred or, if that is not enough, arranged anew); what fits nowhere lies beside the
+     * plate, see [Scene.allInside]. An object that is only too tall stays where it is. The result of the last slice
+     * is dropped.
      */
     fun selectPrinter(name: String) = NativeEngine.nativeSelectPrinter(name)
 
@@ -64,17 +67,22 @@ class EngineSession internal constructor() {
     fun setBedType(key: String) = NativeEngine.nativeSetBedType(key)
 
     /**
-     * Kind of hotend on a nozzle (1 = left, 2 = right): "Standard", "High Flow", ...
-     * On a nozzle with a rack ([ExtruderInfo.nozzleSlots] > 1) all hotends of the rack become this kind.
+     * Kind of hotend on a nozzle (1 = left, 2 = right), one of [ExtruderInfo.nozzleTypes]: "Standard", "High Flow", ...
+     * On a nozzle with a rack ([ExtruderInfo.nozzleSlots] > 1) all hotends of the rack become this kind; "Hybrid"
+     * gives such a rack the mix of kinds that the printer comes with again. A single nozzle keeps its kind per nozzle
+     * size while the engine runs.
      */
     fun setNozzleVolumeType(extruder: Int, key: String) = NativeEngine.nativeSetNozzleVolumeType(extruder, key)
 
     /**
      * Number of hotends that a nozzle with a rack has at hand (1 .. [ExtruderInfo.nozzleSlots]). The slicer spreads
-     * the filaments of that nozzle over them. Without a call the rack counts as full. The engine remembers number and
-     * kind per printer model while it runs; with another nozzle size of that model the hotends are of that size.
-     * Where the rack belongs to the only nozzle (H3C, P3C) the number does not change the result: every filament gets
-     * a hotend of its own there, as long as nothing is known about what the printer has loaded.
+     * the filaments of that nozzle over them. Without a call the rack counts as full. The rack keeps its mix of kinds
+     * ([ExtruderInfo.nozzleKinds]): fewer hotends are taken from the kind that there are most of, more come back as
+     * the full rack has them; the current number changes nothing. The engine remembers number and kinds per printer
+     * model while it runs; with another nozzle size of that model the hotends are of that size. A kind that is not
+     * made in that size becomes "Standard": one chosen with [setNozzleVolumeType] stays so, the printer's own mix
+     * comes back at a size where it is made. Where the rack belongs to the only nozzle (H3C, P3C) the number does not
+     * change the result: the slicer does not limit the hotends of such a rack.
      */
     fun setNozzleCount(extruder: Int, count: Int) = NativeEngine.nativeSetNozzleCount(extruder, count)
 
@@ -114,7 +122,12 @@ class EngineSession internal constructor() {
     fun openFile(file: File, progress: ProgressListener? = null): ImportInfo =
         ImportInfo.parse(NativeEngine.nativeOpenFile(file.absolutePath, progress?.let(::safe)))
 
-    /** Puts the file read by [openFile] onto the plate. */
+    /**
+     * Puts the file read by [openFile] onto the plate. The objects of a project keep their layout where it suits the
+     * selected printer (on the plate, where their nozzles reach, clear of the places the printer needs for itself),
+     * otherwise they are arranged anew. Objects of a project for another nozzle size lose their own layer heights and
+     * line widths.
+     */
     fun importPending(options: ImportOptions = ImportOptions()): Scene = Scene.parse(NativeEngine.nativeImportPending(options.toJson()))
 
     fun discardPending() = NativeEngine.nativeDiscardPending()
@@ -160,7 +173,9 @@ class EngineSession internal constructor() {
 
     /**
      * Slices the plate and writes the print file. Throws [EngineException] with the code
-     * [EngineException.CANCELED] if [SlicerEngine.cancel] was called meanwhile.
+     * [EngineException.CANCELED] if [SlicerEngine.cancel] was called meanwhile, and with
+     * [EngineException.VALIDATION] for what Bambu Studio refuses as well, e.g. a filament that no hotend of its
+     * nozzle can print ("The right nozzle can not print Bambu TPU 85A.").
      */
     fun slice(output: File, progress: ProgressListener? = null): SliceResult {
         output.parentFile?.mkdirs()

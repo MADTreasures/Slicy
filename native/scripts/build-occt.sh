@@ -7,8 +7,8 @@
 #
 # Only the toolkits the STEP import needs are built, and nothing of what OCCT can use
 # besides (X11, OpenGL, FreeType, fontconfig, Tcl/Tk, TBB, FreeImage, VTK, FFmpeg,
-# RapidJSON ...): the libraries depend on the C and C++ runtime only, on Android also on
-# liblog.
+# RapidJSON ...): the libraries depend on the C and C++ runtime only (with libdl), on Android
+# also on liblog.
 #
 # The sources are cloned from the official repository, checked against the pinned commit and
 # patched with
@@ -16,24 +16,32 @@
 #     tree, so native/scripts/fetch-sources.sh has to be run before), and
 #   * the patches in native/scripts/occt/ (README.md there says what they do and why).
 #
+# A build is checked before it is installed (native/scripts/occt/check-symbols.sh): no object
+# file may refer to a network function, and on Android the libraries may need nothing from
+# outside that native/scripts/occt/android-imports.txt does not list. A build that fails a
+# check is not installed.
+#
 # Results:
 #   native/.work/src/OCCT              the patched sources (about 350 MB)
 #   native/.work/host/occt             headers, libraries, CMake package for the PC
 #   native/.work/android/<abi>/occt    the same for Android
 # Each of the two takes about 210 MB, its build directory (build/occt beside it) 400 MB.
 # A first build takes about 20 minutes with two jobs. A finished build is recognised and not
-# repeated; the script then only prints how to use it.
+# repeated; the script then only prints how to use it. Runs for the PC and for Android may go
+# on at the same time; a run waits for another one that builds for the same platform.
 #
 # Environment:
 #   JOBS                              parallel compile jobs (default 2); about 4100 files
 #   OCCT_URL                          clone from another location, e.g. a local mirror
 #                                     (a directory has to be given with its absolute path)
+#   CC / CXX                          C / C++ compiler for the PC (default cc / c++)
 #   ANDROID_HOME / ANDROID_NDK_HOME   Android SDK / NDK location (android)
 #   SLICY_ANDROID_API                 minimum Android API level (android, default 28)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${SLICY_WORK_DIR:-$ROOT/.work}"
+case "$WORK" in /*) ;; *) WORK="$PWD/$WORK" ;; esac
 JOBS="${JOBS:-2}"
 
 TAG="V7_6_0"
@@ -73,8 +81,14 @@ case "$TARGET" in
         PREFIX="$WORK/host/occt"
         BUILD="$WORK/host/build/occt"
         NM="nm"
+        AR="ar"
+        TEST_CC=("${CC:-cc}")
+        # The C library of a PC differs from one distribution to the next: no list of imports,
+        # only the check for network functions.
+        IMPORTS="-"
         SYSTEM_LIBS="-pthread -ldl"
         SYSTEM_LIBS_CMAKE="Threads::Threads \${CMAKE_DL_LIBS}"
+        STATIC_NOTE=""
         TARGET_KEY="host $("${CXX:-c++}" --version | sed -n 1p)"
         # separate sections let the linker drop what a program does not use (--gc-sections)
         PLATFORM_ARGS=(
@@ -89,7 +103,8 @@ case "$TARGET" in
         SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}"
         NDK="${ANDROID_NDK_HOME:-$SDK/ndk/28.2.13676358}"
         case "$ABI" in
-            arm64-v8a | x86_64) ;;
+            arm64-v8a) TRIPLE="aarch64-linux-android" ;;
+            x86_64) TRIPLE="x86_64-linux-android" ;;
             *) echo "Unsupported ABI: $ABI (supported: arm64-v8a, x86_64)" >&2; exit 1 ;;
         esac
         TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
@@ -100,9 +115,14 @@ case "$TARGET" in
         PREFIX="$WORK/android/$ABI/occt"
         BUILD="$WORK/android/$ABI/build/occt"
         NM="$TOOLCHAIN/bin/llvm-nm"
-        # libdl is linked by the compiler driver, except into static executables
-        SYSTEM_LIBS="-llog"
-        SYSTEM_LIBS_CMAKE="log"
+        AR="$TOOLCHAIN/bin/llvm-ar"
+        TEST_CC=("$TOOLCHAIN/bin/clang" "--target=$TRIPLE$API")
+        IMPORTS="$ROOT/scripts/occt/android-imports.txt"
+        SYSTEM_LIBS="-llog -ldl"
+        SYSTEM_LIBS_CMAKE="log \${CMAKE_DL_LIBS}"
+        STATIC_NOTE="A static executable (-static, as slicy_cli is linked) cannot have log: the NDK has no
+static liblog. Leave it out, keep dl, and give the program a stand-in for __android_log_write
+(the engine has one: native/src/cli/android_log_stub.c)."
         TARGET_KEY="android $ABI api $API ndk $(sed -n 's/^Pkg.Revision *= *//p' "$NDK/source.properties")"
         # the same settings as for the other libraries of the engine (build-android-deps.sh)
         PLATFORM_ARGS=(
@@ -127,9 +147,15 @@ if ! echo "$BBS_PATCH_SHA256  $BBS_PATCH" | sha256sum -c --status; then
     echo "       Check what changed and adjust BBS_PATCH_SHA256 (and the build options)." >&2
     exit 1
 fi
+shopt -s nullglob
 PATCHES=("$BBS_PATCH" "$ROOT"/scripts/occt/*.patch)
+shopt -u nullglob
 PATCH_KEY="$(cat "${PATCHES[@]}" | sha256sum | cut -d ' ' -f 1)"
-KEY="occt $COMMIT, patches $PATCH_KEY, $TARGET_KEY, recipe $RECIPE"
+BUILD_KEY="occt $COMMIT, patches $PATCH_KEY, $TARGET_KEY, recipe $RECIPE"
+# a change of the checks has an installed build checked again
+CHECKS=("$ROOT/scripts/occt/check-symbols.sh" "$ROOT/scripts/occt/test-check-symbols.sh")
+[ "$IMPORTS" = "-" ] || CHECKS+=("$IMPORTS")
+KEY="$BUILD_KEY, checks $(cat "${CHECKS[@]}" | sha256sum | cut -d ' ' -f 1)"
 
 how_to_use() {
     cat << EOF
@@ -145,14 +171,37 @@ With CMake: -DOpenCASCADE_DIR=$PREFIX/lib/cmake/opencascade, then
   target_link_libraries(<target> $LINK_ORDER $SYSTEM_LIBS_CMAKE)
 The package's targets know nothing of each other and OpenCASCADE_LIBRARIES is not sorted:
 link the libraries in the order given here, each one before those it depends on.
+OCCT was compiled with OCC_CONVERT_SIGNALS defined, which changes inline code in its headers;
+find_package() defines it for the targets of the calling directory, in Release builds only.
 
 Without CMake:
-  -I$PREFIX/include/opencascade
+  -I$PREFIX/include/opencascade -DOCC_CONVERT_SIGNALS
   -L$PREFIX/lib $(printf -- '-l%s ' $LINK_ORDER)$SYSTEM_LIBS
 EOF
+    if [ -n "$STATIC_NOTE" ]; then
+        printf '%s\n' "$STATIC_NOTE"
+    fi
 }
 
-if [ -f "$PREFIX/.built" ] && [ "$(cat "$PREFIX/.built")" = "$KEY" ]; then
+is_built() { [ -f "$PREFIX/.built" ] && [ "$(cat "$PREFIX/.built")" = "$KEY" ]; }
+if is_built; then
+    echo "OCCT is already built."
+    how_to_use
+    exit 0
+fi
+
+# Runs for one platform share its build directory and installation, runs for all platforms
+# the sources: only one at a time may use the former or prepare the latter.
+wait_for() { # <file descriptor of a lock file> <what for>
+    if command -v flock > /dev/null 2>&1 && ! flock -n "$1"; then
+        echo "Waiting for another run of this script ($2) ..."
+        flock "$1"
+    fi
+}
+mkdir -p "$(dirname "$BUILD")" "$WORK/src"
+exec 9> "$BUILD.lock"
+wait_for 9 "$TARGET_KEY"
+if is_built; then
     echo "OCCT is already built."
     how_to_use
     exit 0
@@ -161,13 +210,14 @@ fi
 # ---------------------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------------------
+exec 8> "$WORK/src/OCCT.lock"
+wait_for 8 "the OCCT sources"
 if [ ! -d "$SRC/.git" ]; then
     if [ -e "$SRC" ]; then
         echo "error: $SRC exists but is not a git checkout. Remove it and run this script again." >&2
         exit 1
     fi
     log "Cloning OCCT $TAG"
-    mkdir -p "$(dirname "$SRC")"
     (
         cd "$(dirname "$SRC")"
         # git takes an address for a local path if there is one of that name, as there would
@@ -186,20 +236,38 @@ if [ "$HEAD_COMMIT" != "$COMMIT" ]; then
     exit 1
 fi
 
-# The patches are applied once; which ones is remembered next to the checkout's git data.
+# What the checkout looks like: the files that differ from the commit, and their contents.
+tree_state() {
+    local entry
+    git -C "$SRC" status --porcelain=v1 -z --untracked-files=all --no-renames \
+        | while IFS= read -r -d '' entry; do
+            printf '%s\n' "$entry"
+            if [ -f "$SRC/${entry:3}" ]; then sha256sum < "$SRC/${entry:3}"; fi
+        done | sha256sum | cut -d ' ' -f 1
+}
+
+# The patches are applied once. Which ones, and what the checkout looked like afterwards, is
+# kept next to its git data; a checkout that no longer looks like that is not built from.
 PATCH_STAMP="$SRC/.git/slicy-patches"
-if [ "$(cat "$PATCH_STAMP" 2> /dev/null)" != "$PATCH_KEY" ]; then
+if [ "$(sed -n 1p "$PATCH_STAMP" 2> /dev/null)" != "$PATCH_KEY" ]; then
     if [ -n "$(git -C "$SRC" status --porcelain)" ]; then
-        echo "error: $SRC has changes other than the current patches." >&2
-        echo "       Remove the directory and run this script again." >&2
+        echo "error: $SRC has changes other than the current patches (were the patches" >&2
+        echo "       changed?). Remove the directory and run this script again (once no other" >&2
+        echo "       run of this script builds from it)." >&2
         exit 1
     fi
     for patch in "${PATCHES[@]}"; do
         git -C "$SRC" apply --whitespace=nowarn "$patch"
         echo "Applied: $(basename "$patch")"
     done
-    echo "$PATCH_KEY" > "$PATCH_STAMP"
+    printf '%s\n%s\n' "$PATCH_KEY" "$(tree_state)" > "$PATCH_STAMP"
+elif [ "$(sed -n 2p "$PATCH_STAMP")" != "$(tree_state)" ]; then
+    echo "error: $SRC is not as the patches left it: a patch was undone, or files were" >&2
+    echo "       changed or added. Remove the directory and run this script again (once no" >&2
+    echo "       other run of this script builds from it)." >&2
+    exit 1
 fi
+exec 8>&-
 
 # ---------------------------------------------------------------------------------------
 # Build
@@ -210,17 +278,19 @@ if command -v ccache > /dev/null 2>&1; then
 fi
 
 # a build directory made with other settings is of no use
-if [ "$(cat "$BUILD/.slicy-key" 2> /dev/null)" != "$KEY" ]; then
+if [ "$(cat "$BUILD/.slicy-key" 2> /dev/null)" != "$BUILD_KEY" ]; then
     rm -rf "$BUILD"
 fi
 mkdir -p "$BUILD"
-echo "$KEY" > "$BUILD/.slicy-key"
+echo "$BUILD_KEY" > "$BUILD/.slicy-key"
 
 log "Configuring OCCT ($TARGET_KEY)"
 # Every module is switched off; BUILD_ADDITIONAL_TOOLKITS then selects single toolkits.
 # OCCT_NO_PLUGINS and -fPIC come from OCCT's own build files for static libraries.
 # The package registry in the home directory is not written to: a build tree registered
 # there could be picked up by a later find_package(OpenCASCADE) for the other platform.
+# BUILD_RELEASE_DISABLE_EXCEPTIONS stays at its default, ON, as in Bambu Studio's build: the
+# range checks of OCCT's classes are compiled out (No_Exception); occt/README.md says more.
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_LIBRARY_TYPE=Static \
@@ -258,44 +328,57 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
 log "Building OCCT with $JOBS jobs (log: $BUILD.build.log)"
 cmake --build "$BUILD" -j "$JOBS" > "$BUILD.build.log" 2>&1 || { tail -n 60 "$BUILD.build.log"; exit 1; }
 
-log "Installing into $PREFIX"
-rm -rf "$PREFIX"
-cmake --install "$BUILD" > "$BUILD.install.log" 2>&1 || { tail -n 40 "$BUILD.install.log"; exit 1; }
-# Bambu Studio's patch takes the licence texts out of the installation; they belong to it.
-mkdir -p "$PREFIX/share/doc/opencascade"
-cp "$SRC/LICENSE_LGPL_21.txt" "$SRC/OCCT_LGPL_EXCEPTION.txt" "$PREFIX/share/doc/opencascade/"
-
 # ---------------------------------------------------------------------------------------
-# Checks
+# Checks, on the libraries in the build directory: a build that fails them is not installed
 # ---------------------------------------------------------------------------------------
-BUILT="$(cd "$PREFIX/lib" && ls libTK*.a | sed 's/^lib//; s/\.a$//' | sort | tr '\n' ' ')"
+log "Checking the libraries"
+LIBS="$BUILD/lib/occt" # where Bambu Studio's patch has the build put them
+not_installed() {
+    echo "Nothing was installed; $PREFIX was left as it was." >&2
+    exit 1
+}
+# the toolkits of the libraries in a directory, sorted, on one line
+lib_names() { { ls "$1" 2> /dev/null || true; } | sed -n 's/^lib\(TK.*\)\.a$/\1/p' | sort | tr '\n' ' '; }
+BUILT="$(lib_names "$LIBS")"
 WANTED="$(printf '%s\n' $LINK_ORDER | sort | tr '\n' ' ')"
 if [ "$BUILT" != "$WANTED" ]; then
-    echo "error: the libraries in $PREFIX/lib are not the ones of LINK_ORDER:" >&2
+    echo "error: the libraries built are not the ones of LINK_ORDER:" >&2
     echo "       built:    $BUILT" >&2
     echo "       expected: $WANTED" >&2
-    exit 1
+    not_installed
 fi
+# The engine must not refer to any network function, so nothing in these libraries may either,
+# whether or not the linker would drop it. The check is tried on planted objects first.
+if ! "$ROOT/scripts/occt/test-check-symbols.sh" "$NM" "$AR" "${TEST_CC[@]}" > "$BUILD.check-test.log" 2>&1; then
+    cat "$BUILD.check-test.log" >&2
+    echo "error: the check of the libraries does not work with this toolchain" >&2
+    not_installed
+fi
+"$ROOT/scripts/occt/check-symbols.sh" "$NM" "$BUILD" "$IMPORTS" "$LIBS"/libTK*.a || not_installed
+echo "No network functions; $(wc -l < "$BUILD.imports.txt") names needed from outside ($BUILD.imports.txt)."
 
-# The engine must not refer to any network function. Nothing in these libraries may either,
-# whether or not the linker would drop it: sockets, name service, interfaces, host name.
-NETWORK='socket|socketpair|connect|bind|listen|accept4?|send|sendto|sendmsg|sendmmsg|recv|recvfrom|recvmsg|recvmmsg'
-NETWORK="$NETWORK|getsockopt|setsockopt|getsockname|getpeername|shutdown|getaddrinfo|freeaddrinfo|getnameinfo"
-NETWORK="$NETWORK|gethostby.*|getnetby.*|getservby.*|getprotoby.*|inet_.*|getifaddrs|freeifaddrs|if_.*|res_.*|dn_.*"
-NETWORK="$NETWORK|gethostname|sethostname|getdomainname|setdomainname"
-"$NM" -A --undefined-only "$PREFIX"/lib/libTK*.a > "$BUILD.undefined.txt" 2> "$BUILD.nm.log" \
-    || { tail -n 20 "$BUILD.nm.log"; exit 1; }
-if ! grep -q ' U memcpy$' "$BUILD.undefined.txt"; then
-    echo "error: could not list the symbols of the libraries (see $BUILD.nm.log)" >&2
+# ---------------------------------------------------------------------------------------
+# Installation
+# ---------------------------------------------------------------------------------------
+# OCCT's installation writes part of the CMake package by absolute path, so it cannot be put
+# together elsewhere first (DESTDIR) and moved. It goes straight into the prefix; a prefix
+# that does not end up with exactly the checked libraries is removed.
+log "Installing into $PREFIX"
+failed_install() {
+    rm -rf "$PREFIX"
+    echo "error: the installation failed and was removed ($1)" >&2
     exit 1
-fi
-FOUND="$(awk -v re="^($NETWORK)\$" '$NF ~ re' "$BUILD.undefined.txt")"
-if [ -n "$FOUND" ]; then
-    echo "error: network functions are referred to:" >&2
-    echo "$FOUND" >&2
-    exit 1
-fi
-
+}
+rm -rf "$PREFIX"
+cmake --install "$BUILD" > "$BUILD.install.log" 2>&1 || { tail -n 40 "$BUILD.install.log"; failed_install "$BUILD.install.log"; }
+# Bambu Studio's patch takes the licence texts out of the installation; they belong to it.
+mkdir -p "$PREFIX/share/doc/opencascade" \
+    && cp "$SRC/LICENSE_LGPL_21.txt" "$SRC/OCCT_LGPL_EXCEPTION.txt" "$PREFIX/share/doc/opencascade/" \
+    || failed_install "the licence texts could not be copied"
+[ "$(lib_names "$PREFIX/lib")" = "$BUILT" ] || failed_install "other libraries than the ones built"
+for lib in "$LIBS"/libTK*.a; do
+    cmp -s "$lib" "$PREFIX/lib/${lib##*/}" || failed_install "${lib##*/} is not the library checked"
+done
 echo "$KEY" > "$PREFIX/.built"
 log "Done"
 how_to_use

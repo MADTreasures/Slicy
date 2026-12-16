@@ -226,37 +226,12 @@ std::string nozzle_kind_name(NozzleVolumeType type)
     return int(type) >= 0 && size_t(type) < names.size() ? names[size_t(type)] : std::string("Standard");
 }
 
-// Hotends of a rack after one more (`add`) or one less: hotends are taken from the kind that there are most of,
-// standard ones last; they are added of the kind that the full rack (`full`) lacks most, standard ones first.
-void change_rack_count(std::map<NozzleVolumeType, int> &counts, const std::map<NozzleVolumeType, int> &full, bool add)
+// One hotend less in a rack: it goes from the kind that there are most of; of two kinds with as many, the
+// standard one stays.
+void remove_one_hotend(std::map<NozzleVolumeType, int> &counts)
 {
-    auto count_of = [](const std::map<NozzleVolumeType, int> &map, NozzleVolumeType type) {
-        const auto it = map.find(type);
-        return it == map.end() ? 0 : it->second;
-    };
     std::optional<NozzleVolumeType> pick;
-    if (add) {
-        int lack = 0;
-        for (const auto &[type, wanted] : full) { // standard first: it wins a tie
-            const int missing = wanted - count_of(counts, type);
-            if (missing > lack) {
-                lack = missing;
-                pick = type;
-            }
-        }
-        if (!pick) {
-            // the rack is as full as it was meant to be in every kind: more of the kind that it holds most of
-            int most = 0;
-            for (const auto &[type, count] : counts)
-                if (count > most) {
-                    most = count;
-                    pick = type;
-                }
-        }
-        ++counts[pick.value_or(nvtStandard)];
-        return;
-    }
-    int most = 0;
+    int                             most = 0;
     for (const auto &[type, count] : counts)
         if (count > most || (count == most && count > 0 && pick == nvtStandard)) {
             most = count;
@@ -497,7 +472,8 @@ void Engine::initialize(const InitOptions &options)
     if (const fs::path ids = resources / "printer_ids.json"; fs::exists(ids)) {
         try {
             std::ifstream in(ids.string());
-            for (const auto &[model, entry] : json::parse(in).items()) {
+            const json    table = json::parse(in);
+            for (const auto &[model, entry] : table.items()) {
                 p->model_ids[model]       = entry.value("model_ids", std::vector<std::string>());
                 p->serial_prefixes[model] = entry.value("serial_prefixes", std::vector<std::string>());
             }
@@ -693,43 +669,50 @@ void Engine::Impl::fit_nozzle_rack()
         return;
     // The engine lets a rack keep the hotends that were put into it when the nozzle size of the printer changes,
     // and then finds none to print with; it also keeps one kind for a single nozzle of such a printer across all
-    // sizes. Here a printer has one nozzle size: the hotends of a rack take it and keep their number and kind, a
-    // kind that is not made in that size becomes standard. A single nozzle has the kind that the user chose for
-    // this size, or else the printer's default, as on printers without a rack.
+    // sizes. Here a printer has one nozzle size at a time: a rack holds hotends of that size, as many and of the
+    // kinds that the user chose, and a single nozzle has the kind that the user chose for this size, or else the
+    // printer's default, as on printers without a rack.
     NozzleInventory  &inventory = bundle->nozzle_inventory;
     const std::string diameter  = format_diameter_to_str(string_to_double_decimal_point(printer_config().opt_string("printer_variant")));
     RackChoice       &choice    = rack_choices[printer_config().opt_string("printer_model")];
     for (int extruder = 0; extruder < inventory.extruder_count(); ++extruder) {
-        ExtruderSlots slots   = inventory.slots(extruder);
-        bool          changed = false;
-        if (slots.size() > 1) {
-            for (NozzleSlot &slot : slots) {
-                if (slot.empty())
-                    continue;
-                if (slot.diameter != diameter) {
-                    slot.diameter = diameter;
-                    changed       = true;
+        const ExtruderSlots &current = inventory.slots(extruder);
+        ExtruderSlots        slots;
+        if (current.size() > 1) {
+            if (auto kind = choice.rack_kind.find(extruder); kind != choice.rack_kind.end() && !nozzle_variant_exists(diameter, kind->second))
+                kind->second = nvtStandard; // not made in this size: the rack holds standard hotends now, and keeps them
+            std::map<NozzleVolumeType, int> counts = chosen_rack(extruder);
+            // First every hotend into a slot that the printer profile has for its kind (the TPU285 hotend of the H3C
+            // has its own place), then the others into the free slots from the front.
+            const std::vector<NozzleVolumeType> defaults = default_slot_kinds(extruder);
+            slots.resize(defaults.size());
+            for (size_t slot = 0; slot < defaults.size(); ++slot)
+                if (auto it = counts.find(defaults[slot]); it != counts.end() && it->second > 0) {
+                    slots[slot] = {diameter, defaults[slot], NozzleSlotStatus::Normal};
+                    --it->second;
                 }
-                if (!nozzle_variant_exists(diameter, slot.volume_type)) {
-                    slot.volume_type = nvtStandard;
-                    changed          = true;
+            size_t next = 0;
+            for (auto &[kind, count] : counts)
+                for (; count > 0; --count) {
+                    while (next < slots.size() && !slots[next].empty())
+                        ++next;
+                    if (next == slots.size())
+                        break;
+                    slots[next] = {diameter, kind, NozzleSlotStatus::Normal};
                 }
-            }
-            if (const auto kind = choice.rack_kind.find(extruder); kind != choice.rack_kind.end() && !nozzle_variant_exists(diameter, kind->second))
-                choice.rack_kind.erase(kind); // the rack holds standard hotends now
         } else {
             const auto       chosen = choice.single_kind.find({diameter, extruder});
             NozzleVolumeType kind   = chosen != choice.single_kind.end() ? chosen->second : get_default_nozzle_volume_type(printer_config(), extruder, 0);
             if (!nozzle_variant_exists(diameter, kind))
                 kind = nvtStandard;
-            if (slots.empty())
-                slots.resize(1);
-            if (slots.front().empty() || slots.front().diameter != diameter || slots.front().volume_type != kind) {
-                slots.front() = {diameter, kind, NozzleSlotStatus::Normal};
-                changed       = true;
-            }
+            slots.push_back({diameter, kind, NozzleSlotStatus::Normal});
         }
-        if (changed)
+        // Only a change is written: what the profile gives by itself stays the profile's.
+        bool same = slots.size() == current.size();
+        for (size_t i = 0; same && i < slots.size(); ++i)
+            same = slots[i].empty() ? current[i].empty() :
+                                      !current[i].empty() && slots[i].diameter == current[i].diameter && slots[i].volume_type == current[i].volume_type;
+        if (!same)
             inventory.user_set_slots(extruder, std::move(slots));
     }
 }
@@ -743,29 +726,30 @@ std::vector<NozzleVolumeType> Engine::Impl::default_slot_kinds(int extruder) con
     return kinds;
 }
 
-void Engine::Impl::set_rack(int extruder, std::map<NozzleVolumeType, int> counts)
+std::map<NozzleVolumeType, int> Engine::Impl::chosen_rack(int extruder) const
 {
-    NozzleInventory                    &inventory = bundle->nozzle_inventory;
-    const std::string                   diameter  = format_diameter_to_str(string_to_double_decimal_point(printer_config().opt_string("printer_variant")));
-    const std::vector<NozzleVolumeType> defaults  = default_slot_kinds(extruder);
-    ExtruderSlots                       slots(defaults.size());
-    // First every hotend into a slot that the printer profile has for its kind (the TPU285 hotend of the H3C has
-    // its own place), then the others into the free slots from the front.
-    for (size_t slot = 0; slot < defaults.size(); ++slot)
-        if (auto it = counts.find(defaults[slot]); it != counts.end() && it->second > 0) {
-            slots[slot] = {diameter, defaults[slot], NozzleSlotStatus::Normal};
-            --it->second;
-        }
-    size_t next = 0;
-    for (auto &[kind, count] : counts)
-        for (; count > 0; --count) {
-            while (next < slots.size() && !slots[next].empty())
-                ++next;
-            if (next == slots.size())
-                break;
-            slots[next] = {diameter, kind, NozzleSlotStatus::Normal};
-        }
-    inventory.user_set_slots(extruder, std::move(slots));
+    const std::string                   diameter = format_diameter_to_str(string_to_double_decimal_point(printer_config().opt_string("printer_variant")));
+    const std::vector<NozzleVolumeType> defaults = default_slot_kinds(extruder);
+    const int                           slots    = int(defaults.size());
+    auto made = [&diameter](NozzleVolumeType kind) { return nozzle_variant_exists(diameter, kind) ? kind : nvtStandard; };
+    // the full rack: all of the kind that the user chose, or else as the printer comes
+    std::map<NozzleVolumeType, int> full;
+    int                             count  = slots;
+    const auto                      choice = rack_choices.find(printer_config().opt_string("printer_model"));
+    if (choice != rack_choices.end()) {
+        if (const auto kind = choice->second.rack_kind.find(extruder); kind != choice->second.rack_kind.end())
+            full[made(kind->second)] = slots;
+        if (const auto number = choice->second.rack_count.find(extruder); number != choice->second.rack_count.end())
+            count = std::clamp(number->second, 1, slots);
+    }
+    if (full.empty())
+        for (NozzleVolumeType kind : defaults)
+            ++full[made(kind)];
+    // fewer hotends at hand: those of the kind that there are most of go first, so a single special one stays
+    std::map<NozzleVolumeType, int> counts = full;
+    for (int total = slots; total > count; --total)
+        remove_one_hotend(counts);
+    return counts;
 }
 
 void Engine::Impl::after_printer_change()
@@ -872,7 +856,7 @@ DynamicPrintConfig Engine::Impl::build_print_config() const
     if (extruder_count() > 1 || has_nozzle_rack()) {
         // Several nozzles: the slicer has to know which one prints which filament, and with which kind of hotend.
         const std::vector<int> maps    = filament_map();
-        const std::vector<int> volumes = filament_volume_types(maps);
+        const std::vector<int> volumes = filament_volume_types();
         config = bundle->full_config(false, maps, volumes);
         // The app always tells the slicer which nozzle prints which filament. The hotends of a rack are
         // distributed by the slicer among the filaments of their extruder.
@@ -889,7 +873,7 @@ DynamicPrintConfig Engine::Impl::build_flat_config() const
     DynamicPrintConfig config;
     if (extruder_count() > 1 || has_nozzle_rack()) {
         const std::vector<int> maps    = filament_map();
-        const std::vector<int> volumes = filament_volume_types(maps);
+        const std::vector<int> volumes = filament_volume_types();
         config = bundle->full_config(true, maps, volumes);
     } else {
         config = bundle->full_config(true);
@@ -979,7 +963,7 @@ void Engine::Impl::change_printer(const std::string &preset_name)
     // another one now. The same holds for what objects of a project file change for themselves.
     const bool same_nozzle = std::abs(first_nozzle_diameter(printer_config()) - old_nozzle) < 1e-6;
     if (!same_nozzle)
-        drop_nozzle_bound_object_settings();
+        drop_nozzle_bound_object_settings(model.objects);
     for (const auto &[key, value] : process_changes) {
         if (!same_nozzle && bound_to_nozzle_size(key)) {
             // (the value of the preset, also where the preset itself could stay)
@@ -1028,9 +1012,9 @@ void Engine::Impl::change_printer(const std::string &preset_name)
     invalidate_slice();
 }
 
-void Engine::Impl::drop_nozzle_bound_object_settings()
+void Engine::Impl::drop_nozzle_bound_object_settings(const std::vector<ModelObject *> &objects)
 {
-    for (ModelObject *obj : model.objects) {
+    for (ModelObject *obj : objects) {
         drop_nozzle_bound(obj->config);
         for (ModelVolume *volume : obj->volumes)
             drop_nozzle_bound(volume->config);
@@ -1110,22 +1094,11 @@ void Engine::set_nozzle_volume_type(int extruder, const std::string &volume_type
     Impl::RackChoice &choice   = p->rack_choices[p->printer_config().opt_string("printer_model")];
     if (rack) {
         // All hotends of the rack become this kind, as many as there are; or the printer's own mix again.
-        const int                       count = std::max(1, inventory.count(extruder - 1));
-        std::map<NozzleVolumeType, int> counts;
-        if (type == nvtHybrid) {
+        if (type == nvtHybrid)
             choice.rack_kind.erase(extruder - 1);
-            int total = 0;
-            for (NozzleVolumeType kind : p->default_slot_kinds(extruder - 1)) {
-                ++counts[kind];
-                ++total;
-            }
-            for (; total > count; --total)
-                change_rack_count(counts, {}, false);
-        } else {
+        else
             choice.rack_kind[extruder - 1] = type;
-            counts[type]                   = count;
-        }
-        p->set_rack(extruder - 1, std::move(counts));
+        p->fit_nozzle_rack();
     } else {
         // On a printer with a rack the engine would keep this kind for every nozzle size; it is remembered per size
         // here, as the engine does on printers without a rack.
@@ -1149,26 +1122,13 @@ void Engine::set_nozzle_count(int extruder, int count)
         throw Error("This extruder has no nozzle rack");
     if (count < 1 || count > slots)
         throw Error("Invalid number of nozzles: " + std::to_string(count));
-    // The rack keeps its mix of kinds: hotends go from the kind that there are most of (so a single TPU285 hotend
-    // stays), and come back as the full rack has them (the kind the user chose, or else the printer's own mix).
-    std::map<NozzleVolumeType, int> counts = inventory.counts(extruder - 1);
-    int                             total  = 0;
-    for (const auto &[kind, n] : counts)
-        total += n;
-    if (total == count)
-        return;
-    std::map<NozzleVolumeType, int> full;
-    const Impl::RackChoice         &choice = p->rack_choices[p->printer_config().opt_string("printer_model")];
-    if (const auto kind = choice.rack_kind.find(extruder - 1); kind != choice.rack_kind.end())
-        full[kind->second] = slots;
+    // The rack keeps its mix of kinds (see chosen_rack()).
+    Impl::RackChoice &choice = p->rack_choices[p->printer_config().opt_string("printer_model")];
+    if (count == slots)
+        choice.rack_count.erase(extruder - 1);
     else
-        for (NozzleVolumeType kind : p->default_slot_kinds(extruder - 1))
-            ++full[kind];
-    for (; total < count; ++total)
-        change_rack_count(counts, full, true);
-    for (; total > count; --total)
-        change_rack_count(counts, full, false);
-    p->set_rack(extruder - 1, std::move(counts));
+        choice.rack_count[extruder - 1] = count;
+    p->fit_nozzle_rack();
     p->bundle->update_compatible(PresetSelectCompatibleType::Never);
     p->sync_filament_selection();
     p->recalc_flush_volumes();
