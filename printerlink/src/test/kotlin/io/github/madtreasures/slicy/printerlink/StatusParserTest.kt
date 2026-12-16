@@ -446,7 +446,42 @@ class StatusParserTest {
         assertEquals("rtsps://192.168.1.5:322/streaming/live/1", secret.rtspUrl)
         assertEquals("/streaming/live/1", secret.streamPath)
         assertEquals(CameraKind.RTSPS, secret.kind)
-        assertEquals("rtsps://192.168.1.5/x@y", CameraInfo.withoutCredentials("rtsps://192.168.1.5/x@y"))
+        // A password with '/', '?' or '#' in it ends the host part early. What is left must be
+        // host[:port] with nothing like "user:pass@" after it, so an '@' in the path is not kept
+        // either: "rtsps://h/x@y" and "rtsps://bblp:12/cd@h/s" (password "12/cd") look alike.
+        for (value in listOf(
+            "rtsps://bblp:ab#cd@192.168.1.5/s",
+            "rtsps://bblp:ab?cd@192.168.1.5/s",
+            "rtsps://bblp:ab/cd@192.168.1.5/s",
+            "rtsps://bblp:12/cd@192.168.1.5/s",
+            "rtsps://bblp:12?cd@192.168.1.5/s",
+            "rtsps://bblp:12#cd@192.168.1.5/s",
+            "rtsps://u:p@bblp:ab/s",
+            "rtsps://192.168.1.5/x@y",
+            "rtsps://192.168.1.5:322/streaming/live/1?user=u@x",
+            "rtsps://bblp:ab",
+            "rtsps://192.168.1.5:123456/s",
+            "rtsps://u:p@/s",
+            "rtsps:///s",
+            "rtsps://h/s\r\nu:p@x",
+            "rtsps://h/s\nx",
+            "rtsps://h\u0000/s",
+            "rtsps://u:p\t@h/s",
+        )) {
+            assertEquals(value, "", CameraInfo.withoutCredentials(value))
+            assertEquals(value, "", camera(value.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t").replace("\u0000", "\\u0000")).rtspUrl)
+        }
+        // what a printer reports, and other plain forms, stay as they are
+        for (value in listOf(
+            "rtsps://192.168.1.5:322/streaming/live/1",
+            "rtsp://192.168.1.5/live",
+            "rtsps://printer.local:322/streaming/live/1?x=1#y",
+            "rtsps://[fe80::1]:322/s",
+            "rtsps://192.168.1.5",
+        )) {
+            assertEquals(value, value, CameraInfo.withoutCredentials(value))
+        }
+        assertEquals("rtsps://[fe80::1]:322/s", CameraInfo.withoutCredentials("rtsps://u:p@[fe80::1]:322/s"))
         // also with spaces around it
         val spaced = camera(" rtsps://u:p@192.168.1.5:322/streaming/live/1 ")
         assertEquals("rtsps://192.168.1.5:322/streaming/live/1", spaced.rtspUrl)
@@ -801,8 +836,14 @@ class StatusParserTest {
         assertEquals("#FF0000", inlet.color)
         assertFalse(parsed.tray(249, 0)!!.loaded)
         assertNull(parsed.tray(100, 0))
-        // the nozzles are still offered their own external spool only
-        assertEquals(listOf(1, 1, 1, 1, EXTERNAL_SPOOL_RIGHT), parsed.traysForNozzle(NOZZLE_RIGHT).map { it.amsId })
+        // More than two inlets mean one extruder (Bambu Studio, DevExtruderSystem.cpp ParseV2_0),
+        // whatever the extruder list holds: every AMS feeds it, and of the inlets that are not
+        // AMS slots only the right external spool, never one of the rack.
+        assertEquals(2, parsed.nozzles.size)
+        assertEquals(1, parsed.capabilities.nozzleCount)
+        assertFalse(parsed.isDualNozzle)
+        assertEquals(listOf(0, 0, 0, 0, 1, 1, 1, 1, EXTERNAL_SPOOL_RIGHT), parsed.traysForNozzle(NOZZLE_RIGHT).map { it.amsId })
+        assertEquals(parsed.traysForNozzle(NOZZLE_RIGHT), parsed.traysForNozzle(NOZZLE_LEFT))
 
         assertTrue(status.rackSpools.isEmpty())
         assertTrue(flat().rackSpools.isEmpty())

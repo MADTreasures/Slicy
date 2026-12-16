@@ -25,6 +25,9 @@ fun slicerExtruderToNozzle(extruder: Int): Int = if (extruder == 1) NOZZLE_LEFT 
 
 fun nozzleToSlicerExtruder(nozzleId: Int): Int = if (nozzleId == NOZZLE_LEFT) 1 else 2
 
+// What a status has as capabilities when nothing gave it any (see PrinterStatus.isDualNozzle).
+private val UNREPORTED_CAPABILITIES by lazy { PrinterCapabilities.of(PrinterModels.generic()) }
+
 data class Nozzle(
     /** [NOZZLE_RIGHT] or [NOZZLE_LEFT]. */
     val id: Int,
@@ -140,7 +143,8 @@ data class CameraInfo(
     /**
      * "rtsp_url" as reported: an address, "disable", or "" if the printer reports none. A user
      * name or password in the address is left out, and anything that is not an address of the
-     * form scheme://host/path (or "disable") is reported as "".
+     * form scheme://host[:port]/path without '@' and control characters after the host (or
+     * "disable") is reported as "".
      */
     val rtspUrl: String = "",
     /** True if watching in the local network is switched off on the printer. */
@@ -165,17 +169,28 @@ data class CameraInfo(
         private val STREAM_ADDRESS = Regex("""^rtsps?://[^/?#]*(.*)$""", RegexOption.IGNORE_CASE)
         private val ADDRESS = Regex("""^([a-z][a-z0-9+.-]*://)([^/?#]*)(.*)$""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 
+        /** A host name, an IPv4 address or a bracketed IPv6 address, then at most a port number. */
+        private val HOST_AND_PORT = Regex("""^(\[[0-9a-f:.]+]|[a-z0-9._~%-]+)(:[0-9]{1,5})?$""", RegexOption.IGNORE_CASE)
+
         /**
          * The address without "user:password@": nothing secret may get into a status that is
-         * shown. A value that is not an address of the form scheme://host/path is given as "",
-         * since what in it could be a password cannot be told; only "disable" is kept as it is.
+         * shown. A value that is not an address of the form scheme://host[:port]/path is given
+         * as "", since what in it could be a password cannot be told; only "disable" is kept as
+         * it is.
          */
         fun withoutCredentials(address: String): String {
             val text = address.trim()
             if (text.isEmpty() || text.equals("disable", ignoreCase = true)) return text
+            // A line break can start what a log or a screen shows as a line of its own.
+            if (text.any { it.isISOControl() }) return ""
             val match = ADDRESS.matchEntire(text) ?: return ""
             val (scheme, authority, rest) = match.destructured
-            return scheme + authority.substringAfterLast('@') + rest
+            val host = authority.substringAfterLast('@')
+            // A password with '/', '?' or '#' in it ends the host part early: then the part that
+            // is left looks like "user:pass" and the rest still holds an '@'. Such an address
+            // cannot be told apart from one with an '@' in its path, so neither is kept.
+            if (!HOST_AND_PORT.matches(host) || '@' in rest) return ""
+            return scheme + host + rest
         }
     }
 }
@@ -243,7 +258,10 @@ data class PrinterStatus(
     /** Number of plates in the print file, or null. */
     val plateCount: Int? = null,
     val statusFormat: StatusFormat = StatusFormat.UNKNOWN,
-    /** The model's defaults corrected by this report. */
+    /**
+     * The model's defaults corrected by this report. A status that is built by hand without
+     * them (tests, previews) has those of an unknown model that has not reported anything.
+     */
     val capabilities: PrinterCapabilities = PrinterCapabilities.of(PrinterModels.generic()),
     /**
      * Filament inlets beyond the two external spools, highest id first. The H3C and the P3C,
@@ -266,11 +284,30 @@ data class PrinterStatus(
     /** True if the printer is in a state in which a new job can be started. */
     val isReadyForJob: Boolean get() = gcodeState in READY_STATES
 
-    val isDualNozzle: Boolean get() = nozzles.size >= 2
+    /**
+     * True if two extruders print.
+     *
+     * A status from the printer's reports, and any status that is given capabilities, says what
+     * [capabilities] say: [nozzles] only shows what the reports listed last, and a report that
+     * only names what changed may list one extruder of two. A copy keeps its capabilities, so a
+     * copy with other nozzles needs matching ones too: copy(nozzles = ..., capabilities = ...).
+     *
+     * A status built by hand without capabilities and without a [statusFormat] (tests, previews)
+     * has nothing else to go by and counts the nozzles it lists, also after copy().
+     */
+    val isDualNozzle: Boolean
+        get() = if (statusFormat == StatusFormat.UNKNOWN && capabilities == UNREPORTED_CAPABILITIES) {
+            nozzles.size >= 2
+        } else {
+            capabilities.isDualNozzle
+        }
 
     fun nozzle(id: Int): Nozzle? = nozzles.firstOrNull { it.id == id }
 
-    /** All filament slots that can feed the given nozzle. */
+    /**
+     * All filament slots that can feed the given nozzle; with one extruder, all of them feed it.
+     * How many extruders there are is [isDualNozzle]'s answer.
+     */
     fun traysForNozzle(nozzleId: Int): List<FilamentTray> {
         val single = !isDualNozzle
         val fromAms = amsUnits.filter { single || it.nozzleId == nozzleId }.flatMap { it.trays }

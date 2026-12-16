@@ -747,6 +747,48 @@ class RecordedSamplesTest {
     }
 
     @Test
+    fun hotendsOfTheRackPrintersAsTheNozzleMappingRequestDescribesThem() {
+        // H2C: two hotends on the extruders and five in the rack; the one on the right extruder
+        // is named by its place in the rack, 20
+        val h2c = sample("H2C")
+        assertEquals(listOf(0, 1, 16, 17, 18, 19, 21), NozzleMapping.reportedNozzles(h2c.print).map { it.pos })
+        assertEquals(20, NozzleMapping.replaceTarget(h2c.print))
+        assertTrue(h2c.status.capabilities.needsNozzleMapping)
+        assertEquals(NozzleMappingVersion.V0, NozzleMapping.versionFor(h2c.status.capabilities, TestData.h2cPlate))
+        // the report written for the tests (h2c_status.json) describes the same hotends, except
+        // that it makes hotend 19 a High Flow one
+        val request = NozzleMapping.requestV0(
+            "1", TestData.h2cPlate, NozzleMapping.mappedFilaments(h2c.print, TestData.h2cSources), Calibration.AUTO, 0,
+            NozzleMapping.reportedNozzles(h2c.print), NozzleMapping.replaceTarget(h2c.print),
+        )!!
+        val written = TestData.parse(TestData.h2cRequestV0("1")).obj("print")!!.arr("nozzle_info").toString()
+        assertEquals(1, Regex("High Flow").findAll(written).count())
+        assertEquals(written.replace("High Flow", "Standard"), request.obj("print")!!.arr("nozzle_info").toString())
+        // the AMS of the recording is empty: the filaments go without id and colour
+        assertEquals(
+            listOf(MappedFilament(0, 0, 0, "", ""), MappedFilament(1, 0, 1, "", "")),
+            NozzleMapping.mappedFilaments(h2c.print, TestData.h2cSources),
+        )
+
+        // H3C: nine hotends in the rack, one of them for TPU, none reported on the extruder
+        val h3c = sample("H3C")
+        val nozzles = NozzleMapping.reportedNozzles(h3c.print)
+        assertEquals((16..24).toList(), nozzles.map { it.pos })
+        assertTrue(nozzles.all { it.normal && it.diameter == 0.4f && it.wear == 0f })
+        assertEquals(List(7) { "Standard" } + "TPU285" + "Standard", nozzles.map { it.flow })
+        assertEquals(listOf("GFA00", "GFA00") + List(7) { "" }, nozzles.map { it.filamentId })
+        assertEquals(255, NozzleMapping.replaceTarget(h3c.print))
+        assertTrue(h3c.status.capabilities.needsNozzleMapping)
+        // its slicer profile puts every nozzle on the one extruder 0, so Bambu Studio only asks
+        // for plates with a dynamic nozzle map
+        val nozzle0 = LogicNozzle("0.4", NozzleVolumeType.STANDARD, extruderId = 0, groupId = 0)
+        val nozzle1 = LogicNozzle("0.4", NozzleVolumeType.STANDARD, extruderId = 0, groupId = 1)
+        val plate = NozzleSliceContext(listOf(nozzle0, nozzle1), mapOf(0 to listOf(nozzle0), 1 to listOf(nozzle1)), listOf(0, 1), false)
+        assertNull(NozzleMapping.versionFor(h3c.status.capabilities, plate))
+        assertEquals(NozzleMappingVersion.V1, NozzleMapping.versionFor(h3c.status.capabilities, plate.copy(supportDynamicNozzleMap = true)))
+    }
+
+    @Test
     fun h3cWithNineHotends() {
         val status = sample("H3C").status
         assertEquals("Bambu Lab H3C", status.productName)

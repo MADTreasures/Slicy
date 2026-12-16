@@ -332,6 +332,13 @@ data class PrinterCapabilities(
 ) {
     val isDualNozzle: Boolean get() = nozzleCount >= 2
 
+    /**
+     * True if Bambu Studio asks this printer which of its hotends prints what before it starts a
+     * job (the printers with a hotend rack, bit 60 of "fun"). Whether a plate needs it is decided
+     * by [NozzleMapping.versionFor]; [PrinterSession.requestNozzleMapping] does both.
+     */
+    val needsNozzleMapping: Boolean get() = nozzleRack
+
     companion object {
         /** The capabilities of a model as long as the printer has not reported anything. */
         fun of(model: PrinterModel): PrinterCapabilities = PrinterCapabilities(

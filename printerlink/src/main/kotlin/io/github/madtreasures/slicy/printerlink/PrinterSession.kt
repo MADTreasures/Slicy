@@ -15,6 +15,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -325,6 +326,12 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
                     newStatus = StatusParser.parse(printState, versionInfo, modelHint)
                 } else {
                     reply = toReply(print, command)
+                    // The table and the error details are not part of a [CommandReply].
+                    if (command == NozzleMapping.COMMAND) {
+                        nozzleMappingArrivals++
+                        nozzleMappingAnswers.add(Pair(nozzleMappingArrivals, print))
+                        if (nozzleMappingAnswers.size > 16) nozzleMappingAnswers.removeAt(0)
+                    }
                 }
             } else if (info != null) {
                 if (info.str("command") == "get_version" && info.arr("module") != null) {
@@ -353,6 +360,12 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     }
 
     private val replies = ArrayList<CommandReply>()
+
+    // The last answers to "get_auto_nozzle_mapping" requests ("print" objects), for
+    // [requestNozzleMapping], each with its number in the order of arrival: an answer only
+    // belongs to a request that was sent before it came.
+    private val nozzleMappingAnswers = ArrayList<Pair<Long, JsonObject>>()
+    private var nozzleMappingArrivals = 0L
 
     // The files of the last jobs this session started (job number to path), for [fetchPrintFile].
     private val startedJobs = object : LinkedHashMap<String, String>() {
@@ -652,6 +665,154 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
             }
         }
     }
+
+    /**
+     * Asks the printer which of its hotends prints what, as Bambu Studio does before it starts a
+     * job on a printer with a hotend rack, and waits for the answer. Whether and in which form
+     * the printer is asked follows Bambu Studio ([NozzleMapping.versionFor]): a printer without
+     * a rack is never asked ([NozzleMappingResult.NotNeeded]). The request of version 0 describes
+     * the filaments the plate uses, their spools and the printer's nozzles as last reported.
+     *
+     * Of what Bambu Studio checks before it asks (SelectMachine.cpp, update_show_status), this
+     * checks the plate data, for version 0 a spool for every used filament in a slot that the
+     * printer reports, and whether the printer takes commands from this app. The rest is the
+     * caller's: as for any start, that the printer is idle and can take a job and that the chosen
+     * spools may be used together (AMS and external spool, TPU on the left); and what Bambu
+     * Studio checks on rack printers only, from fields that the status does not read: the rack is
+     * not reading its hotends or moving, no hotend is lost, the hotends fit the plate, the AMS is
+     * not setting up.
+     *
+     * While no answer has come, the request is sent again with a new sequence id every
+     * [resendAfterMs] (0: never), as Bambu Studio does. Only an answer that comes after the
+     * request it names counts. The answer to the latest request counts whatever it says; a table
+     * sent for an earlier request of this call counts as well if that request was the same
+     * (Bambu Studio takes only the latest one, which never comes while the printer needs longer
+     * than [resendAfterMs]). An error sent for an earlier request is returned only if nothing
+     * else has come by the end of the waiting time.
+     *
+     * @param context the plate's nozzle data from the slicer
+     * @param sources the spool of each used filament, the same as for the start command
+     * @param options the options of the start command; its flow calibration is part of the request
+     * @param timeoutMs how long to wait at most. Bambu Studio waits without a limit, until an
+     *        answer comes or the user leaves; [Long.MAX_VALUE] does the same here, with [cancelled]
+     *        as the way out.
+     * @param cancelled asked a few times a second; true ends the wait with [NozzleMappingResult.Cancelled]
+     * @return [NozzleMappingResult.Mapped] with the table for [PrintJob.startCommand], or why there is none
+     */
+    fun requestNozzleMapping(
+        context: NozzleSliceContext,
+        sources: Map<Int, FilamentSource>,
+        options: PrintOptions = PrintOptions(),
+        timeoutMs: Long = 60_000,
+        resendAfterMs: Long = NozzleMapping.RESEND_AFTER_MS,
+        cancelled: () -> Boolean = { false },
+    ): NozzleMappingResult {
+        val printer = capabilities
+        val version = NozzleMapping.versionFor(printer, context) ?: return NozzleMappingResult.NotNeeded
+        val (reported, report) = synchronized(lock) { Pair(status, printState) }
+        // The filaments the plate uses: Bambu Studio's filament mapping holds these and no others.
+        val used = context.nozzlesByFilament.keys + context.filamentChangeSequence
+        val spools = if (used.isEmpty()) sources else sources.filterKeys { it in used }
+        val problem = when (version) {
+            NozzleMappingVersion.V1 -> if (context.usedLogicNozzles.isEmpty()) NozzleMappingResult.Problem.PLATE_DATA_MISSING else null
+            NozzleMappingVersion.V0 -> when {
+                !context.isValid -> NozzleMappingResult.Problem.PLATE_DATA_MISSING
+                spools.isEmpty() || used.any { it !in sources } -> NozzleMappingResult.Problem.SOURCES_MISSING
+                reported.statusFormat == StatusFormat.UNKNOWN -> NozzleMappingResult.Problem.PRINTER_STATUS_MISSING
+                spools.values.any { !NozzleMapping.isReported(report, it) } -> NozzleMappingResult.Problem.SOURCES_MISSING
+                else -> null
+            }
+        }
+        if (problem != null) return NozzleMappingResult.NotSent(problem)
+        // The app does not send a job then either; the printer would refuse the request.
+        if (reported.acceptsLanCommands == false) return NozzleMappingResult.NotSigned
+        // the same choice as in the start command; "extrude_cali_manual_mode" is 0 there as well
+        val flowCalibration = PrintJob.allowed(options.flowCalibration, printer.flowCalibration)
+        val mqtt = client ?: return NozzleMappingResult.Disconnected
+
+        // The requests of this call by sequence id: what each asked (without its id), and how
+        // many answers had come before it was sent.
+        class Sent(val question: Map<String, JsonElement>, val answersBefore: Long)
+        val sent = HashMap<String, Sent>()
+        var latest = ""
+        fun send(): Boolean {
+            val sequenceId = nextSequenceId()
+            val now = synchronized(lock) { printState }
+            val request = when (version) {
+                NozzleMappingVersion.V0 -> NozzleMapping.requestV0(
+                    sequenceId, context, NozzleMapping.mappedFilaments(now, spools), flowCalibration, 0,
+                    NozzleMapping.reportedNozzles(now), NozzleMapping.replaceTarget(now),
+                )
+                NozzleMappingVersion.V1 -> NozzleMapping.requestV1(sequenceId, context.usedLogicNozzles)
+            } ?: return false
+            synchronized(lock) {
+                sent[sequenceId] = Sent(request.obj("print").orEmpty() - "sequence_id", nozzleMappingArrivals)
+                latest = sequenceId
+            }
+            // Bambu Studio sends it with QoS 0 (MachineObject::publish_json).
+            publish(request, qos = 0)
+            return true
+        }
+
+        if (!send()) return NozzleMappingResult.NotSent(NozzleMappingResult.Problem.PLATE_DATA_MISSING)
+        val timeoutNs = saturatedNanos(timeoutMs)
+        val resendNs = if (resendAfterMs > 0) saturatedNanos(resendAfterMs) else 0L
+        val started = System.nanoTime()
+        var lastSent = started
+        var stale: NozzleMappingAnswer? = null
+        while (true) {
+            if (cancelled()) return NozzleMappingResult.Cancelled
+            var result: NozzleMappingResult? = null
+            var resend = false
+            synchronized(lock) {
+                for ((arrival, print) in nozzleMappingAnswers) {
+                    val answer = NozzleMapping.parseAnswer(print)
+                    val request = sent[answer.sequenceId] ?: continue
+                    if (arrival <= request.answersBefore || !answer.hasResult) continue
+                    if (!answer.usable && answer.notSigned) {
+                        result = NozzleMappingResult.NotSigned
+                        break
+                    }
+                    if (answer.sequenceId == latest || (answer.usable && request.question == sent.getValue(latest).question)) {
+                        result = nozzleMappingResult(answer)
+                        break
+                    }
+                    if (!answer.usable) stale = answer
+                }
+                // a printer that drops unsigned commands only says so in its status
+                if (result == null && status.acceptsLanCommands == false) result = NozzleMappingResult.NotSigned
+                if (result == null) {
+                    val now = System.nanoTime()
+                    when {
+                        closed || !mqtt.isConnected -> result = NozzleMappingResult.Disconnected
+                        now - started >= timeoutNs -> result = stale?.let { nozzleMappingResult(it) } ?: NozzleMappingResult.NoAnswer
+                        resendNs > 0 && now - lastSent >= resendNs -> resend = true
+                        else -> {
+                            // answers, the status and the end of the connection wake this up;
+                            // [cancelled] has to be asked
+                            var waitNs = minOf(timeoutNs - (now - started), 200_000_000L)
+                            if (resendNs > 0) waitNs = minOf(waitNs, resendNs - (now - lastSent))
+                            lock.wait(maxOf(1L, (waitNs + 999_999) / 1_000_000))
+                        }
+                    }
+                }
+            }
+            result?.let { return it }
+            if (resend) {
+                send()
+                lastSent = System.nanoTime()
+            }
+        }
+    }
+
+    private fun nozzleMappingResult(answer: NozzleMappingAnswer): NozzleMappingResult = when {
+        answer.usable -> NozzleMappingResult.Mapped(answer)
+        answer.failed -> NozzleMappingResult.Failed(answer)
+        else -> NozzleMappingResult.NoTable(answer)
+    }
+
+    /** [ms] in nanoseconds, at most what a Long holds: a very long time must not turn into a negative one. */
+    private fun saturatedNanos(ms: Long): Long = ms.coerceIn(0L, Long.MAX_VALUE / 1_000_000) * 1_000_000
 
     /** Cuts the connection as a network failure would (for tests). */
     internal fun simulateConnectionLoss() {

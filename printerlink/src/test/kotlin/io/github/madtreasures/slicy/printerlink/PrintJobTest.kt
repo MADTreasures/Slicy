@@ -207,6 +207,22 @@ class PrintJobTest {
     }
 
     @Test
+    fun h2dCommandStaysTheSameWithANozzleMapping() {
+        // The H2D has no hotend rack: Bambu Studio neither asks it for a nozzle mapping nor
+        // sends one to it (SelectMachine.cpp), so a table given by mistake changes nothing.
+        val reported = StatusParser.parse(TestData.h2dPrint(), TestData.h2dVersion()).capabilities
+        val fromTable = PrinterCapabilities.of(PrinterModels.byCode("O1D"))
+        for (printer in listOf(reported, fromTable)) {
+            for (mapping in listOf(null, emptyList(), listOf(16, 17), List(40) { it })) {
+                val command = PrintJob.startCommand("41000", "halter.gcode.3mf", 4, h2dSources, h2dOptions, printer, "123456", nozzleMapping = mapping)
+                assertEquals(h2dCommand, command.toString())
+                val onPlate = PrintJob.startCommand("41000", "halter.gcode.3mf", 4, h2dSources, h2dOptions, printer, "123456", 1, mapping)
+                assertEquals(h2dCommand, onPlate.toString())
+            }
+        }
+    }
+
+    @Test
     fun plateNumber() {
         assertEquals("Metadata/plate_1.gcode", start(printer("O1D")).str("param"))
         assertEquals("Metadata/plate_1.gcode", start(printer("N2S")).str("param"))

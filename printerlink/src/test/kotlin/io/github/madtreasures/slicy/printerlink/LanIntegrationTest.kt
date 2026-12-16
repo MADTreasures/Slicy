@@ -14,7 +14,10 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.conscrypt.Conscrypt
@@ -181,6 +184,29 @@ class LanIntegrationTest(private val tls: String) {
         assertTrue(received.disconnected)
         assertNull(received.cause)
         assertFalse(receiver.isConnected)
+    }
+
+    @Test
+    fun mqttCloseReturnsOnceTheListenerKnowsTheEnd() {
+        // The receiver thread notices a lost connection first and is still telling its listener
+        // when close() is called: close() waits for it.
+        val slow = object : MqttListener {
+            @Volatile
+            var told = false
+
+            override fun onMessage(topic: String, payload: ByteArray) {}
+
+            override fun onDisconnected(cause: Throwable?) {
+                Thread.sleep(400)
+                told = true
+            }
+        }
+        val client = mqtt(slow)
+        client.connect("it-slow-$tls", "bblp", config.accessCode)
+        client.abortConnection()
+        waitFor("the loss is noticed") { !client.isConnected }
+        client.close()
+        assertTrue(slow.told)
     }
 
     @Test
@@ -610,8 +636,19 @@ class LanIntegrationTest(private val tls: String) {
     private inner class FakePrinter : Closeable, MqttListener {
         val requests = CopyOnWriteArrayList<JsonObject>()
 
+        /** The same requests as they came, character by character. */
+        val rawRequests = CopyOnWriteArrayList<String>()
+
         @Volatile
         var developerMode = true
+
+        /** An H2C, which has a hotend rack, instead of an H2D. */
+        @Volatile
+        var rack = false
+
+        /** What the printer answers to a nozzle mapping request: "print" objects, given the request's. */
+        @Volatile
+        var nozzleMappingAnswers: (JsonObject) -> List<JsonObject> = { emptyList() }
 
         @Volatile
         var gcodeState = "IDLE"
@@ -632,15 +669,28 @@ class LanIntegrationTest(private val tls: String) {
             client.publish(reportTopic, message.toString().toByteArray(Charsets.UTF_8))
         }
 
+        /** Sends an answer of the printer, given its "print" object. */
+        fun sendPrint(print: JsonObject) = send(buildJsonObject { put("print", print) })
+
+        /** Sends a report that names only what changed. */
+        fun sendChanges(changes: JsonObject) = send(buildJsonObject { put("print", mergeJson(TestData.parse("""{"command":"push_status"}"""), changes)) })
+
         fun sendStatus(full: Boolean) {
             val changes = buildJsonObject {
                 put("command", "push_status")
                 put("gcode_state", gcodeState)
                 put("subtask_id", jobId)
                 put("subtask_name", jobName)
-                put("fun", if (developerMode) "18FFF9CFF" else "1AFFF9CFF")
+                // bit 29: commands must be signed; bit 60: hotend rack
+                put(
+                    "fun",
+                    when {
+                        rack -> if (developerMode) "14023FF18FFF9CB7" else "14023FF1AFFF9CB7"
+                        else -> if (developerMode) "18FFF9CFF" else "1AFFF9CFF"
+                    },
+                )
             }
-            val print = if (full) mergeJson(TestData.h2dPrint(), changes) else changes
+            val print = if (full) mergeJson(if (rack) TestData.h2cPrint() else TestData.h2dPrint(), changes) else changes
             send(buildJsonObject { put("print", print) })
         }
 
@@ -658,10 +708,14 @@ class LanIntegrationTest(private val tls: String) {
         }
 
         override fun onMessage(topic: String, payload: ByteArray) {
-            val root = TestData.parse(String(payload, Charsets.UTF_8))
+            val text = String(payload, Charsets.UTF_8)
+            rawRequests.add(text)
+            val root = TestData.parse(text)
             requests.add(root)
             if (root.obj("pushing")?.str("command") == "pushall") sendStatus(full = true)
-            if (root.obj("info")?.str("command") == "get_version") send(TestData.json("h2d_version.json"))
+            if (root.obj("info")?.str("command") == "get_version") {
+                send(if (rack) buildJsonObject { put("info", TestData.h2cVersion()) } else TestData.json("h2d_version.json"))
+            }
             val print = root.obj("print") ?: return
             val command = print.str("command") ?: return
             val sequenceId = print.str("sequence_id").orEmpty()
@@ -678,6 +732,10 @@ class LanIntegrationTest(private val tls: String) {
                 "pause" -> gcodeState = "PAUSE"
                 "resume" -> gcodeState = "RUNNING"
                 "stop" -> gcodeState = "FAILED"
+                NozzleMapping.COMMAND -> {
+                    for (answer in nozzleMappingAnswers(print)) send(buildJsonObject { put("print", answer) })
+                    return
+                }
                 else -> return
             }
             send(reply(command, sequenceId, "success", "", null))
@@ -1054,6 +1112,429 @@ class LanIntegrationTest(private val tls: String) {
         assertEquals(2, command.int("nozzle_offset_cali"))
         assertEquals(true, command.bool("use_ams"))
         waitFor("the job in the status") { session.status.gcodeState == "PREPARE" && session.status.jobId == jobId }
+    }
+
+    // ---------------------------------------------------------------- nozzle mapping of a printer with a hotend rack
+
+    private fun rackPrinter(): FakePrinter = FakePrinter().also {
+        it.rack = true
+        closeables.add(it)
+        it.start()
+    }
+
+    /** An answer to a nozzle mapping request (its "print" object). */
+    private fun nozzleMappingAnswer(
+        sequenceId: String,
+        result: String? = "success",
+        mapping: List<Int>? = null,
+        errno: Int? = null,
+        reason: String? = null,
+        version: Int = 0,
+    ) = buildJsonObject {
+        put("command", NozzleMapping.COMMAND)
+        put("sequence_id", sequenceId)
+        if (result != null) put("result", result)
+        if (reason != null) put("reason", reason)
+        if (errno != null) put("errno", errno)
+        put("type", "auto")
+        put("version", version)
+        if (mapping != null) put("mapping", JsonArray(mapping.map { JsonPrimitive(it) }))
+    }
+
+    /** The nozzle mapping requests the printer got, character by character. */
+    private fun mappingRequests(printer: FakePrinter): List<String> =
+        printer.rawRequests.filter { TestData.parse(it).obj("print")?.str("command") == NozzleMapping.COMMAND }
+
+    private fun sequenceIdOf(request: String): String = TestData.parse(request).obj("print")!!.str("sequence_id")!!
+
+    private fun onlineWithStatus(session: PrinterSession, productName: String) =
+        waitFor("the printer's status") { session.status.productName == productName && session.status.gcodeState == "IDLE" }
+
+    @Test
+    fun sessionAsksAPrinterWithAHotendRackForItsNozzleMapping() {
+        val printer = rackPrinter()
+        printer.nozzleMappingAnswers = { request -> listOf(nozzleMappingAnswer(request.str("sequence_id")!!, mapping = listOf(20, 17))) }
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2C")
+        assertTrue(session.capabilities.needsNozzleMapping)
+
+        val result = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals(listOf(20, 17), (result as NozzleMappingResult.Mapped).mapping)
+        // the request is the one Bambu Studio sends for this job to this printer
+        val request = mappingRequests(printer).single()
+        assertEquals(TestData.h2cRequestV0(result.answer.sequenceId), request)
+        // a spool given for a filament that the plate does not use is not part of it: Bambu
+        // Studio's filament mapping only holds the plate's filaments
+        val extra = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources + (4 to FilamentSource(0, 3)), timeoutMs = 15_000)
+        assertEquals(TestData.h2cRequestV0((extra as NozzleMappingResult.Mapped).answer.sequenceId), mappingRequests(printer).last())
+
+        // the table goes into the start command
+        val jobId = PrintJob.newJobId()
+        val started = session.startPrint(jobId, timeoutMs = 15_000) { sequenceId ->
+            PrintJob.startCommand(
+                sequenceId, "rack.gcode.3mf", 2, TestData.h2cSources, PrintOptions(), session.capabilities, jobId,
+                nozzleMapping = result.mapping,
+            )
+        }
+        assertEquals(StartResult.Accepted, started)
+        val command = printer.requests.mapNotNull { it.obj("print") }.single { it.str("command") == "project_file" && it.str("subtask_id") == jobId }
+        assertEquals("[20,17]", command.arr("nozzle_mapping").toString())
+        assertEquals("nozzle_mapping", command.keys.last())
+
+        // a plate with a dynamic nozzle map is asked for with version 1
+        printer.nozzleMappingAnswers = { request ->
+            listOf(nozzleMappingAnswer(request.str("sequence_id")!!, mapping = listOf(-1, 20, 17), version = 1))
+        }
+        val byNozzle = session.requestNozzleMapping(TestData.h2cPlate.copy(supportDynamicNozzleMap = true), TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals(listOf(-1, 20, 17), (byNozzle as NozzleMappingResult.Mapped).mapping)
+        assertEquals(1, byNozzle.answer.version)
+        assertEquals(
+            """{"print":{"command":"get_auto_nozzle_mapping","group_info":[{"dia":0.4,"ext":2,"id":1,"vol":"Standard"},""" +
+                """{"dia":0.4,"ext":2,"id":2,"vol":"Standard"}],"sequence_id":"${byNozzle.answer.sequenceId}","version":1}}""",
+            mappingRequests(printer).last(),
+        )
+        assertEquals(3, mappingRequests(printer).size)
+    }
+
+    @Test
+    fun nozzleMappingWithoutAnAnswerEndsAfterTheWaitingTime() {
+        val printer = rackPrinter() // does not answer the request
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2C")
+
+        val started = System.nanoTime()
+        val result = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 2_500, resendAfterMs = 1_000)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(NozzleMappingResult.NoAnswer, result)
+        assertTrue("$elapsedMs ms", elapsedMs in 2_500..8_000)
+        // asked again while waiting, each time with a new sequence id
+        waitFor("the repeated request") { mappingRequests(printer).size >= 2 }
+        val ids = mappingRequests(printer).map { sequenceIdOf(it) }
+        assertTrue("$ids", ids.size in 2..3)
+        assertEquals(ids.size, ids.toSet().size)
+        for (request in mappingRequests(printer)) assertEquals(TestData.h2cRequestV0(sequenceIdOf(request)), request)
+
+        // without repeating
+        val before = mappingRequests(printer).size
+        assertEquals(NozzleMappingResult.NoAnswer, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 1_200, resendAfterMs = 0))
+        waitFor("the request") { mappingRequests(printer).size > before }
+        Thread.sleep(300)
+        assertEquals(before + 1, mappingRequests(printer).size)
+    }
+
+    @Test
+    fun nozzleMappingAnswersToOtherRequestsAreIgnored() {
+        val printer = rackPrinter()
+        fun stale(id: String) = listOf(
+            // an earlier request's answer
+            nozzleMappingAnswer("${id.toLong() - 1}", mapping = listOf(99)),
+            // the same number, but not as text
+            JsonObject(nozzleMappingAnswer(id, mapping = listOf(98)) + ("sequence_id" to JsonPrimitive(id.toLong()))),
+            // without a result it is not an answer yet
+            nozzleMappingAnswer(id, result = null, mapping = listOf(97)),
+        )
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            stale(id) + nozzleMappingAnswer(id, mapping = listOf(16, 17))
+        }
+        val recorder = Recorder()
+        val session = session(endpoint(), recorder)
+        onlineWithStatus(session, "Bambu Lab H2C")
+        val result = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals(listOf(16, 17), (result as NozzleMappingResult.Mapped).mapping)
+
+        // nothing but such answers: no table
+        printer.nozzleMappingAnswers = { request -> stale(request.str("sequence_id")!!) }
+        val none = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 2_000, resendAfterMs = 0)
+        assertEquals(NozzleMappingResult.NoAnswer, none)
+        // although they came
+        val id = sequenceIdOf(mappingRequests(printer).last())
+        waitFor("the answers") {
+            recorder.replies.count { it.command == NozzleMapping.COMMAND && it.sequenceId == id } == 2 &&
+                recorder.replies.any { it.command == NozzleMapping.COMMAND && it.sequenceId == "${id.toLong() - 1}" }
+        }
+    }
+
+    /** Runs [action] after [delayMs] on a thread of its own, as a printer that takes its time. */
+    private fun later(delayMs: Long, action: () -> Unit) {
+        Thread {
+            Thread.sleep(delayMs)
+            action()
+        }.apply { isDaemon = true }.start()
+    }
+
+    @Test
+    fun nozzleMappingAnswerThatCameBeforeTheRequestIsNotTaken() {
+        // Answers go to every client of the printer, and other clients count their sequence ids
+        // the same way. An answer that came before a request with its id was sent cannot be the
+        // answer to it.
+        val printer = rackPrinter()
+        val recorder = Recorder()
+        val session = session(endpoint(), recorder)
+        onlineWithStatus(session, "Bambu Lab H2C")
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!.toLong()
+            (1L..5L).map { nozzleMappingAnswer("${id + it}", mapping = listOf(99)) }
+        }
+        assertEquals(NozzleMappingResult.NoAnswer, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 1_500, resendAfterMs = 0))
+        val first = sequenceIdOf(mappingRequests(printer).single()).toLong()
+        waitFor("the answers") { recorder.replies.count { it.command == NozzleMapping.COMMAND } == 5 }
+
+        printer.nozzleMappingAnswers = { emptyList() }
+        assertEquals(NozzleMappingResult.NoAnswer, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 1_000, resendAfterMs = 0))
+        // the second request had one of the ids answered before
+        val second = sequenceIdOf(mappingRequests(printer).last()).toLong()
+        assertTrue("$first, $second", second in first + 1..first + 5)
+    }
+
+    @Test
+    fun nozzleMappingAnswersToEarlierRequestsOfTheSameCall() {
+        val printer = rackPrinter()
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2C")
+        val seen = CopyOnWriteArrayList<String>()
+
+        // An error for the first request comes after the second request was sent, and the table
+        // for the second request after a third: the table wins, as in Bambu Studio, which only
+        // listens to its latest request.
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            seen.add(id)
+            when (seen.size) {
+                1 -> later(1_700) { printer.sendPrint(nozzleMappingAnswer(id, result = "fail", errno = 7)) }
+                2 -> later(1_600) { printer.sendPrint(nozzleMappingAnswer(id, mapping = listOf(16, 17))) }
+            }
+            emptyList()
+        }
+        val mapped = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 10_000, resendAfterMs = 1_000)
+        assertEquals(listOf(16, 17), (mapped as NozzleMappingResult.Mapped).mapping)
+        assertEquals(seen[1], mapped.answer.sequenceId)
+        assertTrue("$seen", seen.size >= 3)
+
+        // without anything else, the error for an earlier request is the answer in the end
+        seen.clear()
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            seen.add(id)
+            if (seen.size == 1) later(1_500) { printer.sendPrint(nozzleMappingAnswer(id, result = "fail", errno = 7)) }
+            emptyList()
+        }
+        val started = System.nanoTime()
+        val failed = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 3_000, resendAfterMs = 1_000)
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 3_000)
+        assertEquals(NozzleMappingErrno.RACK_MOVING, (failed as NozzleMappingResult.Failed).answer.errnoName)
+        assertEquals(seen[0], failed.answer.sequenceId)
+
+        // A table for an earlier request that asked something else is not taken: here the hotend
+        // on the right extruder changed in between, so the next request describes other nozzles.
+        seen.clear()
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            seen.add(id)
+            when (seen.size) {
+                1 -> {
+                    printer.sendChanges(TestData.parse("""{"device":{"nozzle":{"tar_id":19}}}"""))
+                    later(1_500) { printer.sendPrint(nozzleMappingAnswer(id, mapping = listOf(99))) }
+                }
+                2 -> later(1_600) { printer.sendPrint(nozzleMappingAnswer(id, mapping = listOf(16, 17))) }
+            }
+            emptyList()
+        }
+        val other = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 10_000, resendAfterMs = 1_000)
+        assertEquals(listOf(16, 17), (other as NozzleMappingResult.Mapped).mapping)
+        assertEquals(seen[1], other.answer.sequenceId)
+        val requests = seen.map { id -> mappingRequests(printer).single { sequenceIdOf(it) == id } }
+        assertEquals(TestData.h2cRequestV0(seen[0]), requests[0])
+        for (index in 1 until seen.size) {
+            assertEquals(TestData.h2cRequestV0(seen[index]).replace(""""pos":20,""", """"pos":19,"""), requests[index])
+        }
+    }
+
+    @Test
+    fun nozzleMappingWaitsAsLongAsAskedAndEndsWithTheConnection() {
+        val printer = rackPrinter()
+        val recorder = Recorder()
+        val session = session(endpoint(), recorder)
+        onlineWithStatus(session, "Bambu Lab H2C")
+
+        // no limit: the answer that takes its time is waited for
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            later(700) { printer.sendPrint(nozzleMappingAnswer(id, mapping = listOf(16, 17))) }
+            emptyList()
+        }
+        val unlimited = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = Long.MAX_VALUE, resendAfterMs = Long.MAX_VALUE)
+        assertEquals(listOf(16, 17), (unlimited as NozzleMappingResult.Mapped).mapping)
+        assertEquals(1, mappingRequests(printer).size)
+
+        // asking again after a very long time means asking once
+        printer.nozzleMappingAnswers = { emptyList() }
+        val started = System.nanoTime()
+        assertEquals(NozzleMappingResult.NoAnswer, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 1_000, resendAfterMs = Long.MAX_VALUE))
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 1_000)
+        Thread.sleep(200)
+        assertEquals(2, mappingRequests(printer).size)
+
+        // the connection breaks while waiting: an answer could no longer come
+        val outcome = LinkedBlockingQueue<NozzleMappingResult>()
+        Thread { outcome.put(session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 60_000)) }
+            .apply { isDaemon = true }.start()
+        waitFor("the request") { mappingRequests(printer).size == 3 }
+        val onlineBefore = recorder.links.count { it == LinkState.Online }
+        val cut = System.nanoTime()
+        session.simulateConnectionLoss()
+        assertEquals(NozzleMappingResult.Disconnected, outcome.poll(10, TimeUnit.SECONDS))
+        assertTrue((System.nanoTime() - cut) / 1_000_000 < 5_000)
+
+        // once the connection is back, asking again works
+        waitFor("online again", 30_000) { recorder.links.count { it == LinkState.Online } > onlineBefore }
+        printer.nozzleMappingAnswers = { request -> listOf(nozzleMappingAnswer(request.str("sequence_id")!!, mapping = listOf(20, 17))) }
+        val again = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals(listOf(20, 17), (again as NozzleMappingResult.Mapped).mapping)
+    }
+
+    @Test
+    fun nozzleMappingThatThePrinterCannotMake() {
+        val printer = rackPrinter()
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2C")
+
+        printer.nozzleMappingAnswers = { request -> listOf(nozzleMappingAnswer(request.str("sequence_id")!!, result = "fail", errno = 7)) }
+        val moving = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals(NozzleMappingErrno.RACK_MOVING, (moving as NozzleMappingResult.Failed).answer.errnoName)
+
+        printer.nozzleMappingAnswers = { request -> listOf(nozzleMappingAnswer(request.str("sequence_id")!!, result = "failed", reason = "busy")) }
+        val refused = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals("busy", (refused as NozzleMappingResult.Failed).answer.reason)
+
+        // An answer without an error but without a table is an error for Bambu Studio too, but one
+        // after which it still sends the job (without a table): kept apart from the two above.
+        printer.nozzleMappingAnswers = { request -> listOf(nozzleMappingAnswer(request.str("sequence_id")!!, mapping = emptyList())) }
+        val empty = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertEquals(emptyList<Int>(), (empty as NozzleMappingResult.NoTable).answer.mapping)
+        printer.nozzleMappingAnswers = { request -> listOf(nozzleMappingAnswer(request.str("sequence_id")!!)) }
+        val none = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000)
+        assertNull((none as NozzleMappingResult.NoTable).answer.mapping)
+        assertEquals("success", none.answer.result)
+        printer.nozzleMappingAnswers = { request ->
+            listOf(JsonObject(nozzleMappingAnswer(request.str("sequence_id")!!) + ("mapping" to JsonNull)))
+        }
+        assertTrue(session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000) is NozzleMappingResult.NoTable)
+    }
+
+    @Test
+    fun nozzleMappingOfAPrinterThatRefusesUnsignedCommands() {
+        val printer = rackPrinter()
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2C")
+
+        // the printer refuses it like any other command: "failed", "verify failed" and the error code
+        printer.developerMode = false
+        assertEquals(NozzleMappingResult.NotSigned, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000))
+        assertEquals(1, mappingRequests(printer).size)
+
+        // once its status says so, it is not asked at all
+        printer.sendStatus(full = false)
+        waitFor("the status") { session.status.acceptsLanCommands == false }
+        assertEquals(NozzleMappingResult.NotSigned, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000))
+        printer.developerMode = true
+        printer.sendStatus(full = false)
+        waitFor("the status") { session.status.acceptsLanCommands == true }
+        Thread.sleep(300)
+        assertEquals(1, mappingRequests(printer).size)
+
+        // a refusal with nothing but the error code
+        printer.nozzleMappingAnswers = { request ->
+            listOf(
+                buildJsonObject {
+                    put("command", NozzleMapping.COMMAND)
+                    put("sequence_id", request.str("sequence_id")!!)
+                    put("result", "failed")
+                    put("reason", "")
+                    put("err_code", 0x05024007L)
+                },
+            )
+        }
+        assertEquals(NozzleMappingResult.NotSigned, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000))
+
+        // a printer that drops the request and only raises "0500-0500-0001-0007" in its status:
+        // the wait ends then, not after the waiting time
+        printer.nozzleMappingAnswers = { _ ->
+            printer.sendChanges(TestData.parse("""{"hms":[{"attr":83887360,"code":65543}]}"""))
+            emptyList()
+        }
+        val started = System.nanoTime()
+        assertEquals(NozzleMappingResult.NotSigned, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 30_000))
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+        assertEquals(3, mappingRequests(printer).size)
+    }
+
+    @Test
+    fun nozzleMappingCanBeCancelledAndNeedsItsData() {
+        val printer = rackPrinter() // does not answer the request
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2C")
+
+        val missing = NozzleSliceContext(emptyList(), emptyMap(), emptyList(), supportDynamicNozzleMap = false)
+        assertEquals(
+            NozzleMappingResult.NotSent(NozzleMappingResult.Problem.PLATE_DATA_MISSING),
+            session.requestNozzleMapping(missing, TestData.h2cSources),
+        )
+        assertEquals(
+            NozzleMappingResult.NotSent(NozzleMappingResult.Problem.PLATE_DATA_MISSING),
+            session.requestNozzleMapping(missing.copy(supportDynamicNozzleMap = true), TestData.h2cSources),
+        )
+        assertEquals(
+            NozzleMappingResult.NotSent(NozzleMappingResult.Problem.SOURCES_MISSING),
+            session.requestNozzleMapping(TestData.h2cPlate, emptyMap()),
+        )
+        // a plate that only uses the fixed hotend on the left needs none
+        val left = LogicNozzle("0.4", NozzleVolumeType.STANDARD, extruderId = 0, groupId = 0)
+        val leftOnly = NozzleSliceContext(listOf(left), mapOf(0 to listOf(left)), listOf(0), supportDynamicNozzleMap = false)
+        assertEquals(NozzleMappingResult.NotNeeded, session.requestNozzleMapping(leftOnly, mapOf(0 to FilamentSource(EXTERNAL_SPOOL_LEFT, 0))))
+
+        val started = System.nanoTime()
+        val cancelled = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 15_000) {
+            System.nanoTime() - started > 500_000_000
+        }
+        assertEquals(NozzleMappingResult.Cancelled, cancelled)
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000)
+        waitFor("the request") { mappingRequests(printer).size == 1 }
+
+        session.close()
+        assertEquals(NozzleMappingResult.Disconnected, session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 5_000))
+    }
+
+    @Test
+    fun nozzleMappingBeforeThePrinterHasReported() {
+        // nobody answers on the broker: what is known comes from the model
+        val session = session(endpoint().copy(model = "O1C2"))
+        waitFor("online") { session.linkState == LinkState.Online }
+        assertTrue(session.capabilities.needsNozzleMapping)
+        assertEquals(
+            NozzleMappingResult.NotSent(NozzleMappingResult.Problem.PRINTER_STATUS_MISSING),
+            session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources),
+        )
+        // version 1 does not describe the printer
+        assertEquals(
+            NozzleMappingResult.NoAnswer,
+            session.requestNozzleMapping(TestData.h2cPlate.copy(supportDynamicNozzleMap = true), TestData.h2cSources, timeoutMs = 1_000),
+        )
+    }
+
+    @Test
+    fun printerWithoutAHotendRackIsNotAskedForANozzleMapping() {
+        val printer = printer()
+        val session = session(endpoint())
+        onlineWithStatus(session, "Bambu Lab H2D")
+        assertFalse(session.capabilities.needsNozzleMapping)
+        for (plate in listOf(TestData.h2cPlate, TestData.h2cPlate.copy(supportDynamicNozzleMap = true))) {
+            assertEquals(NozzleMappingResult.NotNeeded, session.requestNozzleMapping(plate, TestData.h2cSources))
+        }
+        // a command sent afterwards arrives, the request never did
+        session.pausePrint()
+        waitFor("pause") { printer.gcodeState == "PAUSE" }
+        assertTrue(mappingRequests(printer).isEmpty())
     }
 
     @Test

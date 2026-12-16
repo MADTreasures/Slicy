@@ -131,6 +131,10 @@ object PrintJob {
      *
      * @param plateIndex 1-based plate number inside the file
      * @param printer see [PrinterStatus.capabilities]; [PrinterCapabilities.of] before a status exists
+     * @param nozzleMapping the printer's table from [PrinterSession.requestNozzleMapping]
+     *        ([NozzleMappingResult.Mapped.mapping]), or null. Like Bambu Studio, it is only sent
+     *        to a printer with a hotend rack, only if it is not empty, and with at most 32
+     *        entries (SelectMachine.cpp); otherwise the command is the same as without it.
      */
     fun startCommand(
         sequenceId: String,
@@ -141,6 +145,7 @@ object PrintJob {
         printer: PrinterCapabilities,
         jobId: String,
         plateIndex: Int = 1,
+        nozzleMapping: List<Int>? = null,
     ): JsonObject {
         // A printer with one nozzle has one external spool, and a job has to call it 255 even
         // though these printers report it as 254 (community finding: with 254 the firmware takes
@@ -167,6 +172,7 @@ object PrintJob {
             jobId = jobId,
             url = fileUrl(fileName, printer.urlStyle),
             amsKinds = printer.amsKinds,
+            nozzleMapping = if (printer.nozzleRack && !nozzleMapping.isNullOrEmpty()) nozzleMapping.take(NozzleMapping.MAX_FILAMENTS) else null,
         )
     }
 
@@ -210,6 +216,7 @@ object PrintJob {
         jobId: String,
         url: String,
         amsKinds: Map<Int, Int>,
+        nozzleMapping: List<Int>? = null,
     ): JsonObject {
         // One entry per filament of the project. Bambu Studio sends both lists to every printer
         // (SelectMachine.cpp, get_ams_mapping_result): the flat one with -1 for "not used" and
@@ -266,6 +273,10 @@ object PrintJob {
             put("task_id", jobId)
             put("ams_mapping", JsonArray(flat))
             put("ams_mapping2", JsonArray(detailed))
+            // Bambu Studio hands the table to its closed network plugin, which writes the
+            // command; community captures show it as this list. Where in the command it
+            // stands is not known; JSON readers do not care.
+            if (nozzleMapping != null) put("nozzle_mapping", JsonArray(nozzleMapping.map { JsonPrimitive(it) }))
         }
         return buildJsonObject { put("print", print) }
     }
