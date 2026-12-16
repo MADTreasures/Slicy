@@ -1,0 +1,1041 @@
+package io.github.madtreasures.slicy.engine
+
+import java.io.File
+import java.nio.file.Files
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.Test
+
+/**
+ * The engine with every printer model of the profiles: selection, slicing, changing the printer with a project on
+ * the plate. Runs the real engine like [EngineTest] and is skipped unless the engine is given, see build.gradle.kts.
+ */
+class PrinterModelsTest {
+    /** What the profiles say about a model. */
+    private data class Expected(
+        val name: String,
+        val modelId: String,
+        val width: Double,
+        val depth: Double,
+        val height: Double,
+        val nozzleSlots: List<Int>,
+        val mainExtruder: Int,
+        val structure: String = "corexy",
+    )
+
+    /** The space that tool paths take up. */
+    private class Extent {
+        val min = doubleArrayOf(Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE)
+        val max = doubleArrayOf(-Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE)
+        var vertices = 0
+
+        fun add(x: Double, y: Double, z: Double) {
+            val p = doubleArrayOf(x, y, z)
+            for (axis in 0..2) {
+                if (p[axis] < min[axis]) min[axis] = p[axis]
+                if (p[axis] > max[axis]) max[axis] = p[axis]
+            }
+            vertices++
+        }
+
+        override fun toString(): String =
+            if (vertices == 0) "none" else String.format(Locale.ROOT, "x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f", min[0], max[0], min[1], max[1], min[2], max[2])
+    }
+
+    companion object {
+        private val hostLib: String? = System.getProperty("slicy.hostLib")
+        private val resources: String? = System.getProperty("slicy.resources")
+        private lateinit var work: File
+
+        private const val H2D = "Bambu Lab H2D 0.4 nozzle"
+        private const val A1_MINI = "Bambu Lab A1 mini 0.4 nozzle"
+        private const val PROCESS_H2D = "0.20mm Standard @BBL H2D"
+        private const val PLA_H2D = "Bambu PLA Basic @BBL H2D"
+        private const val PETG_H2D = "Bambu PETG HF @BBL H2D 0.4 nozzle"
+        private const val PLA = "Bambu PLA Basic"
+        private const val PETG = "Bambu PETG HF"
+
+        private val MODELS = listOf(
+            Expected("Bambu Lab X1 Carbon", "BL-P001", 256.0, 256.0, 250.0, listOf(1), 1),
+            Expected("Bambu Lab X1", "BL-P002", 256.0, 256.0, 250.0, listOf(1), 1),
+            Expected("Bambu Lab X1E", "C13", 256.0, 256.0, 250.0, listOf(1), 1),
+            Expected("Bambu Lab P1P", "C11", 256.0, 256.0, 250.0, listOf(1), 1),
+            Expected("Bambu Lab P1S", "C12", 256.0, 256.0, 250.0, listOf(1), 1),
+            Expected("Bambu Lab A1 mini", "N1", 180.0, 180.0, 180.0, listOf(1), 1, "i3"),
+            Expected("Bambu Lab A1", "N2S", 256.0, 256.0, 256.0, listOf(1), 1, "i3"),
+            Expected("Bambu Lab H2D", "O1D", 350.0, 320.0, 325.0, listOf(1, 1), 2),
+            Expected("Bambu Lab H2D Pro", "O1E", 350.0, 320.0, 325.0, listOf(1, 1), 2),
+            Expected("Bambu Lab H2S", "O1S", 340.0, 320.0, 340.0, listOf(1), 1),
+            Expected("Bambu Lab P2S", "N7", 256.0, 256.0, 256.0, listOf(1), 1),
+            Expected("Bambu Lab H2C", "O1C2", 330.0, 320.0, 325.0, listOf(1, 6), 2),
+            Expected("Bambu Lab X2D", "N6", 256.0, 256.0, 261.0, listOf(1, 1), 1),
+            Expected("Bambu Lab A2L", "N9", 330.0, 320.0, 325.0, listOf(1), 1, "i3"),
+            Expected("Bambu Lab H3C", "N10", 330.0, 320.0, 325.0, listOf(9), 1),
+            Expected("Bambu Lab P3C", "N11", 256.0, 256.0, 260.0, listOf(7), 1),
+        )
+
+        fun <T> engine(block: EngineSession.() -> T): T = runBlocking { SlicerEngine.run(block) }
+
+        fun model(name: String): File {
+            val target = File(work, name)
+            if (!target.exists()) {
+                PrinterModelsTest::class.java.getResourceAsStream("/models/$name")!!.use { input ->
+                    target.outputStream().use { input.copyTo(it) }
+                }
+            }
+            return target
+        }
+
+        @BeforeClass
+        @JvmStatic
+        fun startEngine() {
+            assumeTrue("engine library not given (-PslicyHostLib)", hostLib != null && resources != null)
+            work = Files.createTempDirectory("slicy-models-test").toFile()
+            engine { initialize(File(resources!!), File(work, "data"), "en", logLevel = 1) }
+        }
+    }
+
+    @Before
+    fun cleanState() = engine {
+        clearScene()
+        discardPending()
+        selectPrinter(H2D)
+        resetSettings(EngineSession.SCOPE_PRINTER)
+        selectProcess(PROCESS_H2D)
+        resetSettings(EngineSession.SCOPE_PROCESS)
+        setFilaments(listOf(FilamentChoice(PLA_H2D, "#00AE42", 2)))
+        resetSettings(EngineSession.filamentScope(0))
+        setBedType("Textured PEI Plate")
+    }
+
+    private fun EngineSession.addCube(): Scene {
+        openFile(model("cube20.stl"))
+        return importPending()
+    }
+
+    /** The filament preset of the selected printer for a material ("Bambu PLA Basic"). */
+    private fun EngineSession.preset(label: String): String =
+        catalog().filaments.firstOrNull { it.label == label }?.name ?: throw AssertionError("no filament \"$label\" for ${catalog().printer}")
+
+    private fun extent(paths: ToolpathData, accept: (role: Int) -> Boolean): Extent {
+        val out = Extent()
+        for (v in 0 until paths.vertexCount)
+            if (accept(paths.roles[v].toInt()))
+                out.add(paths.positions[3 * v].toDouble(), paths.positions[3 * v + 1].toDouble(), paths.positions[3 * v + 2].toDouble())
+        return out
+    }
+
+    /**
+     * Everything that is printed lies on the plate, below the height of the printer and where the nozzle of its
+     * filament reaches. The start sequence of the printer (its own kind of line) is not part of this: several printers
+     * purge the nozzle in front of the printable area.
+     *
+     * @param extruders per project filament the nozzle that prints it (1-based)
+     * @param minVertices how many points the lines of the print have at least
+     */
+    private fun assertPrintedInside(what: String, paths: ToolpathData, scene: Scene, extruders: List<Int>, minVertices: Int = 100): Extent {
+        class Limits(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val maxZ: Double) {
+            override fun toString() = "x $minX..$maxX y $minY..$maxY z 0..$maxZ"
+        }
+        val bed = scene.bed
+        val limits = extruders.map { nozzle ->
+            val reach = bed.extruderAreas.getOrNull(nozzle - 1)?.takeIf { it.size >= 3 }
+            Limits(
+                minX = maxOf(bed.min.x, reach?.minOf { it.x } ?: bed.min.x),
+                minY = maxOf(bed.min.y, reach?.minOf { it.y } ?: bed.min.y),
+                maxX = minOf(bed.max.x, reach?.maxOf { it.x } ?: bed.max.x),
+                maxY = minOf(bed.max.y, reach?.maxOf { it.y } ?: bed.max.y),
+                maxZ = minOf(bed.height, bed.extruderHeights.getOrNull(nozzle - 1)?.takeIf { it > 0 } ?: bed.height),
+            )
+        }
+        val printed = Extent()
+        val tolerance = 1e-3
+        var outside = 0
+        var first = ""
+        for (v in 0 until paths.vertexCount) {
+            if (paths.roles[v].toInt() == SliceResult.ROLE_CUSTOM) continue
+            val x = paths.positions[3 * v].toDouble()
+            val y = paths.positions[3 * v + 1].toDouble()
+            val z = paths.positions[3 * v + 2].toDouble()
+            printed.add(x, y, z)
+            val filament = paths.filaments[v].toInt()
+            val limit = limits.getOrNull(filament) ?: throw AssertionError("$what: tool path of filament $filament, which the project does not have")
+            val inside = x >= limit.minX - tolerance && x <= limit.maxX + tolerance && y >= limit.minY - tolerance && y <= limit.maxY + tolerance &&
+                z > 0 && z <= limit.maxZ + tolerance
+            if (!inside) {
+                if (outside == 0) first = "($x, $y, $z) with filament ${filament + 1}, allowed $limit"
+                outside++
+            }
+        }
+        assertTrue("$what: the lines of the print have ${printed.vertices} points", printed.vertices >= minVertices)
+        assertEquals("$what: points of the tool paths outside of what the printer reaches, the first one $first", 0, outside)
+        return printed
+    }
+
+    private fun assertNear(what: String, expected: Point2, actual: Vec3, tolerance: Double = 1e-6) =
+        assertTrue("$what: expected $expected, found $actual", abs(expected.x - actual.x) <= tolerance && abs(expected.y - actual.y) <= tolerance)
+
+    @Test
+    fun theCatalogListsEveryModelOfTheProfiles() {
+        val (models, catalog) = engine { printerModels() to catalog() }
+        assertEquals(models, catalog.printerModels)
+        assertEquals(MODELS.map { it.name }, models.map { it.name })
+        for ((expected, model) in MODELS.zip(models)) {
+            val name = model.name
+            assertEquals(name, expected.modelId, model.modelId)
+            assertEquals(name, expected.nozzleSlots.size, model.nozzleCount)
+            assertEquals(name, expected.nozzleSlots, model.nozzleSlots)
+            assertEquals(name, expected.mainExtruder, model.mainExtruder)
+            assertEquals(name, expected.width, model.bed.width, 1e-6)
+            assertEquals(name, expected.depth, model.bed.depth, 1e-6)
+            assertEquals(name, expected.height, model.bed.height, 1e-6)
+            assertEquals(name, Point2(0.0, 0.0), model.bed.min)
+            assertEquals(name, expected.structure, model.structure)
+            assertEquals(name, listOf("0.2", "0.4", "0.6", "0.8"), model.nozzleDiameters)
+            assertEquals(name, "0.4", model.defaultNozzle)
+            assertEquals(name, model.nozzleDiameters, model.presets.map { it.nozzle })
+            for (preset in model.presets) {
+                assertEquals("$name ${preset.nozzle} nozzle", preset.name)
+                assertEquals(preset.name, model.presetFor(preset.nozzle))
+            }
+            assertEquals(name, "Textured PEI Plate", model.defaultBedType)
+            assertTrue(name, model.defaultBedType in model.bedTypes)
+            assertEquals(name, expected.nozzleSlots.any { it > 1 }, model.hasNozzleRack)
+        }
+        assertEquals(64, models.sumOf { it.presets.size })
+        assertEquals(64, models.flatMap { model -> model.presets.map { it.name } }.toSet().size)
+        assertEquals(listOf("X1", "X1", "X1", "P1", "P1", "A1", "A1", "H2", "H2", "H2", "P2", "H2", "X2", "A2", "H3", "P3"), models.map { it.series })
+        assertEquals("A1 mini", models[5].shortName)
+        assertNull(models[5].presetFor("1.0"))
+        // build plates: the profiles exclude some per model
+        val beds = models.associate { it.shortName to it.bedTypes }
+        assertEquals(listOf("High Temp Plate", "Textured PEI Plate", "Supertack Plate"), beds["A1 mini"])
+        assertEquals(listOf("Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Supertack Plate"), beds["P1S"])
+        assertEquals(listOf("Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Supertack Plate"), beds["H2D"])
+        for (model in listOf("H2C", "H3C", "P3C"))
+            assertEquals(model, listOf("Engineering Plate", "Textured PEI Plate", "Supertack Plate"), beds[model])
+
+        // nothing chosen yet: the H2D with its 0.4 mm nozzles
+        assertEquals(H2D, catalog.printer)
+        assertEquals("Bambu Lab H2D", catalog.printerModel)
+        assertEquals("O1D", catalog.currentModel!!.modelId)
+        assertEquals(listOf(1, 1), catalog.extruders.map { it.nozzleSlots })
+        assertEquals(listOf(1, 1), catalog.extruders.map { it.nozzleCount })
+        assertEquals("Bambu Lab A1 mini", catalog.printerModelById("N1")!!.name)
+        assertNull(catalog.printerModelById("unknown"))
+
+        // the list of printer presets holds those of the selected model, its nozzle sizes, as when there was one model only
+        assertEquals(catalog.currentModel!!.presets.map { PrinterPreset(it.name, "Bambu Lab H2D", it.nozzle) }, catalog.printers)
+        assertEquals(H2D, catalog.currentPrinter!!.name)
+        val mini = engine {
+            selectPrinter(A1_MINI)
+            catalog()
+        }
+        assertEquals(mini.currentModel!!.presets.map { PrinterPreset(it.name, "Bambu Lab A1 mini", it.nozzle) }, mini.printers)
+        assertEquals(listOf("0.2", "0.4", "0.6", "0.8"), mini.printers.map { it.nozzle })
+        assertEquals("0.4", mini.currentPrinter!!.nozzle)
+        assertEquals(models, mini.printerModels)
+    }
+
+    @Test
+    fun modelsAreReadFromJsonWithAndWithoutTheNewFields() {
+        // a catalogue of an engine that knows no models yet
+        val old = Catalog.parse("""{"printer":"P","printers":[{"name":"P","model":"M","nozzle":"0.4"}],"extruders":[{"index":1,"nozzle_diameter":0.4,"nozzle_type":"Standard"}]}""")
+        assertEquals(emptyList<PrinterModel>(), old.printerModels)
+        assertEquals("", old.printerModel)
+        assertNull(old.currentModel)
+        assertEquals(1, old.extruders.single().nozzleSlots)
+        assertEquals(1, old.extruders.single().nozzleCount)
+        assertEquals("", SliceResult.parse("""{"printable":true}""").printerModel)
+
+        val models = PrinterModel.parseList(
+            """[{"name":"Bambu Lab Test","model_id":"T1","series":"T","nozzle_diameters":["0.4","0.6"],"default_nozzle":"0.4",
+                |"presets":[{"nozzle":"0.4","name":"Bambu Lab Test 0.4 nozzle"},{"nozzle":"0.6","name":"Bambu Lab Test 0.6 nozzle"}],
+                |"nozzle_count":2,"nozzle_slots":[1,6],"main_extruder":2,"bed":{"width":330,"depth":320,"height":325,"min":[0,0]},
+                |"structure":"corexy","bed_types":["Textured PEI Plate"],"default_bed_type":"Textured PEI Plate"},{"name":"Bare"}]""".trimMargin()
+        )
+        assertEquals(2, models.size)
+        val model = models[0]
+        assertEquals("Test", model.shortName)
+        assertEquals("T1", model.modelId)
+        assertEquals(listOf("0.4", "0.6"), model.nozzleDiameters)
+        assertEquals("Bambu Lab Test 0.6 nozzle", model.presetFor("0.6"))
+        assertEquals(listOf(1, 6), model.nozzleSlots)
+        assertTrue(model.hasNozzleRack)
+        assertEquals(2, model.mainExtruder)
+        assertEquals(BedSize(330.0, 320.0, 325.0), model.bed)
+        // what is missing gets a harmless value
+        val bare = models[1]
+        assertEquals(1, bare.nozzleCount)
+        assertEquals(listOf(1), bare.nozzleSlots)
+        assertEquals("0.4", bare.defaultNozzle)
+        assertFalse(bare.hasNozzleRack)
+        assertNull(bare.presetFor("0.4"))
+    }
+
+    @Test
+    fun everyModelSlicesACubeInsideItsBed() {
+        val table = mutableListOf<String>()
+        for (expected in MODELS) engine {
+            val model = printerModels().first { it.name == expected.name }
+            clearScene()
+            selectPrinter(model)
+            val catalog = catalog()
+            val name = model.name
+            assertEquals("$name 0.4 nozzle", catalog.printer)
+            assertEquals(name, catalog.printerModel)
+            assertEquals(name, model.modelId, catalog.printerModelId)
+            assertEquals(name, model, catalog.currentModel)
+            assertEquals(name, model.presets.map { it.name }, catalog.printers.map { it.name })
+            assertEquals(name, model.bedTypes, catalog.bedTypes.map { it.key })
+            assertEquals(name, model.mainExtruder, catalog.mainExtruder)
+            assertEquals(name, model.nozzleSlots, catalog.extruders.map { it.nozzleSlots })
+            assertTrue(name, catalog.extruders.all { it.nozzleDiameter == 0.4 })
+            assertTrue(name, catalog.currentProcess!!.isDefault)
+            assertEquals(name, 0.2, catalog.currentProcess!!.layerHeight, 1e-9)
+            // the filament came along as the same material, on the nozzle that prints by default
+            val filament = catalog.projectFilaments.single()
+            assertEquals(name, PLA, filament.label)
+            assertEquals(name, "GFA00", filament.id)
+            assertEquals(name, "#00AE42", filament.color)
+            assertEquals(name, model.mainExtruder, filament.extruder)
+
+            val scene = addCube()
+            assertTrue(name, scene.allInside)
+            assertEquals(name, expected.width, scene.bed.width, 1e-6)
+            assertEquals(name, expected.depth, scene.bed.depth, 1e-6)
+            assertEquals(name, expected.height, scene.bed.height, 1e-6)
+            assertEquals(name, if (model.nozzleCount > 1) model.nozzleCount else 0, scene.bed.extruderAreas.count { it.size >= 3 })
+            val cube = scene.objects.single().instances.single()
+
+            val output = File(work, "out/${model.modelId}.gcode.3mf")
+            val result = slice(output)
+            assertTrue("$name: ${result.errors}", result.printable)
+            assertEquals(name, emptyList<String>(), result.errors)
+            assertEquals(name, 100, result.layers)
+            assertEquals(name, 20.0, result.height, 1e-6)
+            assertTrue("$name: ${result.timeSeconds} s", result.timeSeconds in 600..2400)
+            assertTrue("$name: ${result.weightGrams} g", result.weightGrams in 3.0..5.0)
+            assertEquals(name, model.modelId, result.printerModelId)
+            assertEquals(name, name, result.printerModel)
+            assertEquals(name, catalog.printer, result.printer)
+            assertEquals(name, 0.4, result.nozzleDiameter, 1e-9)
+            assertEquals(name, model.mainExtruder, result.filaments.single().extruder)
+            assertFalse(name, result.wipeTower)
+            assertTrue(name, output.length() > 10_000)
+
+            val paths = toolpaths()
+            assertEquals(name, 100, paths.layerCount)
+            val printed = assertPrintedInside(name, paths, scene, listOf(model.mainExtruder))
+            // the lines of the print are where the scene shows the cube
+            assertTrue("$name: printed $printed, cube ${cube.min}..${cube.max}", printed.min[0] >= cube.min.x - 0.5 && printed.max[0] <= cube.max.x + 0.5)
+            assertTrue("$name: printed $printed, cube ${cube.min}..${cube.max}", printed.min[1] >= cube.min.y - 0.5 && printed.max[1] <= cube.max.y + 0.5)
+            assertTrue("$name: printed $printed", printed.max[0] - printed.min[0] > 19 && printed.max[1] - printed.min[1] > 19)
+            assertEquals(name, 20.0, printed.max[2], 1e-3)
+            val startSequence = extent(paths) { it == SliceResult.ROLE_CUSTOM }
+            releaseToolpaths()
+            table += String.format(
+                Locale.ROOT, "%-19s | %-7s | %-9s | %4d s | %3d | %.2f g | %.0f x %.0f x %.0f | %s | %s",
+                name, model.modelId, if (result.printable) "printable" else "NOT", result.timeSeconds, result.layers, result.weightGrams,
+                scene.bed.width, scene.bed.depth, scene.bed.height, printed, startSequence,
+            )
+        }
+        assertEquals(MODELS.size, table.size)
+        println("PRINTER TABLE | model | id | result | time | layers | filament | bed | printed lines | start sequence of the printer")
+        table.forEach { println("PRINTER TABLE | $it") }
+    }
+
+    @Test
+    fun otherNozzleSizesSlice() {
+        for ((name, nozzle) in listOf("Bambu Lab A1 mini" to "0.2", "Bambu Lab P1S" to "0.6", "Bambu Lab H2D" to "0.8")) engine {
+            val model = printerModels().first { it.name == name }
+            clearScene()
+            selectPrinter(model, nozzle)
+            val what = "$name $nozzle"
+            val catalog = catalog()
+            assertEquals("$name $nozzle nozzle", catalog.printer)
+            assertEquals(what, nozzle, catalog.currentPrinter!!.nozzle)
+            assertTrue(what, catalog.extruders.all { it.nozzleDiameter == nozzle.toDouble() })
+            // the process that the profiles suggest for this nozzle, not one of the previous nozzle
+            val process = catalog.currentProcess!!
+            assertTrue(what, process.isDefault)
+            assertEquals(what, nozzle.toDouble() / 2, process.layerHeight, 1e-9)
+            assertEquals(what, PLA, catalog.projectFilaments.single().label)
+
+            val scene = addCube()
+            val result = slice(File(work, "out/${model.modelId}-$nozzle.gcode.3mf"))
+            assertTrue("$what: ${result.errors}", result.printable)
+            assertEquals(what, nozzle.toDouble(), result.nozzleDiameter, 1e-9)
+            assertEquals(what, model.modelId, result.printerModelId)
+            assertEquals(what, ceil(20.0 / process.layerHeight - 1e-6).toInt(), result.layers)
+            assertTrue("$what: ${result.timeSeconds} s", result.timeSeconds in 300..3600)
+            assertTrue("$what: ${result.weightGrams} g", result.weightGrams in 3.0..6.0)
+            assertPrintedInside(what, toolpaths(), scene, listOf(model.mainExtruder))
+            releaseToolpaths()
+            println("NOZZLE TABLE | $what | ${process.name} | ${result.timeSeconds} s | ${result.layers} layers | ${result.weightGrams} g")
+        }
+        try {
+            engine { selectPrinter(printerModels().first(), "1.0") }
+            fail("expected an error")
+        } catch (e: EngineException) {
+            assertEquals(EngineException.ERROR, e.code)
+        }
+        try {
+            engine { selectPrinter("Bambu Lab H2D 1.0 nozzle") }
+            fail("expected an error")
+        } catch (e: EngineException) {
+            assertTrue(e.code.isNotEmpty())
+        }
+        assertEquals("Bambu Lab H2D 0.8 nozzle", engine { catalog() }.printer)
+    }
+
+    @Test
+    fun everyNozzleSizeOfEveryModelSlices() {
+        val table = mutableListOf<String>()
+        for (model in engine { printerModels() }) for (preset in model.presets.filter { it.nozzle != "0.4" }) engine {
+            clearScene()
+            selectPrinter(model, preset.nozzle)
+            val what = "${model.name} ${preset.nozzle}"
+            val catalog = catalog()
+            assertEquals(what, preset.name, catalog.printer)
+            assertEquals(what, model.modelId, catalog.printerModelId)
+            // the nozzle sizes to choose from are those of this model
+            assertEquals(what, model.presets.map { PrinterPreset(it.name, model.name, it.nozzle) }, catalog.printers)
+            assertTrue(what, catalog.extruders.all { it.nozzleDiameter == preset.nozzle.toDouble() })
+            val process = catalog.currentProcess!!
+            assertTrue(what, process.isDefault)
+            assertEquals(what, preset.nozzle.toDouble() / 2, process.layerHeight, 1e-9)
+            val filament = catalog.projectFilaments.single()
+            assertEquals(what, PLA, filament.label)
+            assertEquals(what, model.mainExtruder, filament.extruder)
+
+            val scene = addCube()
+            assertTrue(what, scene.allInside)
+            val result = slice(File(work, "out/${model.modelId}-${preset.nozzle}.gcode.3mf"))
+            assertTrue("$what: ${result.errors}", result.printable)
+            assertEquals(what, preset.nozzle.toDouble(), result.nozzleDiameter, 1e-9)
+            assertEquals(what, model.modelId, result.printerModelId)
+            assertEquals(what, preset.name, result.printer)
+            assertEquals(what, ceil(20.0 / process.layerHeight - 1e-6).toInt(), result.layers)
+            assertTrue("$what: ${result.timeSeconds} s", result.timeSeconds in 300..4500)
+            assertTrue("$what: ${result.weightGrams} g", result.weightGrams in 3.0..7.0)
+            assertPrintedInside(what, toolpaths(), scene, listOf(model.mainExtruder))
+            releaseToolpaths()
+            table += String.format(
+                Locale.ROOT, "%-21s | %-35s | %4d s | %3d layers | %.2f g",
+                "${model.shortName} ${preset.nozzle}", process.name, result.timeSeconds, result.layers, result.weightGrams,
+            )
+        }
+        assertEquals(48, table.size)
+        table.forEach { println("ALL NOZZLES | $it") }
+    }
+
+    @Test
+    fun aSingleNozzlePrinterPrintsTwoFilaments() {
+        engine {
+            selectPrinter("Bambu Lab A1 0.4 nozzle")
+            setFilaments(listOf(FilamentChoice(preset(PLA), "#FF0000", 1), FilamentChoice(preset(PETG), "#0000FF", 1)))
+            addCube()
+            addCube()
+            assertNull(scene().wipeTower)
+            val one = slice(File(work, "out/a1-one-filament.gcode.3mf"))
+            assertTrue(one.errors.toString(), one.printable)
+            assertFalse(one.wipeTower)
+            assertEquals(0, one.filamentChanges)
+            assertEquals(listOf(0), one.filaments.map { it.index })
+
+            setObjectFilament(1, -1, 2)
+            val scene = scene()
+            assertEquals(listOf(1, 2), scene.filamentsUsed)
+            val tower = scene.wipeTower
+            assertNotNull(tower)
+            assertTrue(scene.allInside)
+            val two = slice(File(work, "out/a1-two-filaments.gcode.3mf"))
+            assertTrue(two.errors.toString(), two.printable)
+            assertEquals("N2S", two.printerModelId)
+            assertTrue(two.wipeTower)
+            // a change in every layer, and the nozzle is flushed at every one of them
+            assertTrue("changes: ${two.filamentChanges}", two.filamentChanges >= 99)
+            assertEquals(listOf(0, 1), two.filaments.map { it.index })
+            assertEquals(listOf("PLA", "PETG"), two.filaments.map { it.type })
+            assertEquals(listOf(1, 1), two.filaments.map { it.extruder })
+            assertTrue(two.filaments.all { it.usedGrams > 3.5 })
+            assertTrue("one filament ${one.weightGrams} g, two ${two.weightGrams} g", two.weightGrams > one.weightGrams + 10)
+
+            val paths = toolpaths()
+            assertPrintedInside("A1 with two filaments", paths, scene, listOf(1, 1))
+            // the prime tower stands where the scene announced it
+            var inTower = 0
+            for (v in 0 until paths.vertexCount) {
+                val x = paths.positions[3 * v]
+                val y = paths.positions[3 * v + 1]
+                if (x >= tower!!.x - 1 && x <= tower.x + tower.width + 1 && y >= tower.y - 1 && y <= tower.y + tower.depth + 1) inTower++
+            }
+            assertTrue("tool path points in the prime tower: $inTower", inTower > 1000)
+            releaseToolpaths()
+            println("TWO FILAMENTS | A1 | one filament ${one.weightGrams} g ${one.timeSeconds} s | two ${two.weightGrams} g ${two.timeSeconds} s, ${two.filamentChanges} changes")
+        }
+    }
+
+    @Test
+    fun theH2dPrintsTwoFilamentsWithTwoNozzles() {
+        engine {
+            setFilaments(listOf(FilamentChoice(PLA_H2D, "#FF0000", 2), FilamentChoice(PETG_H2D, "#0000FF", 1)))
+            addCube()
+            addCube()
+            setObjectFilament(1, -1, 2)
+            val scene = scene()
+            assertNotNull(scene.wipeTower)
+            assertTrue(scene.allInside)
+            val result = slice(File(work, "out/h2d-two-filaments.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertEquals("O1D", result.printerModelId)
+            assertTrue(result.wipeTower)
+            assertEquals(listOf(0, 1), result.filaments.map { it.index })
+            assertEquals(listOf(2, 1), result.filaments.map { it.extruder })
+            assertEquals(listOf("PLA", "PETG"), result.filaments.map { it.type })
+            assertTrue(result.filaments.all { it.usedGrams > 3.5 })
+            // every filament has a nozzle of its own: nothing is flushed
+            assertTrue("${result.weightGrams} g", result.weightGrams < 25)
+            assertPrintedInside("H2D with two filaments", toolpaths(), scene, listOf(2, 1))
+            releaseToolpaths()
+            println("TWO FILAMENTS | H2D | ${result.weightGrams} g ${result.timeSeconds} s, ${result.filamentChanges} changes")
+        }
+    }
+
+    @Test
+    fun aPrinterWhoseMainNozzleIsTheLeftOnePrintsWithBoth() {
+        engine {
+            selectPrinter("Bambu Lab X2D 0.4 nozzle")
+            assertEquals(1, catalog().mainExtruder)
+            assertEquals(listOf(1), catalog().projectFilaments.map { it.extruder })
+            val pla = preset(PLA)
+            setFilaments(listOf(FilamentChoice(pla, "#FF0000", 1), FilamentChoice(pla, "#0000FF", 2)))
+            addCube()
+            addCube()
+            setObjectFilament(1, -1, 2)
+            val scene = scene()
+            assertEquals(2, scene.bed.extruderAreas.size)
+            assertNotNull(scene.wipeTower)
+            assertTrue(scene.allInside)
+            val result = slice(File(work, "out/x2d-two-nozzles.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertEquals("N6", result.printerModelId)
+            assertTrue(result.wipeTower)
+            assertEquals(listOf(0, 1), result.filaments.map { it.index })
+            assertEquals(listOf(1, 2), result.filaments.map { it.extruder })
+            // every filament has a nozzle of its own: nothing is flushed
+            assertTrue("${result.weightGrams} g", result.weightGrams < 25)
+            assertPrintedInside("X2D with two nozzles", toolpaths(), scene, listOf(1, 2))
+            releaseToolpaths()
+            println("TWO FILAMENTS | X2D | ${result.weightGrams} g ${result.timeSeconds} s, ${result.filamentChanges} changes")
+        }
+    }
+
+    @Test
+    fun changingThePrinterTakesTheProjectAlong() {
+        val settingKeys = listOf("layer_height", "sparse_infill_density", "enable_support")
+        fun EngineSession.processValues() = describeSettings(EngineSession.SCOPE_PROCESS, settingKeys)
+        fun EngineSession.temperature() = describeSettings(EngineSession.filamentScope(0), listOf("nozzle_temperature")).single().value
+        fun EngineSession.retraction() = describeSettings(EngineSession.SCOPE_PRINTER, listOf("retraction_length")).single()
+        engine {
+            setFilaments(listOf(FilamentChoice(PLA_H2D, "#FF0000", 2), FilamentChoice(PETG_H2D, "#0000FF", 1)))
+            addCube()
+            openFile(model("tshape.stl"))
+            importPending()
+            setObjectFilament(1, -1, 2)
+            setSetting(EngineSession.SCOPE_PROCESS, "layer_height", "0.16")
+            setSetting(EngineSession.SCOPE_PROCESS, "sparse_infill_density", "25%")
+            setSetting(EngineSession.SCOPE_PROCESS, "enable_support", "1")
+            setSetting(EngineSession.filamentScope(0), "nozzle_temperature", "215")
+            setSetting(EngineSession.SCOPE_PRINTER, "retraction_length", "1.7")
+            assertTrue(retraction().modified)
+            val before = scene()
+            assertTrue(before.allInside)
+            val places = before.objects.map { it.instances[0].offset }
+            assertTrue(slice(File(work, "out/change-h2d.gcode.3mf")).printable)
+            assertTrue(toolpaths().vertexCount > 0)
+
+            // --- to the small printer with one nozzle ---
+            selectPrinter(A1_MINI)
+            assertEquals("the slice result belongs to the other printer", 0, toolpaths().vertexCount)
+            var catalog = catalog()
+            assertEquals(A1_MINI, catalog.printer)
+            assertEquals("N1", catalog.printerModelId)
+            assertEquals("0.20mm Standard", catalog.currentProcess!!.label)
+            assertTrue(catalog.processModified)
+            assertEquals(listOf("0.16", "25%", "1"), processValues().map { it.value })
+            assertTrue(processValues().all { it.modified })
+            assertEquals(listOf(PLA, PETG), catalog.projectFilaments.map { it.label })
+            assertEquals(listOf("PLA", "PETG"), catalog.projectFilaments.map { it.type })
+            assertEquals(listOf("#FF0000", "#0000FF"), catalog.projectFilaments.map { it.color })
+            assertEquals(listOf(1, 1), catalog.projectFilaments.map { it.extruder })
+            assertTrue(catalog.projectFilaments.all { p -> catalog.filaments.any { it.name == p.preset } })
+            assertTrue(catalog.projectFilaments.none { it.preset == PLA_H2D || it.preset == PETG_H2D })
+            // the changed temperature belongs to the material and came along; the retraction belonged to the H2D
+            assertEquals(listOf(true, false), catalog.projectFilaments.map { it.modified })
+            assertEquals("215", temperature())
+            assertFalse(retraction().modified)
+
+            var scene = scene()
+            assertEquals(180.0, scene.bed.width, 1e-6)
+            assertEquals(2, scene.objects.size)
+            assertTrue(scene.allInside)
+            assertEquals(listOf(1, 2), scene.objects.map { it.filament })
+            // the layout was moved as a whole
+            val small = scene.objects.map { it.instances[0].offset }
+            assertEquals(places[1].x - places[0].x, small[1].x - small[0].x, 1e-6)
+            assertEquals(places[1].y - places[0].y, small[1].y - small[0].y, 1e-6)
+            assertTrue(abs(small[0].x - places[0].x) > 1)
+            val tower = scene.wipeTower!!
+            assertTrue(tower.x >= 0 && tower.y >= 0 && tower.x + tower.width <= 180 && tower.y + tower.depth <= 180)
+            val onMini = slice(File(work, "out/change-a1mini.gcode.3mf"))
+            assertTrue(onMini.errors.toString(), onMini.printable)
+            assertEquals("N1", onMini.printerModelId)
+            assertEquals(listOf(1, 1), onMini.filaments.map { it.extruder })
+            // the T shape is 35 mm high: a first layer of 0.2 mm and 218 of 0.16 mm
+            assertEquals(35.0, before.objects[1].size.z, 1e-6)
+            assertEquals(219, onMini.layers)
+            assertTrue(onMini.supportUsed)
+            assertPrintedInside("A1 mini after the change", toolpaths(), scene, listOf(1, 1))
+
+            // --- and back ---
+            selectPrinter(H2D)
+            assertEquals(0, toolpaths().vertexCount)
+            catalog = catalog()
+            assertEquals(PROCESS_H2D, catalog.process)
+            assertEquals(listOf(PLA_H2D, PETG_H2D), catalog.projectFilaments.map { it.preset })
+            assertEquals(listOf("#FF0000", "#0000FF"), catalog.projectFilaments.map { it.color })
+            // a printer with one nozzle does not know which filament was on the left: both are on the main nozzle
+            assertEquals(listOf(2, 2), catalog.projectFilaments.map { it.extruder })
+            assertEquals(listOf("0.16", "25%", "1"), processValues().map { it.value })
+            assertEquals("215", temperature())
+            assertFalse(retraction().modified)
+            scene = scene()
+            assertTrue(scene.allInside)
+            // what is on the plate stays where it is
+            for (i in small.indices) assertNear("object $i", Point2(small[i].x, small[i].y), scene.objects[i].instances[0].offset)
+            val back = slice(File(work, "out/change-h2d-again.gcode.3mf"))
+            assertTrue(back.errors.toString(), back.printable)
+            assertEquals("O1D", back.printerModelId)
+            assertPrintedInside("H2D after the change", toolpaths(), scene, listOf(2, 2))
+
+            // --- another nozzle size: what depends on it is not taken along ---
+            selectPrinter("Bambu Lab H2D 0.2 nozzle")
+            catalog = catalog()
+            assertEquals(0.1, catalog.currentProcess!!.layerHeight, 1e-9)
+            assertEquals(listOf("0.1", "25%", "1"), processValues().map { it.value })
+            assertEquals(listOf(false, true, true), processValues().map { it.modified })
+            assertEquals(listOf(PLA, PETG), catalog.projectFilaments.map { it.label })
+            assertEquals("215", temperature())
+            val fine = slice(File(work, "out/change-h2d-02.gcode.3mf"))
+            assertTrue(fine.errors.toString(), fine.printable)
+            assertEquals(0.2, fine.nozzleDiameter, 1e-9)
+            releaseToolpaths()
+        }
+    }
+
+    @Test
+    fun aMaterialThatTheNewPrinterLacksIsReplaced() {
+        engine {
+            val h2d = catalog().filaments
+            val tpu = h2d.first { it.label == "Bambu TPU 85A" }
+            val abs = h2d.first { it.label == "Bambu ABS" }
+            setFilaments(listOf(FilamentChoice(tpu.name, "#123456", 2), FilamentChoice(abs.name, "#654321", 1)))
+            setSetting(EngineSession.filamentScope(0), "nozzle_temperature", "233")
+            setSetting(EngineSession.filamentScope(1), "nozzle_temperature", "263")
+            assertEquals(listOf(true, true), catalog().projectFilaments.map { it.modified })
+
+            selectPrinter(A1_MINI)
+            val catalog = catalog()
+            assertTrue(catalog.filaments.none { it.label == tpu.label || it.label == abs.label })
+            assertTrue(catalog.filaments.none { it.type == "ABS" })
+            val now = catalog.projectFilaments
+            assertEquals(2, now.size)
+            assertTrue(now.all { p -> catalog.filaments.any { it.name == p.preset } })
+            // another flexible material of the same vendor
+            assertEquals("TPU", now[0].type)
+            assertEquals("Bambu Lab", catalog.filamentPreset(now[0].preset)!!.vendor)
+            // the A1 mini prints no ABS at all: the material that the printer starts with takes its place
+            assertEquals(PLA, now[1].label)
+            assertEquals(listOf("#123456", "#654321"), now.map { it.color })
+            assertEquals(listOf(1, 1), now.map { it.extruder })
+            // what was changed for the previous materials does not apply to other ones
+            assertEquals(listOf(false, false), now.map { it.modified })
+            println("FILAMENTS | ${tpu.label} and ${abs.label} of the H2D became ${now[0].label} and ${now[1].label} on the A1 mini")
+        }
+    }
+
+    @Test
+    fun anObjectThatOnlyFitsTheBiggerBedIsPutBesideThePlate() {
+        engine {
+            addCube()
+            // a slab of 200 x 200 x 2 mm
+            setInstanceTransform(0, 0, Vec3(175.0, 160.0, 1.0), Vec3.ZERO, Vec3(10.0, 10.0, 0.1))
+            dropToBed(0)
+            assertTrue(scene().allInside)
+
+            selectPrinter(A1_MINI)
+            val small = scene()
+            assertEquals(180.0, small.bed.width, 1e-6)
+            assertFalse(small.allInside)
+            val slab = small.objects.single().instances.single()
+            assertFalse(slab.inside)
+            assertEquals(200.0, slab.max.x - slab.min.x, 1e-6)
+            assertEquals(200.0, slab.max.y - slab.min.y, 1e-6)
+            assertTrue("the slab lies at x ${slab.min.x}..${slab.max.x}", slab.min.x >= small.bed.max.x)
+            try {
+                slice(File(work, "out/too-large.gcode.3mf"))
+                fail("expected an error")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.OUTSIDE_PLATE, e.code)
+            }
+
+            selectPrinter(H2D)
+            val large = scene()
+            assertTrue(large.allInside)
+            val again = large.objects.single().instances.single()
+            assertTrue(again.inside)
+            assertEquals(200.0, again.max.x - again.min.x, 1e-6)
+            assertEquals(200.0, again.max.y - again.min.y, 1e-6)
+            assertEquals(2.0, again.max.z - again.min.z, 1e-6)
+            assertEquals(0.0, again.min.z, 1e-6)
+            val result = slice(File(work, "out/slab-h2d.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertEquals(10, result.layers)
+            assertPrintedInside("slab on the H2D", toolpaths(), large, listOf(2))
+            releaseToolpaths()
+        }
+    }
+
+    @Test
+    fun objectsThatTheNewNozzleDoesNotReachAreMoved() {
+        engine {
+            selectPrinter("Bambu Lab A1 0.4 nozzle")
+            addCube()
+            // at the left edge of the plate
+            setInstanceTransform(0, 0, Vec3(12.0, 128.0, 10.0), Vec3.ZERO, Vec3.ONE)
+            assertTrue(scene().allInside)
+            // the main nozzle of the H2D is the right one, which does not reach the left 25 mm of the plate
+            selectPrinter(H2D)
+            assertEquals(listOf(2), catalog().projectFilaments.map { it.extruder })
+            val scene = scene()
+            assertTrue(scene.allInside)
+            val cube = scene.objects.single().instances.single()
+            val reach = scene.bed.extruderAreas[1]
+            assertEquals(25.0, reach.minOf { it.x }, 1e-6)
+            assertTrue("the cube lies at x ${cube.min.x}..${cube.max.x}", cube.min.x >= reach.minOf { it.x } && cube.max.x <= reach.maxOf { it.x })
+            val result = slice(File(work, "out/moved-into-reach.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertPrintedInside("cube moved into reach", toolpaths(), scene, listOf(2))
+            releaseToolpaths()
+        }
+    }
+
+    @Test
+    fun switchingBackAndForthKeepsTheProject() {
+        val route = listOf(
+            A1_MINI, H2D, "Bambu Lab H3C 0.4 nozzle", "Bambu Lab X2D 0.6 nozzle", "Bambu Lab H2C 0.4 nozzle", "Bambu Lab P1S 0.2 nozzle",
+            "Bambu Lab A2L 0.8 nozzle", "Bambu Lab P3C 0.4 nozzle", A1_MINI, H2D,
+        )
+        val sliceOn = setOf(A1_MINI, "Bambu Lab H3C 0.4 nozzle", "Bambu Lab X2D 0.6 nozzle", H2D)
+        engine {
+            setFilaments(listOf(FilamentChoice(PLA_H2D, "#FF0000", 2), FilamentChoice(PETG_H2D, "#0000FF", 1)))
+            addCube()
+            addCube()
+            setObjectFilament(1, -1, 2)
+            setSetting(EngineSession.SCOPE_PROCESS, "wall_loops", "3")
+            repeat(2) { round ->
+                for (printer in route) {
+                    selectPrinter(printer)
+                    val what = "round $round, $printer"
+                    val catalog = catalog()
+                    assertEquals(what, printer, catalog.printer)
+                    assertEquals(what, listOf("PLA", "PETG"), catalog.projectFilaments.map { it.type })
+                    assertEquals(what, listOf("#FF0000", "#0000FF"), catalog.projectFilaments.map { it.color })
+                    assertTrue(what, catalog.projectFilaments.all { it.extruder in 1..catalog.extruders.size })
+                    assertTrue(what, catalog.projectFilaments.all { p -> catalog.filaments.any { it.name == p.preset } })
+                    assertTrue(what, catalog.processes.any { it.name == catalog.process })
+                    assertTrue(what, catalog.bedTypes.any { it.key == catalog.bedType })
+                    assertEquals(what, "3", describeSettings(EngineSession.SCOPE_PROCESS, listOf("wall_loops")).single().value)
+                    val scene = scene()
+                    assertEquals(what, 2, scene.objects.size)
+                    assertTrue(what, scene.allInside)
+                    assertEquals(what, listOf(1, 2), scene.filamentsUsed)
+                    assertEquals(what, 0, toolpaths().vertexCount)
+                    if (printer in sliceOn) {
+                        val result = slice(File(work, "out/route-$round.gcode.3mf"))
+                        assertTrue("$what: ${result.errors}", result.printable)
+                        assertEquals(what, catalog.printerModelId, result.printerModelId)
+                        assertEquals(what, listOf(0, 1), result.filaments.map { it.index })
+                        assertPrintedInside(what, toolpaths(), scene, catalog.projectFilaments.map { it.extruder })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun buildPlatesFollowThePrinter() {
+        engine {
+            setBedType("High Temp Plate")
+            assertEquals("High Temp Plate", catalog().bedType)
+            // the H2C cannot use it: the plate that it is delivered with takes its place
+            selectPrinter("Bambu Lab H2C 0.4 nozzle")
+            val h2c = catalog()
+            assertEquals("Textured PEI Plate", h2c.bedType)
+            assertEquals(listOf("Engineering Plate", "Textured PEI Plate", "Supertack Plate"), h2c.bedTypes.map { it.key })
+            try {
+                setBedType("High Temp Plate")
+                fail("expected an error")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.ERROR, e.code)
+            }
+            setBedType("Engineering Plate")
+            // a plate that the next printer can use as well stays
+            selectPrinter("Bambu Lab P1S 0.4 nozzle")
+            assertEquals("Engineering Plate", catalog().bedType)
+            selectPrinter(A1_MINI)
+            assertEquals("Textured PEI Plate", catalog().bedType)
+        }
+    }
+
+    @Test
+    fun aNozzleRackHoldsSeveralHotends() {
+        engine {
+            selectPrinter("Bambu Lab H2C 0.4 nozzle")
+            assertEquals(listOf(1, 6), catalog().extruders.map { it.nozzleSlots })
+            assertEquals(listOf(1, 6), catalog().extruders.map { it.nozzleCount })
+            assertEquals(2, catalog().mainExtruder)
+            val pla = preset(PLA)
+            setFilaments(listOf(FilamentChoice(pla, "#FF0000", 2), FilamentChoice(pla, "#0000FF", 2)))
+            addCube()
+            addCube()
+            setObjectFilament(1, -1, 2)
+            val scene = scene()
+            try {
+                val full = slice(File(work, "out/h2c-rack.gcode.3mf"))
+                assertTrue(full.errors.toString(), full.printable)
+                assertEquals("O1C2", full.printerModelId)
+                assertEquals(listOf(2, 2), full.filaments.map { it.extruder })
+                assertPrintedInside("H2C with a full rack", toolpaths(), scene, listOf(2, 2))
+
+                // a single hotend on the right: both filaments go through it and it is flushed at every change
+                setNozzleCount(2, 1)
+                assertEquals(listOf(1, 1), catalog().extruders.map { it.nozzleCount })
+                val one = slice(File(work, "out/h2c-one-hotend.gcode.3mf"))
+                assertTrue(one.errors.toString(), one.printable)
+                assertTrue("full rack ${full.weightGrams} g, one hotend ${one.weightGrams} g", one.weightGrams > full.weightGrams + 20)
+                setNozzleCount(2, 2)
+                val two = slice(File(work, "out/h2c-two-hotends.gcode.3mf"))
+                assertEquals(full.weightGrams, two.weightGrams, 0.01)
+                println("NOZZLE RACK | H2C, two filaments on the right | 6 hotends ${full.weightGrams} g ${full.timeSeconds} s | 1 hotend ${one.weightGrams} g ${one.timeSeconds} s")
+
+                for ((extruder, count) in listOf(2 to 0, 2 to 7, 1 to 1, 3 to 1)) {
+                    try {
+                        setNozzleCount(extruder, count)
+                        fail("expected an error for nozzle $extruder, $count hotends")
+                    } catch (e: EngineException) {
+                        assertEquals(EngineException.ERROR, e.code)
+                    }
+                }
+                assertEquals(listOf(1, 2), catalog().extruders.map { it.nozzleCount })
+                // the kind of hotend applies to the whole rack and keeps the number
+                setNozzleVolumeType(2, "High Flow")
+                assertEquals(listOf("Standard", "High Flow"), catalog().extruders.map { it.nozzleType })
+                assertEquals(listOf(1, 2), catalog().extruders.map { it.nozzleCount })
+                assertTrue(slice(File(work, "out/h2c-high-flow.gcode.3mf")).printable)
+            } finally {
+                // the engine remembers the hotends of a model for as long as it runs
+                setNozzleCount(2, 6)
+                setNozzleVolumeType(2, "Standard")
+            }
+            assertEquals(listOf("Standard", "Standard"), catalog().extruders.map { it.nozzleType })
+            assertEquals(listOf(1, 6), catalog().extruders.map { it.nozzleCount })
+
+            // a printer without a rack
+            selectPrinter(H2D)
+            try {
+                setNozzleCount(2, 2)
+                fail("expected an error")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.ERROR, e.code)
+            }
+        }
+    }
+
+    @Test
+    fun theHotendsOfARackFollowTheNozzleSize() {
+        engine {
+            selectPrinter("Bambu Lab H2C 0.4 nozzle")
+            addCube()
+            try {
+                setNozzleCount(2, 3)
+                setNozzleVolumeType(2, "High Flow")
+                // 0.2 mm hotends are not made for high flow: there the rack holds standard ones, and keeps them
+                val route = listOf("0.6" to "High Flow", "0.2" to "Standard", "0.4" to "Standard", "0.8" to "Standard")
+                for ((nozzle, kind) in route) {
+                    selectPrinter("Bambu Lab H2C $nozzle nozzle")
+                    val extruders = catalog().extruders
+                    assertEquals(nozzle, listOf(1, 3), extruders.map { it.nozzleCount })
+                    assertEquals(nozzle, listOf("Standard", kind), extruders.map { it.nozzleType })
+                    assertTrue(nozzle, extruders.all { it.nozzleDiameter == nozzle.toDouble() })
+                    val result = slice(File(work, "out/h2c-rack-$nozzle.gcode.3mf"))
+                    assertTrue("$nozzle: ${result.errors}", result.printable)
+                    assertEquals(nozzle, nozzle.toDouble(), result.nozzleDiameter, 1e-9)
+                }
+                // also after another printer was selected in between
+                selectPrinter(A1_MINI)
+                selectPrinter("Bambu Lab H2C 0.2 nozzle")
+                assertEquals(listOf(1, 3), catalog().extruders.map { it.nozzleCount })
+                assertTrue(slice(File(work, "out/h2c-rack-again.gcode.3mf")).printable)
+            } finally {
+                selectPrinter("Bambu Lab H2C 0.4 nozzle")
+                setNozzleCount(2, 6)
+                setNozzleVolumeType(2, "Standard")
+            }
+            assertEquals(listOf(1, 6), catalog().extruders.map { it.nozzleCount })
+        }
+    }
+
+    @Test
+    fun printersWithAHotendPerFilamentSlice() {
+        for ((printer, slots) in listOf("Bambu Lab H3C 0.4 nozzle" to 9, "Bambu Lab P3C 0.4 nozzle" to 7)) engine {
+            clearScene()
+            selectPrinter(printer)
+            val catalog = catalog()
+            val extruder = catalog.extruders.single()
+            assertEquals(printer, slots, extruder.nozzleSlots)
+            assertEquals(printer, slots, extruder.nozzleCount)
+            assertTrue(printer, "Standard" in extruder.nozzleTypes)
+            val pla = preset(PLA)
+            setFilaments(listOf(FilamentChoice(pla, "#FF0000", 1), FilamentChoice(pla, "#0000FF", 1)))
+            addCube()
+            addCube()
+            setObjectFilament(1, -1, 2)
+            val scene = scene()
+            assertTrue(printer, scene.allInside)
+            val result = slice(File(work, "out/rack-${catalog.printerModelId}.gcode.3mf"))
+            assertTrue("$printer: ${result.errors}", result.printable)
+            assertEquals(printer, catalog.printerModelId, result.printerModelId)
+            assertEquals(printer, listOf(1, 1), result.filaments.map { it.extruder })
+            assertTrue(printer, result.wipeTower)
+            // every filament has a hotend of its own: nothing is flushed
+            assertTrue("$printer: ${result.weightGrams} g", result.weightGrams < 25)
+            assertPrintedInside(printer, toolpaths(), scene, listOf(1, 1))
+            releaseToolpaths()
+            println("NOZZLE RACK | $printer, two filaments | ${result.weightGrams} g ${result.timeSeconds} s, hotends: ${extruder.nozzleType}")
+        }
+    }
+
+    @Test
+    fun aProjectWithSeveralPlatesIsImportedForAnyPrinter() {
+        val project = File(work, "two-plates.3mf").also { TestProjects.twoPlates(it) }
+        engine {
+            // --- on the printer that the project was made for ---
+            val info = openFile(project)
+            assertTrue(info.isProject)
+            assertEquals(2, info.objects)
+            assertEquals(listOf("first", "second"), info.plates.map { it.name })
+            assertEquals(listOf(1, 1), info.plates.map { it.objects })
+            assertEquals(listOf("#FF8000", "#0080FF"), info.filaments.map { it.color })
+            assertEquals(listOf("PLA", "PETG"), info.filaments.map { it.type })
+            assertEquals(H2D, info.printer)
+            assertEquals(0.16, info.layerHeight!!, 1e-9)
+            assertEquals(listOf("sparse_infill_density"), info.settings.map { it.key })
+
+            var scene = importPending(ImportOptions(plate = 2))
+            assertEquals(listOf("cube30"), scene.objects.map { it.name })
+            assertEquals(2, scene.objects[0].filament)
+            assertTrue(scene.allInside)
+            // the same plate: the object keeps its place on it
+            assertNear("cube30 on the H2D", Point2(TestProjects.PLATE_WIDTH / 2, TestProjects.PLATE_DEPTH / 2), scene.objects[0].instances[0].offset, 1e-3)
+            var catalog = catalog()
+            assertEquals(listOf(PLA_H2D, PETG_H2D), catalog.projectFilaments.map { it.preset })
+            assertEquals(listOf("#FF8000", "#0080FF"), catalog.projectFilaments.map { it.color })
+            assertEquals(listOf(2, 1), catalog.projectFilaments.map { it.extruder })
+            assertEquals("0.16mm Standard @BBL H2D", catalog.process)
+            assertEquals("30%", describeSettings(EngineSession.SCOPE_PROCESS, listOf("sparse_infill_density")).single().value)
+
+            // --- everything at once ---
+            clearScene()
+            openFile(project)
+            scene = importPending()
+            assertEquals(listOf("cube20", "cube30"), scene.objects.map { it.name })
+            assertEquals(listOf(1, 2), scene.objects.map { it.filament })
+            assertTrue(scene.allInside)
+
+            // --- on a printer with another plate and one nozzle ---
+            clearScene()
+            selectPrinter("Bambu Lab P1S 0.4 nozzle")
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            assertEquals(2, openFile(project).plates.size)
+            scene = importPending(ImportOptions(plate = 2))
+            assertEquals(listOf("cube30"), scene.objects.map { it.name })
+            assertTrue(scene.allInside)
+            assertNear("cube30 on the P1S", Point2(128.0, 128.0), scene.objects[0].instances[0].offset, 1e-3)
+            catalog = catalog()
+            assertEquals(listOf(PLA, PETG), catalog.projectFilaments.map { it.label })
+            assertEquals(listOf("#FF8000", "#0080FF"), catalog.projectFilaments.map { it.color })
+            assertEquals(listOf(1, 1), catalog.projectFilaments.map { it.extruder })
+            assertEquals(0.16, catalog.currentProcess!!.layerHeight, 1e-9)
+            assertEquals("30%", describeSettings(EngineSession.SCOPE_PROCESS, listOf("sparse_infill_density")).single().value)
+            val result = slice(File(work, "out/project-plate2-p1s.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            assertEquals("C12", result.printerModelId)
+            assertEquals(listOf(1), result.filaments.map { it.index })
+            assertEquals("PETG", result.filaments.single().type)
+            // a first layer of 0.2 mm and 186 of 0.16 mm; the rest of 0.04 mm is too thin for a layer
+            assertEquals(187, result.layers)
+            assertPrintedInside("plate 2 on the P1S", toolpaths(), scene, listOf(1, 1))
+            releaseToolpaths()
+        }
+    }
+
+    @Test
+    fun aSampleProjectOfBambuStudioIsImportedForAnyPrinter() {
+        // a calibration project of Bambu Studio for the H2D (eight filaments); it comes with the sources of the engine
+        val sample = File(hostLib!!, "../../src/BambuStudio/resources/calib/pressure_advance/auto_pa_line_dual.3mf")
+        assumeTrue("sample project not found: $sample", sample.isFile)
+        for (printer in listOf(H2D, "Bambu Lab A1 0.4 nozzle", "Bambu Lab H3C 0.4 nozzle")) engine {
+            clearScene()
+            selectPrinter(printer)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            val info = openFile(sample)
+            assertTrue(info.isProject)
+            assertEquals(8, info.objects)
+            assertEquals(1, info.plates.size)
+            assertEquals(8, info.filaments.size)
+            assertEquals(H2D, info.printer)
+            val scene = importPending()
+            assertEquals(printer, 8, scene.objects.size)
+            assertTrue(printer, scene.allInside)
+            assertEquals(printer, (1..8).toList(), scene.filamentsUsed)
+            val catalog = catalog()
+            assertEquals(printer, info.filaments.map { it.color }, catalog.projectFilaments.map { it.color })
+            assertTrue(printer, catalog.projectFilaments.all { it.label == PLA })
+            assertTrue(printer, catalog.projectFilaments.all { p -> catalog.filaments.any { it.name == p.preset } })
+            // the project puts all of its filaments on the left nozzle
+            assertEquals(printer, List(8) { 1 }, catalog.projectFilaments.map { it.extruder })
+            val result = slice(File(work, "out/sample-${catalog.printerModelId}.gcode.3mf"))
+            assertTrue("$printer: ${result.errors}", result.printable)
+            assertEquals(printer, catalog.printerModelId, result.printerModelId)
+            assertEquals(printer, 8, result.filaments.size)
+            // eight lines of one layer
+            assertEquals(printer, 1, result.layers)
+            assertPrintedInside(printer, toolpaths(), scene, List(8) { 1 }, minVertices = 16)
+            releaseToolpaths()
+        }
+    }
+}

@@ -108,12 +108,36 @@ public:
 
     // --- presets -------------------------------------------------------------------------
     // Printers, compatible process and filament presets, bed types, nozzles and the current selection.
+    // "printers" holds the presets of the selected printer model, one per nozzle size; "printer_models" lists every
+    // printer model of the profiles with its presets (see printer_models_json()).
     std::string catalog_json() const;
+    // JSON array with one entry per printer model of the profiles, in the order of the profiles:
+    // {"name": "Bambu Lab A1 mini", "model_id": "N1" (as the printers announce it), "series": "A1",
+    //  "nozzle_diameters": ["0.2", "0.4", ...], "default_nozzle": "0.4" (the size that the printers are delivered with),
+    //  "presets": [{"nozzle": "0.4", "name": "Bambu Lab A1 mini 0.4 nozzle"}, ...],
+    //  "nozzle_count": 1 | 2 (nozzles that filaments are assigned to),
+    //  "nozzle_slots": [1] | [1, 6] | [9] (hotends that each of them can hold ready: more than one is a nozzle rack),
+    //  "main_extruder": 1 | 2, "bed": {"width": 180, "depth": 180, "height": 180, "min": [0, 0]},
+    //  "structure": "corexy" | "i3", "bed_types": [keys], "default_bed_type": key}
+    std::string printer_models_json() const;
+    // Selects another printer preset. The project is taken along: the process preset of the same name (or else of the
+    // same layer height), for every filament the preset of the same material, the changed settings that still apply,
+    // the colours and the objects. Filaments of the main nozzle stay on the main nozzle. Objects that are not on the
+    // new plate anymore are put back onto it (the layout is centred or, if that is not enough, arranged anew); what
+    // fits nowhere lies beside the plate. The result of the last slice is dropped.
     void select_printer(const std::string &preset_name);
     void select_process(const std::string &preset_name);
     void set_bed_type(const std::string &bed_type_key);
     // Flow type of the hotend mounted on an extruder (1 = left, 2 = right): "Standard", "High Flow", ...
+    // On an extruder with a nozzle rack all hotends of the rack are of this type.
     void set_nozzle_volume_type(int extruder, const std::string &volume_type_key);
+    // Number of hotends that an extruder with a nozzle rack has at hand (1 .. its number of slots). The slicer
+    // spreads the filaments of that extruder over them. Without a call the rack counts as full. The engine
+    // remembers number and kind per printer model while it runs; with another nozzle size of that model the
+    // hotends are of that size.
+    // Where the rack belongs to the only extruder (H3C, P3C) the number does not change the result: every filament
+    // gets a hotend of its own there, as long as nothing is known about what the printer has loaded.
+    void set_nozzle_count(int extruder, int count);
     // JSON array of {"preset": name, "color": "#RRGGBB", "extruder": 1|2}. The array defines the
     // project filaments (filament 1 is the first entry). "extruder" selects the nozzle that prints
     // the filament on dual nozzle printers (1 = left, 2 = right).

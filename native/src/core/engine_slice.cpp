@@ -384,7 +384,7 @@ json Engine::Impl::export_3mf(const std::string &output_path)
 
     plate->plate_index   = 0;
     plate->filament_maps = filament_map();
-    if (extruder_count() > 1) {
+    if (extruder_count() > 1 || has_nozzle_rack()) {
         // The nozzle of every filament is fixed by the app (see build_print_config()).
         plate->config.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmManual));
         plate->config.set_key_value("filament_map", new ConfigOptionInts(plate->filament_maps));
@@ -491,6 +491,19 @@ json Engine::Impl::export_3mf(const std::string &output_path)
 // ---------------------------------------------------------------------------------------
 // slicing
 // ---------------------------------------------------------------------------------------
+
+void Engine::Impl::invalidate_slice()
+{
+    toolpaths.clear();
+    gcode_result.reset();
+    {
+        // The slicer starts anew as well: nothing of what it has kept fits another printer.
+        std::lock_guard<std::mutex> lock(print_mutex);
+        print.reset();
+    }
+    boost::system::error_code ec;
+    fs::remove(fs::path(tmp_dir) / "plate_1.gcode", ec);
+}
 
 std::string Engine::slice(const std::string &output_path, const ProgressFn &progress)
 {
@@ -674,6 +687,8 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     out["errors"]           = errors;
     out["printable"]        = errors.empty();
     out["bed_type"]         = bed_type_to_gcode_string(print.config().curr_bed_type.value);
+    out["printer"]          = d.bundle->printers.get_selected_preset_name();
+    out["printer_model"]    = d.printer_config().opt_string("printer_model");
     out["printer_model_id"] = d.bundle->printers.get_edited_preset().get_printer_type(d.bundle.get());
     out["support_used"]     = print.is_support_used();
     out["wipe_tower"]       = print.has_wipe_tower();

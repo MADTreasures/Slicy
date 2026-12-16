@@ -84,6 +84,8 @@ struct Engine::Impl
 
     Slic3r::AppConfig                     app_config;
     std::unique_ptr<Slic3r::PresetBundle> bundle;
+    // Names of the printer models in the order in which the profiles list them.
+    std::vector<std::string> model_order;
 
     // Per filament overrides of filament settings: key -> serialised single value.
     std::vector<std::map<std::string, std::string>> filament_overrides;
@@ -110,10 +112,20 @@ struct Engine::Impl
     void   require_init() const;
     size_t filament_count() const { return bundle->filament_presets.size(); }
     int    extruder_count() const { return bundle->get_printer_extruder_count(); }
+    // An extruder of the printer holds several hotends ready and changes between them.
+    bool has_nozzle_rack() const;
     // 1-based extruder of each filament
     std::vector<int> filament_map() const;
+    // Kind of hotend (value of NozzleVolumeType) that each filament is printed with, for the given extruders.
+    std::vector<int> filament_volume_types(const std::vector<int> &maps) const;
+    // Gives the hotends of a nozzle rack the nozzle size of the selected printer preset.
+    void fit_nozzle_rack();
     // Makes the state of the bundle consistent after printer / filament changes.
     void after_printer_change();
+    // Selects another printer preset and takes the project (process, filaments, settings, objects) along.
+    void change_printer(const std::string &preset_name);
+    // The models of the profiles with what an app needs to offer them (see Engine::printer_models_json()).
+    json printer_models() const;
     void sync_filament_selection();
     void ensure_filament_count(size_t count);
     void recalc_flush_volumes();
@@ -127,14 +139,21 @@ struct Engine::Impl
     void select_process(const std::string &preset_name);
     void set_filaments(const json &filaments);
     void set_setting(const std::string &scope, const std::string &key, const std::string &value);
-    // The filament preset of the selected printer that corresponds to a preset / material of a project file.
-    std::string match_filament_preset(const std::string &project_preset, const std::string &type) const;
+    // Keeps a changed filament setting; a value equal to that of the preset is no change.
+    void set_filament_override(size_t filament, const std::string &key, const std::string &value);
+    // The filament preset of the selected printer that corresponds to a preset / material of a project file or of
+    // another printer. With a vendor, a material of the same kind from that vendor is preferred to others.
+    std::string match_filament_preset(const std::string &project_preset, const std::string &type, const std::string &vendor = std::string()) const;
     // Takes over the process preset and the model related settings of a project file.
     void apply_project_settings(const Slic3r::DynamicPrintConfig &config);
 
     // --- scene ---
     BedInfo                     bed() const;
     void                        update_volume_state();
+    // Every copy is inside the printable volume and clear of the places that the printer and the prime tower need.
+    bool                        layout_fits() const;
+    // Puts the objects back onto the plate after the printer has changed. What is on the plate stays where it is.
+    void                        refit_objects();
     Slic3r::ModelObject        *object_at(int index) const;
     // Objects must not refer to filaments that do not exist (anymore).
     void                        clamp_object_filaments();
@@ -153,6 +172,8 @@ struct Engine::Impl
     json scene() const;
 
     // --- slicing ---
+    // The result of the last slice does not belong to the project anymore.
+    void invalidate_slice();
     void build_toolpaths();
     // Writes the .gcode.3mf and returns the filament usage that is recorded in it.
     json export_3mf(const std::string &output_path);
@@ -164,5 +185,7 @@ std::string            normalize_color(const std::string &color);
 json                   points_to_json(const Slic3r::Pointfs &pts);
 // "Bambu PLA Basic @BBL H2D" -> "Bambu PLA Basic"
 std::string            strip_vendor_suffix(const std::string &name);
+// The printer profiles name the build plates that a model cannot use by their key or by their English name.
+bool                   bed_type_supported(const Slic3r::VendorProfile::PrinterModel *model, const std::string &bed_type_key);
 
 } // namespace slicy

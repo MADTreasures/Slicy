@@ -41,14 +41,42 @@ class EngineSession internal constructor() {
 
     fun catalog(): Catalog = Catalog.parse(NativeEngine.nativeCatalog())
 
+    /** The printer models of the profiles, in the order of the profiles. The same list is part of [catalog]. */
+    fun printerModels(): List<PrinterModel> = PrinterModel.parseList(NativeEngine.nativePrinterModels())
+
+    /**
+     * Selects another printer preset and takes the project along: the process of the same name (or else of the same
+     * layer height), for every filament the preset of the same material, the changed settings that still apply, the
+     * colours and the objects. Filaments of the main nozzle stay on the main nozzle. Objects that are not on the new
+     * plate anymore are put back onto it (the layout is centred or, if that is not enough, arranged anew); what fits
+     * nowhere lies beside the plate, see [Scene.allInside]. The result of the last slice is dropped.
+     */
     fun selectPrinter(name: String) = NativeEngine.nativeSelectPrinter(name)
+
+    /** Selects the preset of [model] for a nozzle size ("0.4"), see [selectPrinter]. */
+    fun selectPrinter(model: PrinterModel, nozzle: String = model.defaultNozzle) {
+        val preset = model.presetFor(nozzle) ?: throw EngineException(EngineException.ERROR, "${model.name} has no $nozzle mm nozzle")
+        NativeEngine.nativeSelectPrinter(preset)
+    }
 
     fun selectProcess(name: String) = NativeEngine.nativeSelectProcess(name)
 
     fun setBedType(key: String) = NativeEngine.nativeSetBedType(key)
 
-    /** Kind of hotend on a nozzle (1 = left, 2 = right): "Standard", "High Flow", ... */
+    /**
+     * Kind of hotend on a nozzle (1 = left, 2 = right): "Standard", "High Flow", ...
+     * On a nozzle with a rack ([ExtruderInfo.nozzleSlots] > 1) all hotends of the rack become this kind.
+     */
     fun setNozzleVolumeType(extruder: Int, key: String) = NativeEngine.nativeSetNozzleVolumeType(extruder, key)
+
+    /**
+     * Number of hotends that a nozzle with a rack has at hand (1 .. [ExtruderInfo.nozzleSlots]). The slicer spreads
+     * the filaments of that nozzle over them. Without a call the rack counts as full. The engine remembers number and
+     * kind per printer model while it runs; with another nozzle size of that model the hotends are of that size.
+     * Where the rack belongs to the only nozzle (H3C, P3C) the number does not change the result: every filament gets
+     * a hotend of its own there, as long as nothing is known about what the printer has loaded.
+     */
+    fun setNozzleCount(extruder: Int, count: Int) = NativeEngine.nativeSetNozzleCount(extruder, count)
 
     /** Replaces the filaments of the project. The first one is filament 1. */
     fun setFilaments(filaments: List<FilamentChoice>) {

@@ -468,6 +468,16 @@ void n_release_toolpaths(JNIEnv *env, jclass)
 
 jstring n_engine_version(JNIEnv *env, jclass) { return to_jstring(env, slicy::Engine::engine_version()); }
 
+jstring n_printer_models(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().printer_models_json()); });
+}
+
+void n_set_nozzle_count(JNIEnv *env, jclass, jint extruder, jint count)
+{
+    guarded(env, [&] { engine().set_nozzle_count(extruder, count); });
+}
+
 #define SLICY_STR "Ljava/lang/String;"
 #define SLICY_LISTENER "Lio/github/madtreasures/slicy/engine/ProgressListener;"
 
@@ -507,6 +517,8 @@ const JNINativeMethod kMethods[] = {
     SLICY_NATIVE("nativeToolpaths", "()Lio/github/madtreasures/slicy/engine/ToolpathData;", n_toolpaths),
     SLICY_NATIVE("nativeReleaseToolpaths", "()V", n_release_toolpaths),
     SLICY_NATIVE("nativeEngineVersion", "()" SLICY_STR, n_engine_version),
+    SLICY_NATIVE("nativePrinterModels", "()" SLICY_STR, n_printer_models),
+    SLICY_NATIVE("nativeSetNozzleCount", "(II)V", n_set_nozzle_count),
 };
 
 jclass global_class(JNIEnv *env, const char *name)

@@ -76,6 +76,80 @@ data class Point2(val x: Double, val y: Double)
 
 data class PrinterPreset(val name: String, val model: String, val nozzle: String)
 
+/** The printer preset of a model for one nozzle size. */
+data class PrinterModelPreset(
+    /** nozzle diameter as the profiles write it ("0.4") */
+    val nozzle: String,
+    /** name for [EngineSession.selectPrinter] */
+    val name: String,
+)
+
+/** The printable volume of a printer model in mm. */
+data class BedSize(val width: Double, val depth: Double, val height: Double, val min: Point2 = Point2(0.0, 0.0))
+
+/** A printer model of the profiles with what is needed to offer it for selection. */
+data class PrinterModel(
+    /** "Bambu Lab A1 mini" */
+    val name: String,
+    /** the model as the printers announce it in the network ("N1") */
+    val modelId: String,
+    /** the generation that the model belongs to ("A1", "H2", ...) */
+    val series: String,
+    /** nozzle sizes that there are presets for, smallest first */
+    val nozzleDiameters: List<String>,
+    /** the nozzle size that the printers are delivered with */
+    val defaultNozzle: String,
+    val presets: List<PrinterModelPreset>,
+    /** nozzles that filaments are assigned to (1 or 2) */
+    val nozzleCount: Int,
+    /** per nozzle the hotends that it can hold ready; more than one is a nozzle rack */
+    val nozzleSlots: List<Int>,
+    /** the nozzle that prints unless the user chooses otherwise (1-based) */
+    val mainExtruder: Int,
+    val bed: BedSize,
+    /** "corexy" or "i3" (the plate moves) */
+    val structure: String,
+    /** keys of the build plates that the model can use */
+    val bedTypes: List<String>,
+    val defaultBedType: String,
+) {
+    /** The name without the vendor: "A1 mini". */
+    val shortName: String get() = name.removePrefix("Bambu Lab ")
+    val hasNozzleRack: Boolean get() = nozzleSlots.any { it > 1 }
+
+    fun presetFor(nozzle: String): String? = presets.firstOrNull { it.nozzle == nozzle }?.name
+
+    companion object {
+        fun parse(o: JsonObject): PrinterModel {
+            val bed = o.obj("bed")
+            val min = (bed?.get("min") as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: 0.0 } ?: emptyList()
+            val count = o.int("nozzle_count", 1)
+            return PrinterModel(
+                name = o.str("name"),
+                modelId = o.str("model_id"),
+                series = o.str("series"),
+                nozzleDiameters = o.strings("nozzle_diameters"),
+                defaultNozzle = o.str("default_nozzle", "0.4"),
+                presets = o.objects("presets").map { PrinterModelPreset(it.str("nozzle"), it.str("name")) },
+                nozzleCount = count,
+                nozzleSlots = o.ints("nozzle_slots").ifEmpty { List(count) { 1 } },
+                mainExtruder = o.int("main_extruder", 1),
+                bed = BedSize(
+                    width = bed?.double("width") ?: 0.0,
+                    depth = bed?.double("depth") ?: 0.0,
+                    height = bed?.double("height") ?: 0.0,
+                    min = Point2(min.getOrElse(0) { 0.0 }, min.getOrElse(1) { 0.0 }),
+                ),
+                structure = o.str("structure"),
+                bedTypes = o.strings("bed_types"),
+                defaultBedType = o.str("default_bed_type"),
+            )
+        }
+
+        fun parseList(text: String): List<PrinterModel> = parseArray(text).filterIsInstance<JsonObject>().map(::parse)
+    }
+}
+
 data class ProcessPreset(val name: String, val label: String, val layerHeight: Double, val isDefault: Boolean)
 
 data class FilamentPreset(
@@ -90,8 +164,22 @@ data class FilamentPreset(
     val tempMax: Int,
 )
 
-/** A nozzle of the printer. [index] 1 is the left nozzle of a dual nozzle printer, 2 the right one. */
-data class ExtruderInfo(val index: Int, val nozzleDiameter: Double, val nozzleType: String, val nozzleTypes: List<String>)
+/**
+ * A nozzle of the printer. [index] 1 is the left nozzle of a dual nozzle printer, 2 the right one.
+ *
+ * @param nozzleType kind of the hotend ("Standard", "High Flow", ...); "Hybrid" for a rack with hotends of several
+ *   kinds, which is not one of [nozzleTypes]
+ * @param nozzleSlots hotends that the nozzle can hold ready; more than one is a nozzle rack
+ * @param nozzleCount hotends that it has at hand, see [EngineSession.setNozzleCount]
+ */
+data class ExtruderInfo(
+    val index: Int,
+    val nozzleDiameter: Double,
+    val nozzleType: String,
+    val nozzleTypes: List<String>,
+    val nozzleSlots: Int = 1,
+    val nozzleCount: Int = 1,
+)
 
 data class BedTypeInfo(val key: String, val label: String)
 
@@ -110,6 +198,7 @@ data class ProjectFilament(
 
 data class Catalog(
     val engineVersion: String,
+    /** the presets of the selected printer model, one per nozzle size; the other models are in [printerModels] */
     val printers: List<PrinterPreset>,
     val printer: String,
     val printerModelId: String,
@@ -122,9 +211,17 @@ data class Catalog(
     val mainExtruder: Int,
     val bedTypes: List<BedTypeInfo>,
     val bedType: String,
+    /** all printer models of the profiles, in the order of the profiles */
+    val printerModels: List<PrinterModel> = emptyList(),
+    /** name of the model of the selected printer, see [currentModel] */
+    val printerModel: String = "",
 ) {
     val currentPrinter: PrinterPreset? get() = printers.firstOrNull { it.name == printer }
     val currentProcess: ProcessPreset? get() = processes.firstOrNull { it.name == process }
+    val currentModel: PrinterModel? get() = printerModels.firstOrNull { it.name == printerModel }
+
+    /** The model that a printer announces as [modelId] ("O1D"), if the profiles know it. */
+    fun printerModelById(modelId: String): PrinterModel? = printerModels.firstOrNull { it.modelId == modelId }
 
     fun filamentPreset(name: String): FilamentPreset? = filaments.firstOrNull { it.name == name }
 
@@ -167,11 +264,20 @@ data class Catalog(
                     )
                 },
                 extruders = o.objects("extruders").map {
-                    ExtruderInfo(it.int("index", 1), it.double("nozzle_diameter", 0.4), it.str("nozzle_type"), it.strings("nozzle_types"))
+                    ExtruderInfo(
+                        index = it.int("index", 1),
+                        nozzleDiameter = it.double("nozzle_diameter", 0.4),
+                        nozzleType = it.str("nozzle_type"),
+                        nozzleTypes = it.strings("nozzle_types"),
+                        nozzleSlots = it.int("nozzle_slots", 1),
+                        nozzleCount = it.int("nozzle_count", 1),
+                    )
                 },
                 mainExtruder = o.int("main_extruder", 1),
                 bedTypes = o.objects("bed_types").map { BedTypeInfo(it.str("key"), it.str("label", it.str("key"))) },
                 bedType = o.str("bed_type"),
+                printerModels = o.objects("printer_models").map(PrinterModel::parse),
+                printerModel = o.str("printer_model"),
             )
         }
     }
@@ -473,6 +579,10 @@ data class SliceResult(
     val printerModelId: String,
     val supportUsed: Boolean,
     val wipeTower: Boolean,
+    /** the printer preset that the plate was sliced for */
+    val printer: String = "",
+    /** name of its model ("Bambu Lab A1 mini") */
+    val printerModel: String = "",
 ) {
     fun roleName(id: Int): String = roles.firstOrNull { it.id == id }?.name ?: ""
 
@@ -517,6 +627,8 @@ data class SliceResult(
                 printerModelId = o.str("printer_model_id"),
                 supportUsed = o.bool("support_used"),
                 wipeTower = o.bool("wipe_tower"),
+                printer = o.str("printer"),
+                printerModel = o.str("printer_model"),
             )
         }
     }

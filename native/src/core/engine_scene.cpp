@@ -668,14 +668,102 @@ std::vector<ModelInstance *> Engine::Impl::place_new_instances(const std::set<co
     return unplaced;
 }
 
+bool Engine::Impl::layout_fits() const
+{
+    if (model.objects.empty())
+        return true;
+    const BedInfo b = bed();
+
+    // places on the plate that have to stay free
+    std::vector<BoundingBoxf> taken;
+    for (size_t i = 0; i + 3 < b.exclude.size(); i += 4)
+        taken.emplace_back(Pointfs(b.exclude.begin() + long(i), b.exclude.begin() + long(i) + 4));
+    if (const auto *opt = process_config().option<ConfigOptionBool>("enable_wrapping_detection"); opt != nullptr && opt->value)
+        if (const auto *area = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area"); area != nullptr && area->values.size() > 2)
+            taken.emplace_back(area->values);
+    if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
+        const double x = b.bbox.min.x() + tower->x, y = b.bbox.min.y() + tower->y;
+        taken.emplace_back(Pointfs{Vec2d(x - tower->brim, y - tower->brim), Vec2d(x + tower->width + tower->brim, y + tower->depth + tower->brim)});
+    }
+
+    const std::vector<int>       maps     = filament_map();
+    const int                    n        = std::max(1, int(filament_count()));
+    const GlobalFeatureFilaments features = GlobalFeatureFilaments::from_config(process_config(), size_t(n));
+    for (const ModelObject *obj : model.objects) {
+        // the part of the plate that the nozzles of this object reach
+        Vec2d lo = b.bbox.min, hi = b.bbox.max;
+        for (const ModelVolume *volume : obj->volumes)
+            for (int id : volume->get_extruders(features)) {
+                const size_t filament = size_t(std::clamp(id, 1, n)) - 1;
+                const size_t extruder = filament < maps.size() ? size_t(maps[filament]) : 1;
+                if (extruder < 1 || extruder > b.extruder_areas.size() || b.extruder_areas[extruder - 1].size() < 3)
+                    continue;
+                const BoundingBoxf reach(b.extruder_areas[extruder - 1]);
+                lo = lo.cwiseMax(reach.min);
+                hi = hi.cwiseMin(reach.max);
+            }
+        for (size_t i = 0; i < obj->instances.size(); ++i) {
+            if (obj->instances[i]->print_volume_state != ModelInstancePVS_Inside)
+                return false;
+            const BoundingBoxf3 box = obj->instance_bounding_box(i);
+            if (box.min.x() < lo.x() - EPSILON || box.max.x() > hi.x() + EPSILON || box.min.y() < lo.y() - EPSILON || box.max.y() > hi.y() + EPSILON)
+                return false;
+            for (const BoundingBoxf &place : taken)
+                if (box.min.x() < place.max.x() && box.max.x() > place.min.x() && box.min.y() < place.max.y() && box.max.y() > place.min.y())
+                    return false;
+        }
+    }
+    return true;
+}
+
+void Engine::Impl::refit_objects()
+{
+    if (model.objects.empty())
+        return;
+    for (ModelObject *obj : model.objects)
+        obj->invalidate_bounding_box();
+    update_volume_state();
+    place_wipe_tower();
+    if (layout_fits())
+        return;
+
+    // First the layout as a whole into the middle of what every nozzle reaches: the objects keep their places
+    // relative to each other.
+    const BedInfo b = bed();
+    Vec2d         lo = b.bbox.min, hi = b.bbox.max;
+    for (const Pointfs &area : b.extruder_areas) {
+        if (area.size() < 3)
+            continue;
+        const BoundingBoxf reach(area);
+        lo = lo.cwiseMax(reach.min);
+        hi = hi.cwiseMin(reach.max);
+    }
+    BoundingBoxf3 all;
+    for (const ModelObject *obj : model.objects)
+        for (size_t i = 0; i < obj->instances.size(); ++i)
+            all.merge(obj->instance_bounding_box(i));
+    const Vec2d delta = 0.5 * (lo + hi) - Vec2d(all.center().x(), all.center().y());
+    for (ModelObject *obj : model.objects) {
+        for (ModelInstance *inst : obj->instances)
+            inst->set_offset(inst->get_offset() + Vec3d(delta.x(), delta.y(), 0.));
+        obj->invalidate_bounding_box();
+    }
+    update_volume_state();
+    if (layout_fits())
+        return;
+
+    // Not enough room for the layout: a new one. What fits nowhere is put beside the plate.
+    arrange_instances({});
+}
+
 // ---------------------------------------------------------------------------------------
 // project files
 // ---------------------------------------------------------------------------------------
 
-std::string Engine::Impl::match_filament_preset(const std::string &project_preset, const std::string &type) const
+std::string Engine::Impl::match_filament_preset(const std::string &project_preset, const std::string &type, const std::string &vendor) const
 {
     const std::string alias = strip_vendor_suffix(project_preset);
-    const Preset     *by_type = nullptr, *generic = nullptr, *basic = nullptr;
+    const Preset     *by_type = nullptr, *generic = nullptr, *basic = nullptr, *by_vendor = nullptr;
     for (const Preset &preset : bundle->filaments) {
         if (!preset.is_system || !preset.is_compatible)
             continue;
@@ -693,8 +781,15 @@ std::string Engine::Impl::match_filament_preset(const std::string &project_prese
             generic = &preset;
         if (basic == nullptr && preset_alias == "Bambu " + type + " Basic")
             basic = &preset;
+        if (by_vendor == nullptr && !vendor.empty())
+            if (const auto *preset_vendor = preset.config.option<ConfigOptionStrings>("filament_vendor");
+                preset_vendor != nullptr && !preset_vendor->values.empty() && preset_vendor->values.front() == vendor)
+                by_vendor = &preset;
     }
-    for (const Preset *candidate : {basic, generic, by_type})
+    // Of the vendor's materials of this kind the plain one comes first.
+    if (by_vendor != nullptr && basic != nullptr && vendor == "Bambu Lab")
+        by_vendor = basic;
+    for (const Preset *candidate : {by_vendor, basic, generic, by_type})
         if (candidate != nullptr)
             return candidate->name;
     return default_filament_name();
