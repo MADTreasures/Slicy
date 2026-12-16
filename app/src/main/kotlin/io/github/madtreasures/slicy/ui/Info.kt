@@ -148,7 +148,7 @@ fun StatusLine(
 fun MessageLine(message: String, kind: StatusKind, title: String, modifier: Modifier = Modifier) {
     val text = message.trim()
     val first = text.lineSequence().first().trim()
-    val short = first.length <= MESSAGE_LINE_LENGTH && first == text
+    val short = isShortMessage(text)
     val shape = RoundedCornerShape(14.dp)
     val color = if (kind == StatusKind.ERROR) SlicyColors.Red else SlicyColors.Amber
     Row(
@@ -178,3 +178,33 @@ fun MessageLine(message: String, kind: StatusKind, title: String, modifier: Modi
 }
 
 private const val MESSAGE_LINE_LENGTH = 90
+
+/** A message of the engine or the printer that can be shown whole: one line, and not long. */
+fun isShortMessage(message: String): Boolean {
+    val text = message.trim()
+    return text.length <= MESSAGE_LINE_LENGTH && text.lines().size == 1
+}
+
+/**
+ * What the engine or the system said about a failure, under the line that names it: a short text
+ * whole, of a long one its beginning, with all of it behind the ⓘ – such texts explain at length.
+ *
+ * @param title what the text is about; the title of its box
+ */
+@Composable
+fun EngineDetail(detail: String, title: String, modifier: Modifier = Modifier) {
+    val text = detail.trim()
+    if (text.isEmpty()) return
+    val short = isShortMessage(text)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (short) text else text.lineSequence().first().trim(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = SlicyColors.TextSecondary,
+            maxLines = if (short) Int.MAX_VALUE else 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (!short) InfoButton(title = title, text = text)
+    }
+}

@@ -140,8 +140,10 @@ fun AboutScreen(engineVersion: String, onBack: () -> Unit) {
 private fun DocumentScreen(title: String, asset: String, onBack: () -> Unit) {
     val context = LocalContext.current
     val blocks by produceState(initialValue = emptyList<DocumentBlock>(), asset) {
-        value = withContext(Dispatchers.IO) {
-            Documents.layout(runCatching { context.assets.open(asset).bufferedReader().use { it.readText() } }.getOrDefault(""))
+        onMain {
+            value = withContext(Dispatchers.IO) {
+                Documents.layout(runCatching { context.assets.open(asset).bufferedReader().use { it.readText() } }.getOrDefault(""))
+            }
         }
     }
     SubScreen(title = title, onBack = onBack, scrollable = false) {

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the history of the jobs that were sent -->
+    <string name="history_info">The history keeps every job that the app sent to a printer and started there: the newest 200, with their pictures. The print files of the newest 5 jobs stay as well, at most 500 MB together, so that they can be sent again; the 3D data of the newest jobs, at most 300 MB together. Older files go first; the job stays in the list and says what is still there.\n\nHow a job went, the app learns from the printer while it is connected to it; what it could not see of that is marked as unknown.</string>
+    <string name="history_empty_info">Every job that the app sends to a printer and starts there appears here, with its picture, the printer, the estimate and how it went. From here it can be sent again.</string>
+    <string name="history_clear">Clear the history</string>
+    <string name="history_clear_title">Clear the history?</string>
+    <string name="history_clear_info">All jobs disappear from the history, with their pictures, print files and 3D data. Nothing changes on the printer or in the files on it.</string>
+    <string name="history_today">Today</string>
+    <string name="history_yesterday">Yesterday</string>
+
+    <string name="job_outcome_sent">Sent</string>
+    <string name="job_outcome_printing">Printing</string>
+    <string name="job_outcome_finished">Finished</string>
+    <string name="job_outcome_failed">Failed</string>
+    <string name="job_outcome_cancelled">Cancelled</string>
+    <string name="job_outcome_unknown">Unknown</string>
+    <string name="job_outcome_info">How the job went, as far as the app saw it: it follows what the printer reports while it is connected to it. The printer reports the end of its last job until it starts the next one, so the app also learns later that a job is finished. Whether a job was cancelled or failed, though, the printer tells only at the moment it ends: if the app did not see that, the outcome is unknown. So it is if the printer had moved on to something else.</string>
+
+    <string name="job_unnamed">Job without a name</string>
+    <string name="job_picture">Picture of the plate</string>
+    <string name="job_sent_at">Sent</string>
+    <string name="job_outcome">Outcome</string>
+    <string name="job_plate">Plate</string>
+    <string name="job_estimate">Estimate</string>
+    <string name="job_height">Height</string>
+    <string name="job_sliced_for">Sliced for</string>
+    <string name="job_file_on_printer">File on the printer</string>
+    <string name="job_print_file">Print file</string>
+    <string name="job_print_file_info">The app keeps the print files of the newest 5 jobs, at most 500 MB together, so that they can be sent again. Older ones go first; the job itself stays in the history.</string>
+    <string name="job_scene">3D data</string>
+    <string name="job_scene_info">The plate of the job as it was sent, for the 3D view. The app keeps these for the newest jobs, at most 300 MB together. Older ones go first; the picture of the plate stays.</string>
+    <string name="job_kept">Kept</string>
+    <string name="job_dropped">No longer kept</string>
+    <string name="job_no_scene">No 3D data</string>
+    <string name="job_no_scene_info">The 3D data of this job are no longer kept, or there were none: the picture from the print file stands in for them.</string>
+    <string name="job_send_again">Send again</string>
+    <string name="job_no_print_file">The print file is no longer kept.</string>
+    <string name="job_delete">Delete</string>
+    <string name="job_delete_title">Delete this job?</string>
+    <string name="job_delete_info">The job disappears from the history with its picture, print file and 3D data. Nothing changes on the printer or in the file on it.</string>
+
+    <!-- the info components -->
+    <string name="failed_detail">What the system reported</string>
+</resources>

@@ -42,6 +42,7 @@ import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.gl.PlateView
 import io.github.madtreasures.slicy.ui.INFO_BOX_TAG
 import java.io.File
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -72,8 +73,14 @@ abstract class Journey {
     @get:Rule
     val folder = TemporaryFolder()
 
+    /**
+     * The clock that the screen's coroutines and frames run by. The rule moves it on the main thread;
+     * a test can move it on another thread, to run a frame there.
+     */
+    protected val testScheduler = TestCoroutineScheduler()
+
     @get:Rule
-    val rule = createEmptyComposeRule()
+    val rule = createEmptyComposeRule(testScheduler)
 
     protected var scenario: ActivityScenario<MainActivity>? = null
     protected lateinit var activity: MainActivity
@@ -279,6 +286,13 @@ abstract class Journey {
         assertTrue("\"$label\" is there whole: $seen of ${shown.size}", seen.width >= shown.size.width - 1f && seen.height >= shown.size.height - 1f)
     }
 
+    /** Scrolls the button or row with this label into view if it lies in a part that scrolls. */
+    protected fun scrollTo(label: String) {
+        waitFor("\"$label\" to appear", 15) { exists(clickable(label)) }
+        runCatching { rule.onAllNodes(clickable(label)).onFirst().performScrollTo() }
+        idle()
+    }
+
     /** Taps into the picture of the plate, at a position given in parts of its width and height. */
     protected fun tapPlate(x: Float, y: Float) {
         val plate = find(activity.window.decorView) ?: error("no plate view")
@@ -293,6 +307,7 @@ abstract class Journey {
 
     protected fun launch(intent: Intent) {
         startIntent = intent
+        Screens.prepareToReadPictures()
         scenario = ActivityScenario.launch<MainActivity>(intent).also { it.onActivity { created -> activity = created } }
     }
 

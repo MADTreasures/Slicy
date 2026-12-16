@@ -339,13 +339,15 @@ fun EmptyState(
             Spacer(Modifier.height(20.dp))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // keeps the title in the middle although the ⓘ stands next to it
+            // keeps the title in the middle although the ⓘ stands next to it; a long word becomes a
+            // little smaller on a narrow screen with a large font, instead of being split
             if (info.isNotEmpty()) Spacer(Modifier.width(48.dp))
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
                 color = SlicyColors.Text,
                 textAlign = TextAlign.Center,
+                autoSize = WholeWords(min = 12.sp, max = MaterialTheme.typography.titleMedium.fontSize),
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (info.isNotEmpty()) InfoButton(title, info)

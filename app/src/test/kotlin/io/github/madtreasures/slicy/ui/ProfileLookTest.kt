@@ -124,5 +124,19 @@ class ProfileLookTest {
         shot("engine-failed-info")
         press(text(R.string.action_close))
         assertNotShown(text(R.string.failed_info))
+
+        // a long text of the system: its first line, and all of it behind its own ⓘ
+        val first = "java.lang.UnsatisfiedLinkError: dlopen failed: cannot locate symbol \"_ZN6Slic3r5Model4readERKNSt6__ndk1\""
+        val rest = "referenced by \"/data/app/io.github.madtreasures.slicy/lib/arm64/libslicy.so\"; the library was built for another version of Android"
+        state = EngineState(status = EngineStatus.FAILED, startError = "$first\n$rest", busy = null)
+        // the first line may give way to "…": its ⓘ holds all of it
+        checks.names += first
+        assertShown(text(R.string.failed_title), first)
+        assertNotShown(rest)
+        shot("engine-failed-long")
+        press(text(R.string.info_description, text(R.string.failed_detail)))
+        assertShown(rest)
+        press(text(R.string.action_close))
+        assertNotShown(rest)
     }
 }

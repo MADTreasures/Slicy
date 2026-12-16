@@ -127,7 +127,7 @@ class SendLookTest {
     }
 
     private fun showSend(name: String, printers: PrintersState, engine: EngineState = sliced) {
-        page = { SendScreen(engine, printers, app.printers, app.prefs, onBack = {}, onOpen = {}, onShowPrinter = {}) }
+        page = { SendScreen(SendJob.of(engine), engine.catalog, printers, app.printers, app.prefs, onBack = {}, onOpen = {}, onShowPrinter = {}) }
         shot(name)
     }
 

@@ -23,7 +23,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.madtreasures.slicy.R
-import io.github.madtreasures.slicy.core.EngineState
 import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
@@ -32,7 +31,9 @@ import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.core.SendPhase
 import io.github.madtreasures.slicy.core.SendProblem
 import io.github.madtreasures.slicy.core.SendState
+import io.github.madtreasures.slicy.core.history.JobEntry
 import io.github.madtreasures.slicy.core.modelName
+import io.github.madtreasures.slicy.engine.Catalog
 import io.github.madtreasures.slicy.engine.SliceFilament
 import io.github.madtreasures.slicy.printerlink.Calibration
 import io.github.madtreasures.slicy.printerlink.FilamentSource
@@ -87,13 +88,13 @@ private fun calibrationInfo(option: String): String {
 }
 
 /**
- * The last step: which printer, which spools, and off it goes.
+ * A job of the history sent once more, with the print file that was kept of it.
  *
- * @param onShowPrinter leads to the printer's page after the print has started
+ * @param entry the job; null if it was removed meanwhile
  */
 @Composable
-fun SendScreen(
-    state: EngineState,
+fun SendAgainScreen(
+    entry: JobEntry?,
     printerState: PrintersState,
     printers: PrinterRepository,
     prefs: Prefs,
@@ -101,12 +102,45 @@ fun SendScreen(
     onOpen: (Screen) -> Unit,
     onShowPrinter: () -> Unit,
 ) {
-    val outcome = state.slice
+    SendScreen(
+        job = remember(entry) { entry?.let { SendJob.again(it) } },
+        // the settings of the plate on the screen are not those of the job
+        catalog = null,
+        printerState = printerState,
+        printers = printers,
+        prefs = prefs,
+        onBack = onBack,
+        onOpen = onOpen,
+        onShowPrinter = onShowPrinter,
+        nothing = stringResource(R.string.job_no_print_file),
+    )
+}
+
+/**
+ * The last step: which printer, which spools, and off it goes.
+ *
+ * @param job what is sent; null if there is nothing
+ * @param catalog the settings of the plate on the screen, to compare them with the printer's
+ * @param nothing what the page says when there is nothing to send
+ * @param onShowPrinter leads to the printer's page after the print has started
+ */
+@Composable
+fun SendScreen(
+    job: SendJob?,
+    catalog: Catalog?,
+    printerState: PrintersState,
+    printers: PrinterRepository,
+    prefs: Prefs,
+    onBack: () -> Unit,
+    onOpen: (Screen) -> Unit,
+    onShowPrinter: () -> Unit,
+    nothing: String = stringResource(R.string.send_nothing),
+) {
     val printer = printerState.active
     val status = printerState.status
     val dual = status.isDualNozzle
 
-    var chosen by remember(outcome?.serial, printerState.activeId) { mutableStateOf<Map<Int, FilamentSource>>(emptyMap()) }
+    var chosen by remember(job?.key, printerState.activeId) { mutableStateOf<Map<Int, FilamentSource>>(emptyMap()) }
     var choosingFor by remember { mutableIntStateOf(-1) }
     var choosingOption by remember { mutableStateOf<String?>(null) }
     var bedLeveling by remember { mutableStateOf(prefs.sendOption(OPTION_BED_LEVELING, "auto")) }
@@ -116,15 +150,13 @@ fun SendScreen(
 
     SubScreen(title = stringResource(R.string.send_title), onBack = onBack) {
         val lineModifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        if (outcome == null) {
-            StatusLine(stringResource(R.string.send_nothing), lineModifier)
+        if (job == null) {
+            StatusLine(nothing, lineModifier)
             return@SubScreen
         }
-        val result = outcome.result
-        val fileName = remember(outcome.serial) { PrintJob.remoteFileName(outcome.jobName) }
         ValueRow(
-            label = fileName,
-            value = listOf(Format.duration(result.timeSeconds), Format.grams(result.weightGrams), Format.fileSize(result.size)).joinToString(" · "),
+            label = job.fileName,
+            value = listOf(Format.duration(job.timeSeconds), Format.grams(job.weightGrams), Format.fileSize(job.size)).joinToString(" · "),
             leading = { Icon(SlicyIcons.Document, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(28.dp)) },
         )
 
@@ -151,10 +183,10 @@ fun SendScreen(
         )
 
         // only what the print really uses needs a spool
-        val usedFilaments = remember(outcome.serial) {
-            result.filaments.filter { it.usedGrams > 0.0 || it.usedMeters > 0.0 }.ifEmpty { result.filaments }
+        val usedFilaments = remember(job.key) {
+            job.filaments.filter { it.usedGrams > 0.0 || it.usedMeters > 0.0 }.ifEmpty { job.filaments }
         }
-        val jobFilaments = remember(outcome.serial) {
+        val jobFilaments = remember(job.key) {
             usedFilaments.map { JobFilament(it.index, it.type, it.color, it.id, slicerExtruderToNozzle(it.extruder)) }
         }
         val sources = if (printerState.isOnline) effectiveSources(jobFilaments, status, chosen) else emptyMap()
@@ -162,7 +194,7 @@ fun SendScreen(
         // --- what stands in the way ---
         val blockers = ArrayList<Issue>()
         val warnings = ArrayList<Issue>()
-        if (!result.printable) blockers.add(Issue(stringResource(R.string.preview_not_printable)))
+        if (!job.printable) blockers.add(Issue(stringResource(R.string.preview_not_printable)))
         if (!printerState.isOnline) {
             blockers.add(Issue(stringResource(R.string.send_offline), stringResource(R.string.send_offline_info)))
         } else {
@@ -177,27 +209,28 @@ fun SendScreen(
                 else -> {}
             }
             if (status.isPrinting) blockers.add(Issue(stringResource(R.string.send_printer_busy), stringResource(R.string.send_printer_busy_info)))
-            if (printer.model.isNotEmpty() && result.printerModelId.isNotEmpty() && printer.model != result.printerModelId) {
-                blockers.add(Issue(stringResource(R.string.send_other_model, modelName(result.printerModelId), modelName(printer.model))))
-            } else if (printer.model.isEmpty() && result.printerModelId.isNotEmpty() && status.productName.isNotEmpty() &&
-                !status.productName.contains(modelName(result.printerModelId), ignoreCase = true)
+            if (printer.model.isNotEmpty() && job.printerModelId.isNotEmpty() && printer.model != job.printerModelId) {
+                blockers.add(Issue(stringResource(R.string.send_other_model, modelName(job.printerModelId), modelName(printer.model))))
+            } else if (printer.model.isEmpty() && job.printerModelId.isNotEmpty() && status.productName.isNotEmpty() &&
+                !status.productName.contains(modelName(job.printerModelId), ignoreCase = true)
             ) {
                 // a printer that was set up by its address: all that is known is what it calls itself
-                warnings.add(Issue(stringResource(R.string.send_other_model, modelName(result.printerModelId), status.productName)))
+                warnings.add(Issue(stringResource(R.string.send_other_model, modelName(job.printerModelId), status.productName)))
             }
             val wrongSize = usedFilaments.map { it.extruder }.distinct().mapNotNull { extruder ->
                 val diameter = status.nozzle(slicerExtruderToNozzle(extruder))?.diameter ?: return@mapNotNull null
-                if (result.nozzleDiameter > 0 && abs(diameter - result.nozzleDiameter) > 0.01) diameter else null
+                if (job.nozzleDiameter > 0 && abs(diameter - job.nozzleDiameter) > 0.01) diameter else null
             }
             if (wrongSize.isNotEmpty()) {
                 blockers.add(
                     Issue(
-                        stringResource(R.string.send_nozzle_size, trimDiameter(result.nozzleDiameter), trimDiameter(wrongSize.first())),
+                        stringResource(R.string.send_nozzle_size, trimDiameter(job.nozzleDiameter), trimDiameter(wrongSize.first())),
                         stringResource(R.string.send_nozzle_size_info),
                     ),
                 )
-            } else {
-                val setup = PrinterSync.nozzles(status, state.catalog)
+            } else if (catalog != null && job.fromPlate) {
+                // the settings of the plate on the screen; a job of the history was made with settings that are not known anymore
+                val setup = PrinterSync.nozzles(status, catalog)
                 if (setup != null && setup.differs) {
                     val text = setup.description.entries.map { (extruder, text) -> if (dual) "${nozzleName(extruder)}: $text" else text }.joinToString(", ")
                     warnings.add(Issue(stringResource(R.string.machine_printer_differs), stringResource(R.string.send_nozzle_differs_info), text))
@@ -256,9 +289,9 @@ fun SendScreen(
                 enabled = blockers.isEmpty() && printerState.send?.inProgress != true,
                 onClick = {
                     printers.send(
-                        file = outcome.file,
-                        jobName = outcome.jobName,
-                        filamentCount = state.catalog.projectFilaments.size,
+                        file = job.file,
+                        jobName = job.jobName,
+                        filamentCount = job.filamentCount,
                         sources = sources,
                         options = PrintOptions(
                             bedLeveling = calibration(bedLeveling),
@@ -266,6 +299,8 @@ fun SendScreen(
                             nozzleOffsetCalibration = calibration(nozzleOffset),
                             timelapse = timelapse,
                         ),
+                        plate = job.plate,
+                        details = job.details,
                     )
                 },
                 modifier = Modifier.weight(1f),
@@ -277,7 +312,7 @@ fun SendScreen(
     }
 
     // choosing a spool
-    val filament = outcome?.result?.filaments?.firstOrNull { it.index == choosingFor }
+    val filament = job?.filaments?.firstOrNull { it.index == choosingFor }
     if (filament != null && printerState.isOnline) {
         val trays = status.traysForNozzle(slicerExtruderToNozzle(filament.extruder)).filter { it.loaded || it.isExternal }
         val current = effectiveSources(

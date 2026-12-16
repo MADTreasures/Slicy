@@ -17,3 +17,10 @@ class SmallSidewaysShellJourneyTest : ShellJourneyTest()
 /** The same with the font of the phone 1.3 times as large. */
 @Config(sdk = [36], qualifiers = "de-rDE-w640dp-h360dp-land-xhdpi", fontScale = 1.3f)
 class SmallSidewaysLargeFontShellJourneyTest : ShellJourneyTest()
+
+/**
+ * The same with the font twice as large, the most that Android offers: a row of the panel is taller
+ * than the room between the panel's top and its button, so the whole panel scrolls.
+ */
+@Config(sdk = [36], qualifiers = "de-rDE-w640dp-h360dp-land-xhdpi", fontScale = 2.0f)
+class SmallSidewaysHugeFontShellJourneyTest : ShellJourneyTest()

@@ -37,7 +37,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -389,7 +388,8 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
     var error by remember { mutableStateOf<Issue?>(null) }
     var question by remember { mutableStateOf<CertificateInfo?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    // the answers of the printer come from threads of the connection; the form takes them over on the main thread
+    val scope = rememberMainScope()
     val resources = LocalResources.current
 
     LocalNetworkPermission(printers, prefs, wanted = true)

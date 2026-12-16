@@ -6,6 +6,8 @@ import io.github.madtreasures.slicy.core.EngineRepository
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.core.PrinterStore
+import io.github.madtreasures.slicy.core.history.JobHistory
+import java.io.File
 
 /**
  * The app has no account, no analytics and no server of its own. Everything it knows lives in
@@ -18,6 +20,8 @@ class SlicyApp : Application() {
         private set
     lateinit var printers: PrinterRepository
         private set
+    lateinit var history: JobHistory
+        private set
 
     private var language = ""
 
@@ -25,7 +29,8 @@ class SlicyApp : Application() {
         super.onCreate()
         prefs = Prefs(this)
         engine = EngineRepository(this, prefs)
-        printers = PrinterRepository(this, prefs, PrinterStore(this))
+        history = JobHistory(File(filesDir, "history"))
+        printers = PrinterRepository(this, prefs, PrinterStore(this), history)
         language = currentLanguage(resources.configuration)
         engine.start()
     }

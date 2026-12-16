@@ -231,17 +231,18 @@ fun Chip(
     ) {
         Row(
             Modifier
-                .height(36.dp)
+                .heightIn(min = 36.dp)
                 .background(if (on) SlicyColors.Cyan.copy(alpha = 0.16f) else SlicyColors.SurfaceHigh, shape)
                 .border(1.dp, if (on) SlicyColors.Cyan.copy(alpha = 0.7f) else SlicyColors.Outline, shape)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (leading != null) {
                 leading()
                 Spacer(Modifier.width(8.dp))
             }
-            Text(text, style = MaterialTheme.typography.labelMedium, color = if (on) SlicyColors.Cyan else SlicyColors.Text, maxLines = 1)
+            // a label wider than the row it stands in (a large font, a narrow panel) takes a second line
+            Text(text, style = MaterialTheme.typography.labelMedium, color = if (on) SlicyColors.Cyan else SlicyColors.Text)
         }
     }
 }

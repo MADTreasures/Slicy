@@ -46,7 +46,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +57,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Busy
@@ -74,6 +72,8 @@ import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.engine.ImportOptions
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.gl.CameraMemory
+import io.github.madtreasures.slicy.core.history.JobHistory
+import io.github.madtreasures.slicy.core.history.JobTracker
 import io.github.madtreasures.slicy.printerlink.PrintJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -100,6 +100,12 @@ sealed interface Screen {
     data object Send : Screen
 
     data object About : Screen
+
+    /** a job of the history */
+    data class Job(val id: String) : Screen
+
+    /** the send screen for a job of the history, once more */
+    data class SendAgain(val id: String) : Screen
 }
 
 /** Which part of the app is shown, which screens are open above it, and the way back. */
@@ -160,16 +166,17 @@ class UiState : ViewModel() {
 }
 
 @Composable
-fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Prefs) {
-    val state by engine.state.collectAsStateWithLifecycle()
-    val printerState by printers.state.collectAsStateWithLifecycle()
+fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Prefs, history: JobHistory) {
+    val state by engine.state.collectOnMain()
+    val printerState by printers.state.collectOnMain()
+    val historyState by history.state.collectOnMain()
     val ui: UiState = viewModel()
     val navigator = ui.navigator
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val resources = LocalResources.current
     var failure by remember { mutableStateOf<Notice.Failure?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberMainScope()
 
     val screen = navigator.current
     val tab = navigator.tab
@@ -179,7 +186,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     val barVisible = screen == null && !previewOpen && !heroFullScreen
 
     LaunchedEffect(engine) {
-        engine.notices.collect { notice ->
+        engine.notices.collectOnMain { notice ->
             when (notice) {
                 is Notice.Message -> launch { snackbar.showSnackbar(resources.getString(notice.textRes, *notice.args.toTypedArray())) }
                 is Notice.Failure -> failure = notice
@@ -251,7 +258,13 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                         .then(if (barVisible) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier),
                 ) {
                     when (tab) {
-                        Tab.PRINTER -> DashboardTab(printerState, printers, prefs, ui, onOpen = navigator::open)
+                        Tab.PRINTER -> {
+                            // the job of the history that the printer works on: its picture stands for the model until there is a 3D view
+                            val job = printerState.active?.let { active ->
+                                JobTracker.current(historyState.jobs, active.serial, printerState.status, System.currentTimeMillis())
+                            }
+                            DashboardTab(printerState, printers, prefs, ui, onOpen = navigator::open, hero3d = { JobHero(job, Modifier.fillMaxSize()) })
+                        }
                         Tab.FILES -> EngineGate(state, stringResource(R.string.tab_files)) {
                             WorkspaceScreen(
                                 state = state,
@@ -268,7 +281,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                                 onOpen = navigator::open,
                             )
                         }
-                        Tab.HISTORY -> HistoryScreen()
+                        Tab.HISTORY -> HistoryScreen(historyState, onOpen = navigator::open, onClear = history::clear)
                         Tab.PROFILE -> ProfileScreen(state, onOpen = navigator::open)
                     }
                 }
@@ -291,7 +304,8 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                     }
                 }
                 Screen.Send -> SendScreen(
-                    state = state,
+                    job = remember(state.slice, state.catalog) { SendJob.of(state) },
+                    catalog = state.catalog,
                     printerState = printerState,
                     printers = printers,
                     prefs = prefs,
@@ -300,6 +314,33 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                     onShowPrinter = { navigator.select(Tab.PRINTER) },
                 )
                 Screen.About -> AboutScreen(state.catalog.engineVersion, onBack = navigator::back)
+                is Screen.Job -> {
+                    val entry = historyState.job(screen.id)
+                    if (entry == null) {
+                        // the job was removed meanwhile
+                        if (historyState.loaded) LaunchedEffect(screen) { navigator.back() }
+                    } else {
+                        JobScreen(
+                            entry = entry,
+                            printerState = printerState,
+                            onBack = navigator::back,
+                            onSendAgain = { navigator.open(Screen.SendAgain(screen.id)) },
+                            onDelete = {
+                                history.delete(screen.id)
+                                navigator.back()
+                            },
+                        )
+                    }
+                }
+                is Screen.SendAgain -> SendAgainScreen(
+                    entry = historyState.job(screen.id),
+                    printerState = printerState,
+                    printers = printers,
+                    prefs = prefs,
+                    onBack = navigator::back,
+                    onOpen = navigator::open,
+                    onShowPrinter = { navigator.select(Tab.PRINTER) },
+                )
             }
         }
 
@@ -318,18 +359,23 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     state.busy?.let { busy ->
         if (state.status == EngineStatus.READY) BusyDialog(busy, onCancel = engine::cancel)
     }
-    failure?.let { notice ->
-        SlicyDialog(
-            title = stringResource(notice.titleRes),
-            onDismiss = { failure = null },
-            buttons = { TextButton(onClick = { failure = null }) { Text(stringResource(R.string.action_ok)) } },
-        ) {
-            when {
-                notice.detail.isEmpty() -> {}
-                // what is behind the message waits behind its ⓘ
-                notice.infoRes != 0 -> StatusLine(notice.detail, kind = StatusKind.ERROR, info = stringResource(notice.infoRes))
-                else -> Text(notice.detail, style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
-            }
+    failure?.let { notice -> FailureDialog(notice, onDismiss = { failure = null }) }
+}
+
+/** Something the engine was asked for did not work: what, and the engine's own words about it. */
+@Composable
+internal fun FailureDialog(notice: Notice.Failure, onDismiss: () -> Unit) {
+    SlicyDialog(
+        title = stringResource(notice.titleRes),
+        onDismiss = onDismiss,
+        buttons = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_ok)) } },
+    ) {
+        when {
+            notice.detail.isEmpty() -> {}
+            // what is behind the message waits behind its ⓘ
+            notice.infoRes != 0 -> StatusLine(notice.detail, kind = StatusKind.ERROR, info = stringResource(notice.infoRes))
+            // the engine's own words: a long text waits behind its ⓘ
+            else -> EngineDetail(notice.detail, stringResource(notice.titleRes), Modifier.fillMaxWidth())
         }
     }
 }
@@ -376,12 +422,8 @@ fun EngineNotReady(state: EngineState, modifier: Modifier = Modifier) {
     if (state.status == EngineStatus.FAILED) {
         Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
             EmptyState(SlicyIcons.Warning, stringResource(R.string.failed_title), info = stringResource(R.string.failed_info))
-            Text(
-                state.startError,
-                style = MaterialTheme.typography.bodySmall,
-                color = SlicyColors.TextSecondary,
-                modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 24.dp),
-            )
+            // what the system said; a long text waits behind its ⓘ
+            EngineDetail(state.startError, stringResource(R.string.failed_detail), Modifier.padding(start = 32.dp, end = 20.dp, bottom = 24.dp))
         }
     } else {
         EmptyState(SlicyIcons.Layers, stringResource(R.string.starting_title), modifier, info = stringResource(R.string.starting_info)) {
@@ -446,7 +488,7 @@ private fun ImportDialog(
     val shownSettings = remember(pending) { info.settings.take(MAX_IMPORT_SETTINGS) }
     // "Enable: Off" says nothing; with the title of its group ("Prime tower") it does
     val groups by produceState(emptyMap<String, String>(), pending) {
-        value = localize(shownSettings.mapNotNull { SettingsLayout.groupOf(it.key) }.distinct())
+        onMain { value = localize(shownSettings.mapNotNull { SettingsLayout.groupOf(it.key) }.distinct()) }
     }
     var plate by remember(pending) { mutableIntStateOf(0) }
     var useFilaments by remember(pending) { mutableStateOf(true) }

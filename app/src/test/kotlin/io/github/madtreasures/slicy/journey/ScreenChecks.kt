@@ -44,6 +44,16 @@ class ScreenChecks(private val rule: ComposeTestRule, private val context: () ->
     /** The ⓘ on pages that were opened already: each one is opened once per test. */
     private val opened = mutableSetOf<String>()
 
+    /**
+     * Explanations that come from the engine (the tooltips of its settings, long messages), by a
+     * name for the failure message: a test adds them once the engine runs ([Explanations.engineTooltips]).
+     * They may stand nowhere but in an info box either.
+     */
+    val engineTexts = mutableMapOf<String, String>()
+
+    /** Every info box that was opened: what its ⓘ is called, and the text in it. */
+    val boxes = mutableListOf<Pair<String, String>>()
+
     private fun text(id: Int, vararg args: Any): String = context().getString(id, *args)
 
     private fun exists(matcher: SemanticsMatcher): Boolean = rule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
@@ -62,11 +72,10 @@ class ScreenChecks(private val rule: ComposeTestRule, private val context: () ->
 
     // --- explanations -----------------------------------------------------------------------------
 
-    /** The texts of all explanations: the strings whose names end in "_info". Placeholders stand for anything. */
+    /** The texts of all the app's explanations ([Explanations]). Placeholders stand for anything. */
     private val explanations: List<Pair<String, Regex>> by lazy {
-        R.string::class.java.fields.filter { it.name.endsWith("_info") }.map { field ->
-            val template = context().getString(field.getInt(null))
-            field.name to Regex(template.split(Regex("%\\d+\\$[sd]")).joinToString(".*") { Regex.escape(it) }, RegexOption.DOT_MATCHES_ALL)
+        Explanations.texts(context()).map { (name, template) ->
+            name to Regex(template.split(Regex("%\\d+\\$[sd]")).joinToString(".*") { Regex.escape(it) }, RegexOption.DOT_MATCHES_ALL)
         }
     }
 
@@ -88,8 +97,14 @@ class ScreenChecks(private val rule: ComposeTestRule, private val context: () ->
             for ((name, pattern) in explanations) {
                 if (pattern.containsMatchIn(text)) fail("The explanation \"$name\" stands on the screen without its info box: \"$text\"")
             }
+            val plain = text.squeezed()
+            for ((name, explanation) in engineTexts) {
+                if (plain.contains(explanation.squeezed())) fail("The engine's explanation \"$name\" stands on the screen without its info box: \"$text\"")
+            }
         }
     }
+
+    private fun String.squeezed(): String = trim().replace(Regex("\\s+"), " ")
 
     // --- the ⓘ ----------------------------------------------------------------------------------
 
@@ -132,6 +147,7 @@ class ScreenChecks(private val rule: ComposeTestRule, private val context: () ->
             assertEquals("one box opens for \"$description\"", 1, boxes.size)
             val explanation = boxes.single().text().orEmpty()
             assertTrue("the box of \"$description\" explains something: \"$explanation\"", explanation.trim().length > 3)
+            this.boxes.add(description to explanation)
             // for the record of which explanations the tests have opened
             val known = explanations.filter { (_, pattern) -> pattern.containsMatchIn(explanation) }.map { it.first }
             println("info box opened: " + known.ifEmpty { listOf("(no string of the app: $description)") }.joinToString(", "))

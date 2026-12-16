@@ -17,7 +17,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,11 +54,14 @@ fun SettingsGroups(
     var settings by remember(scope) { mutableStateOf<Map<String, SettingInfo>>(emptyMap()) }
     var loaded by remember(scope) { mutableStateOf(false) }
     var editing by remember { mutableStateOf<SettingInfo?>(null) }
-    val coroutines = rememberCoroutineScope()
+    // the engine answers from its own thread; the list takes the answers over on the main thread
+    val coroutines = rememberMainScope()
 
     LaunchedEffect(scope, groups, version) {
-        settings = engine.describeSettings(scope, groups.flatMap { it.keys }.distinct()).associateBy { it.key }
-        loaded = true
+        onMain {
+            settings = engine.describeSettings(scope, groups.flatMap { it.keys }.distinct()).associateBy { it.key }
+            loaded = true
+        }
     }
 
     fun change(info: SettingInfo, value: String) {

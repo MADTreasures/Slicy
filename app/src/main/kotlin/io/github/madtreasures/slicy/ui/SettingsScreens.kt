@@ -40,7 +40,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,9 +78,9 @@ private fun SettingsTabs(
 ) {
     var tab by rememberSaveable(scope) { mutableIntStateOf(0) }
     var titles by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    val coroutines = rememberCoroutineScope()
+    val coroutines = rememberMainScope()
     LaunchedEffect(pages) {
-        titles = engine.localize((pages.map { it.title } + pages.flatMap { page -> page.groups.map { it.title } }).filter { it.isNotEmpty() }.distinct())
+        onMain { titles = engine.localize((pages.map { it.title } + pages.flatMap { page -> page.groups.map { it.title } }).filter { it.isNotEmpty() }.distinct()) }
     }
     val selected = tab.coerceIn(0, pages.size - 1)
     Column(modifier) {

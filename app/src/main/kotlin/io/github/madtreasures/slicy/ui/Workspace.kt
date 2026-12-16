@@ -223,7 +223,9 @@ fun WorkspaceScreen(
                     NozzleLegend(
                         Modifier
                             .align(Alignment.TopStart)
-                            .padding(10.dp),
+                            .padding(10.dp)
+                            // it keeps clear of the round buttons at the other end, on a narrow plate as well
+                            .padding(end = ROUND_BUTTONS_WIDTH),
                     )
                 }
                 glFailure?.let { message ->
@@ -381,6 +383,9 @@ private fun EmptyPlate(onAddFiles: () -> Unit, modifier: Modifier = Modifier) {
 /** The height of the plate below which the card on the empty plate leaves out its picture. */
 private val ROOM_FOR_THE_PICTURE = 340.dp
 
+/** The width that the column of round buttons at the top end of the plate takes, with its margin. */
+private val ROUND_BUTTONS_WIDTH = 56.dp
+
 /** Says which of the two coloured lines on the plate of a printer with two nozzles is which. */
 @Composable
 private fun NozzleLegend(modifier: Modifier = Modifier) {
@@ -410,48 +415,49 @@ private fun NozzleLegend(modifier: Modifier = Modifier) {
 @Composable
 private fun SetupPanel(state: EngineState, engine: EngineRepository, onShowPreview: () -> Unit, onOpen: (Screen) -> Unit) {
     val catalog = state.catalog
-    Column(Modifier.navigationBarsPadding()) {
-        // where the room is short, the rows scroll and the button stays in view
-        Column(
-            Modifier
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            if (!state.scene.allInside) {
-                StatusLine(stringResource(R.string.notice_not_all_inside), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), StatusKind.WARNING)
+    // where the room is short, the rows scroll and the button stays in view
+    ScrollingPanel(
+        Modifier.navigationBarsPadding(),
+        buttons = {
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp)) {
+                if (state.slice != null) {
+                    PillButton(stringResource(R.string.action_show_result), onClick = onShowPreview, modifier = Modifier.weight(1f))
+                } else {
+                    PillButton(
+                        stringResource(R.string.action_slice),
+                        onClick = { engine.slice() },
+                        modifier = Modifier.weight(1f),
+                        enabled = !state.scene.isEmpty && state.busy == null,
+                    )
+                }
             }
-            ValueRow(
-                label = stringResource(R.string.machine_title),
-                value = machineSummary(catalog),
-                chevron = true,
-                onClick = { onOpen(Screen.Machine) },
-            )
-            ValueRow(
-                label = stringResource(R.string.filaments_title),
-                value = filamentSummary(catalog.projectFilaments),
-                leading = { FilamentDots(catalog.projectFilaments) },
-                chevron = true,
-                onClick = { onOpen(Screen.Filaments) },
-            )
-            ValueRow(
-                label = stringResource(R.string.process_title),
-                value = processSummary(catalog),
-                chevron = true,
-                onClick = { onOpen(Screen.Process) },
-            )
+        },
+    ) { room ->
+        if (!state.scene.allInside) {
+            StatusLine(stringResource(R.string.notice_not_all_inside), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), StatusKind.WARNING)
         }
-        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp)) {
-            if (state.slice != null) {
-                PillButton(stringResource(R.string.action_show_result), onClick = onShowPreview, modifier = Modifier.weight(1f))
-            } else {
-                PillButton(
-                    stringResource(R.string.action_slice),
-                    onClick = { engine.slice() },
-                    modifier = Modifier.weight(1f),
-                    enabled = !state.scene.isEmpty && state.busy == null,
-                )
-            }
-        }
+        ValueRow(
+            label = stringResource(R.string.machine_title),
+            value = machineSummary(catalog),
+            modifier = Modifier.wholeIn(room),
+            chevron = true,
+            onClick = { onOpen(Screen.Machine) },
+        )
+        ValueRow(
+            label = stringResource(R.string.filaments_title),
+            value = filamentSummary(catalog.projectFilaments),
+            modifier = Modifier.wholeIn(room),
+            leading = { FilamentDots(catalog.projectFilaments) },
+            chevron = true,
+            onClick = { onOpen(Screen.Filaments) },
+        )
+        ValueRow(
+            label = stringResource(R.string.process_title),
+            value = processSummary(catalog),
+            modifier = Modifier.wholeIn(room),
+            chevron = true,
+            onClick = { onOpen(Screen.Process) },
+        )
     }
 }
 
@@ -527,6 +533,29 @@ private fun StepButton(label: String, onClick: () -> Unit, enabled: Boolean) {
     }
 }
 
+/** The name and size of the selected object, with the ways to remove it and to let go of it. */
+@Composable
+private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineRepository) {
+    Row(Modifier.padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                obj.name.ifBlank { stringResource(R.string.object_unnamed) },
+                style = MaterialTheme.typography.titleMedium,
+                color = SlicyColors.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                stringResource(R.string.object_size, Format.mm(obj.size.x), Format.mm(obj.size.y), Format.mm(obj.size.z)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = SlicyColors.TextSecondary,
+            )
+        }
+        IconAction(SlicyIcons.Delete, stringResource(R.string.action_delete), onClick = { engine.removeObject(obj.index) }, enabled = enabled)
+        IconAction(SlicyIcons.Close, stringResource(R.string.action_deselect), onClick = { engine.select(-1) })
+    }
+}
+
 @Composable
 private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepository) {
     var askCopies by remember { mutableStateOf(false) }
@@ -535,102 +564,88 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
     val copies = obj.instances.size
     val enabled = state.busy == null
 
-    Column(
+    // where the room is short, the tools scroll below the name, which stays with its ways out
+    ScrollingPanel(
         Modifier
             .navigationBarsPadding()
             .padding(bottom = 8.dp),
-    ) {
-        Row(Modifier.padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    obj.name.ifBlank { stringResource(R.string.object_unnamed) },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = SlicyColors.Text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    stringResource(R.string.object_size, Format.mm(obj.size.x), Format.mm(obj.size.y), Format.mm(obj.size.z)),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SlicyColors.TextSecondary,
-                )
-            }
-            IconAction(SlicyIcons.Delete, stringResource(R.string.action_delete), onClick = { engine.removeObject(index) }, enabled = enabled)
-            IconAction(SlicyIcons.Close, stringResource(R.string.action_deselect), onClick = { engine.select(-1) })
+        head = { ObjectTitle(obj, enabled, engine) },
+    ) { room ->
+        if (obj.instances.any { !it.inside }) {
+            StatusLine(
+                stringResource(R.string.object_outside),
+                Modifier
+                    .wholeIn(room)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                StatusKind.WARNING,
+                info = stringResource(R.string.object_outside_info),
+            )
         }
-        // where the room is short, the tools scroll below the name, which stays with its ways out
-        Column(
+
+        Row(
             Modifier
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
+                .wholeIn(room)
+                .padding(start = 20.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (obj.instances.any { !it.inside }) {
-                StatusLine(
-                    stringResource(R.string.object_outside),
-                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    StatusKind.WARNING,
-                    info = stringResource(R.string.object_outside_info),
-                )
-            }
+            Text(stringResource(R.string.object_copies), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text)
+            StepButton("−", onClick = { engine.setCopies(index, copies - 1) }, enabled = enabled && copies > 1)
+            Text(
+                copies.toString(),
+                modifier = Modifier
+                    .widthIn(min = 56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = enabled) { askCopies = true }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR_NUMBERS),
+                color = SlicyColors.Text,
+                textAlign = TextAlign.Center,
+            )
+            StepButton("+", onClick = { engine.setCopies(index, copies + 1) }, enabled = enabled && copies < EngineRepository.MAX_COPIES)
+        }
 
-            Row(Modifier.padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.object_copies), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text)
-                StepButton("−", onClick = { engine.setCopies(index, copies - 1) }, enabled = enabled && copies > 1)
-                Text(
-                    copies.toString(),
-                    modifier = Modifier
-                        .widthIn(min = 56.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = enabled) { askCopies = true }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR_NUMBERS),
-                    color = SlicyColors.Text,
-                    textAlign = TextAlign.Center,
-                )
-                StepButton("+", onClick = { engine.setCopies(index, copies + 1) }, enabled = enabled && copies < EngineRepository.MAX_COPIES)
+        Row(
+            Modifier
+                .wholeIn(room)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Chip(stringResource(R.string.object_lay_flat), onClick = { engine.autoOrient(index) }, enabled = enabled)
+            for ((axis, name) in listOf(0 to "X", 1 to "Y", 2 to "Z")) {
+                Chip(stringResource(R.string.object_rotate, name, 90), onClick = { engine.rotate(index, axis, 90.0) }, enabled = enabled)
             }
+            Chip(stringResource(R.string.object_rotate, "Z", 45), onClick = { engine.rotate(index, 2, 45.0) }, enabled = enabled)
+            Chip(stringResource(R.string.object_scale), onClick = { askScale = true }, enabled = enabled)
+        }
 
+        val filaments = state.catalog.projectFilaments
+        if (filaments.size > 1) {
             Row(
                 Modifier
+                    .wholeIn(room)
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 20.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Chip(stringResource(R.string.object_lay_flat), onClick = { engine.autoOrient(index) }, enabled = enabled)
-                for ((axis, name) in listOf(0 to "X", 1 to "Y", 2 to "Z")) {
-                    Chip(stringResource(R.string.object_rotate, name, 90), onClick = { engine.rotate(index, axis, 90.0) }, enabled = enabled)
+                Text(stringResource(R.string.object_filament), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text)
+                Spacer(Modifier.width(4.dp))
+                filaments.forEachIndexed { i, filament ->
+                    val number = i + 1
+                    val chosen = obj.filament == number && obj.filaments.size <= 1
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = enabled) { engine.setObjectFilament(index, number) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ColorDot(Format.parseColor(filament.color), size = 32.dp, selected = chosen)
+                    }
                 }
-                Chip(stringResource(R.string.object_rotate, "Z", 45), onClick = { engine.rotate(index, 2, 45.0) }, enabled = enabled)
-                Chip(stringResource(R.string.object_scale), onClick = { askScale = true }, enabled = enabled)
-            }
-
-            val filaments = state.catalog.projectFilaments
-            if (filaments.size > 1) {
-                Row(
-                    Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(stringResource(R.string.object_filament), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text)
-                    Spacer(Modifier.width(4.dp))
-                    filaments.forEachIndexed { i, filament ->
-                        val number = i + 1
-                        val chosen = obj.filament == number && obj.filaments.size <= 1
-                        Box(
-                            Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = enabled) { engine.setObjectFilament(index, number) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ColorDot(Format.parseColor(filament.color), size = 32.dp, selected = chosen)
-                        }
-                    }
-                    if (obj.painted || obj.filaments.size > 1) {
-                        Text(stringResource(R.string.object_multicolor), style = MaterialTheme.typography.bodySmall, color = SlicyColors.TextSecondary)
-                    }
+                if (obj.painted || obj.filaments.size > 1) {
+                    Text(stringResource(R.string.object_multicolor), style = MaterialTheme.typography.bodySmall, color = SlicyColors.TextSecondary)
                 }
             }
         }
@@ -675,7 +690,8 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
 
 /**
  * What a sliced plate comes to, below the picture of its tool paths or [beside] it, with the ways on
- * to the printer. The layers and the buttons stay in view; what lies between them scrolls.
+ * to the printer. The layers and the buttons stay in view; what lies between them scrolls, or, where
+ * the room is too short for that, the whole panel (see [ScrollingPanel]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -697,59 +713,77 @@ internal fun PreviewPanel(
     // below the picture a third of the window, which is not the whole screen in split-screen mode;
     // beside it, all the height that the panel has
     val maxHeight = if (beside) Dp.Unspecified else with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * 0.34f).toDp() }
-    Column(Modifier.navigationBarsPadding()) {
-        if (paths != null && paths.layerCount > 1) {
-            val shown = layers.coerceIn(1, paths.layerCount)
-            val label = @Composable { modifier: Modifier ->
-                Text(
-                    stringResource(R.string.preview_layer, shown, paths.layerCount, Format.mm(paths.layerZ[shown - 1].toDouble())),
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = TABULAR_NUMBERS),
-                    color = SlicyColors.Text,
-                    modifier = modifier,
-                )
-            }
-            val slider = @Composable { modifier: Modifier ->
-                Slider(
-                    value = shown.toFloat(),
-                    onValueChange = { onLayers(it.roundToInt().coerceIn(1, paths.layerCount)) },
-                    valueRange = 1f..paths.layerCount.toFloat(),
-                    modifier = modifier,
-                )
-            }
-            if (beside) {
-                // the narrow panel gives the slider its whole width: the layer is named above it
-                Column(Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp)) {
-                    label(Modifier)
-                    slider(Modifier.fillMaxWidth())
+    val save = stringResource(R.string.action_save_file)
+    val send = stringResource(R.string.action_send)
+    ScrollingPanel(
+        Modifier.navigationBarsPadding(),
+        rowsModifier = Modifier.heightIn(max = maxHeight),
+        head = {
+            if (paths != null && paths.layerCount > 1) {
+                val shown = layers.coerceIn(1, paths.layerCount)
+                val label = @Composable { modifier: Modifier ->
+                    Text(
+                        stringResource(R.string.preview_layer, shown, paths.layerCount, Format.mm(paths.layerZ[shown - 1].toDouble())),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = TABULAR_NUMBERS),
+                        color = SlicyColors.Text,
+                        modifier = modifier,
+                    )
                 }
-            } else {
-                Row(Modifier.padding(start = 20.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    label(Modifier.widthIn(min = 132.dp))
-                    slider(Modifier.weight(1f))
+                val slider = @Composable { modifier: Modifier ->
+                    Slider(
+                        value = shown.toFloat(),
+                        onValueChange = { onLayers(it.roundToInt().coerceIn(1, paths.layerCount)) },
+                        valueRange = 1f..paths.layerCount.toFloat(),
+                        modifier = modifier,
+                    )
+                }
+                if (beside) {
+                    // the narrow panel gives the slider its whole width: the layer is named above it
+                    Column(Modifier.padding(start = 20.dp, end = 16.dp, top = 10.dp)) {
+                        label(Modifier)
+                        slider(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(Modifier.padding(start = 20.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        label(Modifier.widthIn(min = 132.dp))
+                        slider(Modifier.weight(1f))
+                    }
                 }
             }
-        }
-        Column(
-            Modifier
-                .weight(1f, fill = false)
-                .heightIn(max = maxHeight)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-        ) {
+        },
+        buttons = {
+            FitRow(
+                listOf(
+                    { PillButton(save, onClick = onSave, style = PillStyle.SECONDARY) },
+                    { PillButton(send, onClick = onSend, enabled = result.printable) },
+                ),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+                weights = listOf(1f, 1.4f),
+                spacing = 12.dp,
+                rowSpacing = 10.dp,
+            )
+        },
+    ) { room ->
+        Column(Modifier.padding(horizontal = 20.dp)) {
             // the numbers go below each other where the panel is narrow
             FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Stat(stringResource(R.string.preview_time), Format.duration(result.timeSeconds))
-                Stat(stringResource(R.string.preview_filament), Format.grams(result.weightGrams))
-                Stat(stringResource(R.string.preview_layers), result.layers.toString())
+                Stat(stringResource(R.string.preview_time), Format.duration(result.timeSeconds), Modifier.wholeIn(room))
+                Stat(stringResource(R.string.preview_filament), Format.grams(result.weightGrams), Modifier.wholeIn(room))
+                Stat(stringResource(R.string.preview_layers), result.layers.toString(), Modifier.wholeIn(room))
             }
             // what the engine has to say comes in its own words; long messages wait behind their ⓘ
-            for (error in result.errors) MessageLine(error, StatusKind.ERROR, stringResource(R.string.message_error), Modifier.padding(bottom = 6.dp))
+            val line = Modifier
+                .wholeIn(room)
+                .padding(bottom = 6.dp)
+            for (error in result.errors) MessageLine(error, StatusKind.ERROR, stringResource(R.string.message_error), line)
             if (!result.printable && result.errors.isEmpty()) {
-                StatusLine(stringResource(R.string.preview_not_printable), Modifier.padding(bottom = 6.dp), StatusKind.ERROR)
+                StatusLine(stringResource(R.string.preview_not_printable), line, StatusKind.ERROR)
             }
-            for (warning in result.warnings) MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), Modifier.padding(bottom = 6.dp))
+            for (warning in result.warnings) MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), line)
             if (paths == null) {
-                StatusLine(stringResource(R.string.preview_no_paths), Modifier.padding(bottom = 6.dp), info = stringResource(R.string.preview_no_paths_info))
+                StatusLine(stringResource(R.string.preview_no_paths), line, info = stringResource(R.string.preview_no_paths_info))
             }
 
             for (filament in result.filaments.filter { it.usedGrams > 0.0 || it.usedMeters > 0.0 }) {
@@ -779,6 +813,7 @@ internal fun PreviewPanel(
                         Chip(
                             stringResource(R.string.preview_color_by_filament),
                             onClick = { onColorByFilament(!colorByFilament) },
+                            modifier = Modifier.wholeIn(room),
                             selected = colorByFilament,
                         )
                     }
@@ -786,6 +821,7 @@ internal fun PreviewPanel(
                         Chip(
                             role.name,
                             onClick = { onToggleRole(role.id) },
+                            modifier = Modifier.wholeIn(room),
                             selected = role.id !in hiddenRoles,
                             leading = {
                                 Box(
@@ -800,20 +836,6 @@ internal fun PreviewPanel(
             }
             Spacer(Modifier.height(4.dp))
         }
-        val save = stringResource(R.string.action_save_file)
-        val send = stringResource(R.string.action_send)
-        FitRow(
-            listOf(
-                { PillButton(save, onClick = onSave, style = PillStyle.SECONDARY) },
-                { PillButton(send, onClick = onSend, enabled = result.printable) },
-            ),
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-            weights = listOf(1f, 1.4f),
-            spacing = 12.dp,
-            rowSpacing = 10.dp,
-        )
     }
 }
 

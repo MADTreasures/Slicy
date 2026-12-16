@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.journey
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Build
@@ -42,5 +43,22 @@ object Screens {
         }
         File(target, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
+    }
+
+    /**
+     * Robolectric's drawing library looks up some Java classes the first time a picture is read from
+     * a file, through a JNI environment that it keeps in one shared variable: when two threads read
+     * their first pictures at the same time, one of them uses the other's environment, and the whole
+     * test process ends ("Class not found: java/nio/FloatBuffer"). The app reads the pictures of the
+     * history on several threads at once, so a test reads one file here first, on one thread. A
+     * phone does not have this problem.
+     */
+    fun prepareToReadPictures() {
+        val file = File.createTempFile("picture", ".png")
+        try {
+            BitmapFactory.decodeFile(file.path)
+        } finally {
+            file.delete()
+        }
     }
 }

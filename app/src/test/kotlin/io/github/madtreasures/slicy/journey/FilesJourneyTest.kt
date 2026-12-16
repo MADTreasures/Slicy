@@ -23,6 +23,13 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [36], qualifiers = "de-rDE-w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 open class FilesJourneyTest : Journey() {
+    /**
+     * Whether the buttons below the result stay in view while the numbers between scroll. Where the
+     * room is so short that a row of the result would not fit between them, the whole panel scrolls
+     * instead, the buttons with it: then they are scrolled to.
+     */
+    protected open val buttonsStayInView = true
+
     private fun share(file: File): Intent =
         Intent(Intent.ACTION_SEND).setClass(activity, activity.javaClass).setType("application/octet-stream")
             .putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
@@ -107,9 +114,17 @@ open class FilesJourneyTest : Journey() {
             val density = activity.resources.displayMetrics.density
             assertTrue("the slider of the layers is ${slider.size.width / density} dp long", slider.size.width / density >= 160f)
         }
+        shot("preview")
+        if (!buttonsStayInView) scrollTo(text(R.string.action_send))
         assertWhole(text(R.string.action_save_file))
         assertWhole(text(R.string.action_send))
-        shot("preview")
+        // every part of the result can be seen whole, the last of the kinds of lines as well
+        val lastRole = engine.slice!!.takeIf { it.toolpaths != null }?.result?.roles?.lastOrNull()?.name
+        if (lastRole != null) {
+            scrollTo(lastRole)
+            assertWhole(lastRole)
+        }
+        shot("preview-scrolled")
         val printFile = File(folder.root, "fertig.gcode.3mf")
         assertTrue(runBlocking { app.engine.exportTo(Uri.fromFile(printFile)) })
         deliver(view(printFile))
@@ -120,6 +135,14 @@ open class FilesJourneyTest : Journey() {
         pressInDialog(R.string.action_ok)
         waitFor("the plate as it was", 30) { settled(3) }
         assertNotNull("the result of slicing is still there", engine.slice)
+
+        // back from the result, the set-up of the plate offers to show it again
+        press(R.string.action_back)
+        waitFor("the set-up of the plate") { exists(clickable(text(R.string.action_show_result))) }
+        assertThePlateHasRoom()
+        shot("after-preview")
+        if (!buttonsStayInView) scrollTo(text(R.string.action_show_result))
+        assertWhole(text(R.string.action_show_result))
     }
 }
 
@@ -130,3 +153,21 @@ class SidewaysFilesJourneyTest : FilesJourneyTest()
 /** On a small phone held sideways (640 × 360 dp), with the font 1.3 times as large. */
 @Config(sdk = [36], qualifiers = "de-rDE-w640dp-h360dp-land-xhdpi", fontScale = 1.3f)
 class SmallSidewaysLargeFontFilesJourneyTest : FilesJourneyTest()
+
+/**
+ * The same with the font twice as large, the most that Android offers: the rows of the panel are
+ * taller than the room between its head and its buttons, so the whole panel scrolls.
+ */
+@Config(sdk = [36], qualifiers = "de-rDE-w640dp-h360dp-land-xhdpi", fontScale = 2.0f)
+class SmallSidewaysHugeFontFilesJourneyTest : FilesJourneyTest() {
+    override val buttonsStayInView = false
+}
+
+/**
+ * Half of the screen of a phone, beside another app (411 × 420 dp), with the font 1.3 times as
+ * large: the result below the preview has little height, and the whole panel scrolls.
+ */
+@Config(sdk = [36], qualifiers = "de-rDE-w411dp-h420dp-xhdpi", fontScale = 1.3f)
+class SplitScreenLargeFontFilesJourneyTest : FilesJourneyTest() {
+    override val buttonsStayInView = false
+}
