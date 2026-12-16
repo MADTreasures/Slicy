@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import kotlin.math.hypot
+import kotlin.math.max
 
 /**
  * The 3D view of a print job: the model on its plate, solid up to where the printer is and made
@@ -20,7 +21,10 @@ import kotlin.math.hypot
 class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
     private val renderer = JobRenderer()
 
-    /** what the renderer shows: of [scene], or still of the one before while the new one is worked on */
+    /**
+     * what the renderer shows: of [scene], or still of the one before while the new one is worked
+     * on, or the empty plate if nothing could be made of [scene] (see [unmade])
+     */
     private var geometry = JobRenderer.NOTHING
     private var scene = geometry.scene
     private var progress = JobProgress.NONE
@@ -32,14 +36,33 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
     /** counts up with every new scene and whenever the view leaves the screen: work for an older count is not wanted */
     @Volatile
     private var sceneSerial = 0
+
+    /**
+     * Nothing at all could be made of [scene], not even its plate (too little memory, or a
+     * mistake): the view shows the empty plate, or [scene]'s job as it was before.
+     */
+    private var unmade = false
+
+    /** the job of [scene] has been tried once more after nothing could be made of it */
+    private var triedAgain = false
+
+    /** a mistake or too little memory has been told for the job of [scene] */
+    private var failureTold = false
+
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat()
 
-    /** The view cannot show the job it was given, or the device cannot draw it. Called on the main thread. */
+    /**
+     * The view cannot show the job it was given (told once for a job), or the device cannot draw
+     * it. Called on the main thread.
+     */
     var onFailure: ((String) -> Unit)? = null
 
     /** Works out what is drawn of a scene, on the thread of [Background]; the tests watch it or make it fail. */
     internal var geometryOf: (scene: JobScene, wires: Boolean) -> JobGeometry = { scene, wires -> JobGeometry(scene, wires) }
+
+    /** Works out the plate alone, for a job whose bodies cannot be shown; the tests make it fail. */
+    internal var plateOf: (scene: JobScene) -> JobGeometry = { scene -> JobGeometry.bare(scene) }
 
     /** What the renderer of the view has been given to draw (for the tests). */
     internal val shownGeometry: JobGeometry get() = renderer.geometry
@@ -79,29 +102,53 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
      * Then the view that a finger has chosen stays, and what was worked out for the bodies is used
      * again; layers, hidden kinds of line and the colour around may be new values each time. A
      * job in other arrays is worked out anew and shown whole.
+     *
+     * If not even the plate of a job could be made, the empty plate is shown (never another
+     * job), [onFailure] is told once for the job, and the job is tried once more when the screen
+     * hands it over again, or when the view comes back to the screen.
      */
     fun setScene(newScene: JobScene) {
         val old = scene
-        if (sameScene(newScene, old)) return
+        if (sameScene(newScene, old)) {
+            tryAgain()
+            return
+        }
         scene = newScene
-        if (!sameJob(newScene, old)) framed = true
+        if (!sameJob(newScene, old)) {
+            framed = true
+            failureTold = false
+        }
+        if (!sameShapes(newScene, old)) triedAgain = false
         when {
             // what is shown has the same shapes (only the look is new, or the view is back at what it shows):
             // nothing has to be worked out, and what is being worked out for a scene in between is not wanted
             sameShapes(newScene, geometry.scene) -> {
                 sceneSerial++
+                unmade = false
                 show(geometry.restyled(newScene))
             }
             // What is being worked out has the same shapes: it takes the new look when it is done. (A printer that
             // sends its status every second does not start the work for a large job anew each time.)
-            sameShapes(newScene, old) -> {}
+            sameShapes(newScene, old) -> tryAgain()
             else -> prepare()
         }
+    }
+
+    /**
+     * Works out once more a job of which nothing could be made: the memory may be back. Only
+     * once: a printer sends its status every second or two, and each time the work would fail
+     * the same way and take the memory from the rest of the app.
+     */
+    private fun tryAgain() {
+        if (!unmade || triedAgain) return
+        triedAgain = true
+        prepare()
     }
 
     /** Has what is drawn of [scene] worked out on the other thread, if the view is on the screen. */
     private fun prepare() {
         val mine = ++sceneSerial
+        unmade = false
         // nothing runs for a view that is not on the screen: it starts when the view comes (back)
         if (!isAttachedToWindow) return
         val wanted = scene
@@ -112,27 +159,47 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
     private fun work(wanted: JobScene, mine: Int) {
         // a scene that was replaced in the meantime, or a view that has left the screen, is not worth the work
         if (mine != sceneSerial) return
+        // The edges of large meshes take the most memory: without them the bodies may still fit, else the plate is
+        // shown alone. A mistake (anything but too little memory), in whichever attempt, is told once, and the plate
+        // is shown alone.
+        val attempts = arrayOf({ geometryOf(wanted, true) }, { geometryOf(wanted, false) }, { plateOf(wanted) })
+        var made: JobGeometry? = null
         var failure: Throwable? = null
-        val made = try {
-            geometryOf(wanted, true)
-        } catch (e: OutOfMemoryError) {
-            // The edges of large meshes take the most memory: without them the bodies may still fit, else the plate is shown alone.
+        var lack: OutOfMemoryError? = null
+        var next = 0
+        while (made == null && next < attempts.size) {
+            val attempt = attempts[next++]
             try {
-                geometryOf(wanted, false)
-            } catch (again: OutOfMemoryError) {
-                JobGeometry.bare(wanted)
+                made = attempt()
+            } catch (e: OutOfMemoryError) {
+                lack = e
+            } catch (e: Throwable) {
+                Log.e(TAG, "the job cannot be shown", e)
+                if (failure == null) failure = e
+                next = max(next, attempts.size - 1)
             }
-        } catch (e: Throwable) {
-            // a mistake, not a lack of memory: it is told, and the plate is shown alone
-            Log.e(TAG, "the job cannot be shown", e)
-            failure = e
-            JobGeometry.bare(wanted)
         }
+        if (made == null && failure == null && lack != null) {
+            // not even the plate fits into the memory: the job cannot be shown at all
+            Log.e(TAG, "the job cannot be shown", lack)
+            failure = lack
+        }
+        val shown = made
+        val told = failure
         post {
-            if (mine == sceneSerial) {
+            if (mine != sceneSerial) return@post
+            when {
                 // (the scene may have taken another look in the meantime)
-                show(if (made.scene === scene) made else made.restyled(scene))
-                failure?.let { onFailure?.invoke(it.message ?: it.javaClass.simpleName) }
+                shown != null -> show(if (shown.scene === scene) shown else shown.restyled(scene))
+                // Not even the plate: the picture must not show another job with the progress of this one. A picture of
+                // this job (before its last change) is still right; anything else gives way to the empty plate, which
+                // is there already and needs no memory.
+                !sameJob(geometry.scene, scene) -> show(JobRenderer.NOTHING)
+            }
+            unmade = shown == null
+            if (told != null && !failureTold) {
+                failureTold = true
+                onFailure?.invoke(told.message ?: told.javaClass.simpleName)
             }
         }
     }
@@ -218,8 +285,9 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
     override fun snapshotRenderer(): GLSurfaceView.Renderer {
         val twin = JobRenderer()
-        // what the view is about to show, even if the other thread has not finished it
-        val shown = if (geometry.scene === scene) geometry else JobGeometry(scene)
+        // what the view is about to show, even if the other thread has not finished it (of a job that nothing could
+        // be made of, what it shows)
+        val shown = if (geometry.scene === scene || unmade) geometry else JobGeometry(scene)
         twin.geometry = shown
         twin.camera = if (framed && width > 0 && height > 0) framed(shown, width, height) else camera
         twin.progress = progress

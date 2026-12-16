@@ -28,6 +28,8 @@ internal interface SnapshotSource {
 
 /** One thread for the arithmetic that must not hold up the drawing or the fingers: the edges of meshes. */
 internal object Background {
+    private const val TAG = "Background"
+
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "slicy-3d").apply {
             isDaemon = true
@@ -35,8 +37,23 @@ internal object Background {
         }
     }
 
+    /**
+     * Runs [task] on the thread, after the tasks given before. Whatever a task throws goes to the
+     * log: a mistake in one task must neither end the app (through the handler of the thread for
+     * what nobody caught) nor keep the tasks after it from running.
+     */
     fun run(task: () -> Unit) {
-        executor.execute(task)
+        executor.execute {
+            try {
+                task()
+            } catch (e: Throwable) {
+                try {
+                    Log.e(TAG, "a task of the 3D views failed", e)
+                } catch (ignored: Throwable) {
+                    // (not even the log could take it: too little memory left)
+                }
+            }
+        }
     }
 }
 
@@ -56,6 +73,16 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
      */
     private var outlines: Map<Long, FloatArray> = emptyMap()
     private var outlineInWork = NO_MESH
+
+    /** counts up whenever the view leaves the screen: outline work for an older count is not wanted */
+    @Volatile
+    private var outlineSerial = 0
+
+    /** Finds the edges for the outline of a mesh, on the thread of [Background]; the tests watch it. */
+    internal var outlineOf: (ObjectMesh) -> FloatArray = { mesh -> MeshEdges.outline(mesh.data.positions, mesh.data.indices) }
+
+    /** The outlines that the renderer of the view has been given (for the tests). */
+    internal val shownOutlines: Map<Long, FloatArray> get() = renderer.outlines
     private var camera: Camera = memory.camera ?: Camera.fit(0f, 0f, 350f, 320f, 1f)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
@@ -125,10 +152,15 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
         val mesh = selectedMesh()
         keepOutlines(mesh?.id)
         if (mesh == null || outlines.containsKey(mesh.id) || outlineInWork == mesh.id) return
+        // nothing runs for a view that is not on the screen: it starts when the view comes (back)
+        if (!isAttachedToWindow) return
         outlineInWork = mesh.id
+        val mine = outlineSerial
         Background.run {
+            // a view that has left the screen in the meantime does not want it
+            if (mine != outlineSerial) return@run
             val lines = try {
-                MeshEdges.outline(mesh.data.positions, mesh.data.indices)
+                outlineOf(mesh)
             } catch (e: OutOfMemoryError) {
                 // a mesh too large for the memory of the phone goes without an outline
                 FloatArray(0)
@@ -138,6 +170,7 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
                 FloatArray(0)
             }
             post {
+                if (mine != outlineSerial) return@post
                 if (outlineInWork == mesh.id) outlineInWork = NO_MESH
                 if (input.meshes.any { it.id == mesh.id }) {
                     outlines = outlines + (mesh.id to lines)
@@ -148,6 +181,19 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
                 prepareOutline()
             }
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // what was left undone when the view left the screen
+        prepareOutline()
+    }
+
+    override fun onDetachedFromWindow() {
+        // what is waiting or running for this view is no longer wanted
+        outlineSerial++
+        outlineInWork = NO_MESH
+        super.onDetachedFromWindow()
     }
 
     /**

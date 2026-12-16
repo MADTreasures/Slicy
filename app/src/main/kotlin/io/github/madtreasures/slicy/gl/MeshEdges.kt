@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.gl
 
 import kotlin.math.atan2
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -86,7 +87,7 @@ internal object MeshEdges {
 
     private class Body(
         val positions: FloatArray,
-        /** three corners per triangle; triangles without area are left out */
+        /** three corners per triangle; triangles without area are left out, and one stored twice is there once */
         val triangles: IntArray,
         val triangleCount: Int,
         val low: FloatArray,
@@ -95,7 +96,11 @@ internal object MeshEdges {
         val vertexCount: Int get() = positions.size / 3
     }
 
-    /** Model files often store a corner once per triangle. Here corners at the same place become one. */
+    /**
+     * Model files often store a corner once per triangle. Here corners at the same place become
+     * one, and a triangle stored twice (the same corners in any order, facing either way) is kept
+     * once: a surface stored twice would have four faces at every edge, and no angle there.
+     */
     private fun weld(positions: FloatArray, indices: IntArray): Body? {
         val vertexCount = positions.size / 3
         if (vertexCount < 3 || indices.size < 3) return null
@@ -139,8 +144,101 @@ internal object MeshEdges {
             triangles[count * 3 + 2] = c
             count++
         }
+        count = withoutTwins(triangles, count, groups.count)
         if (count == 0) return null
         return Body(welded, triangles, count, low, extent)
+    }
+
+    /** triangles that share their lowest corner are compared pair by pair up to so many, beyond that through a table */
+    private const val FEW_TWINS = 16
+
+    /**
+     * Leaves out of the first [count] triangles of [triangles] each one that has the same corners
+     * as one before it (in any order, facing either way), keeps the others in their order, and
+     * says how many are left. Triangles with the same corners have the same lowest corner: the
+     * other two corners of every triangle are put in a row by the lowest one, where they are
+     * compared without going back to the triangles, which would be reading the memory at random.
+     */
+    private fun withoutTwins(triangles: IntArray, count: Int, corners: Int): Int {
+        val start = IntArray(corners + 1)
+        for (t in 0 until count) start[min(triangles[t * 3], min(triangles[t * 3 + 1], triangles[t * 3 + 2])) + 1]++
+        var most = 0
+        for (i in 0 until corners) {
+            most = max(most, start[i + 1])
+            start[i + 1] += start[i]
+        }
+        // the middle and the highest corner in one number (never 0: the middle one is above the lowest), by the lowest
+        // corner, those of a corner in the order of their triangles
+        val others = LongArray(count)
+        for (t in 0 until count) {
+            val a = triangles[t * 3]
+            val b = triangles[t * 3 + 1]
+            val c = triangles[t * 3 + 2]
+            val lowest = min(a, min(b, c))
+            val highest = max(a, max(b, c))
+            others[start[lowest]++] = ((a + b + c - lowest - highest).toLong() shl 32) or highest.toLong()
+        }
+        // (start[i] is now where the triangles of corner i end) Which places of the row hold a triangle that came before.
+        val table = if (most > FEW_TWINS) LongArray(capacityFor(most)) else null
+        var twins: BooleanArray? = null
+        var from = 0
+        for (corner in 0 until corners) {
+            val to = start[corner]
+            if (to - from <= FEW_TWINS) {
+                // as at almost every corner: each against those before it
+                for (i in from + 1 until to) {
+                    val key = others[i]
+                    for (j in from until i) {
+                        if (others[j] != key) continue
+                        if (twins == null) twins = BooleanArray(count)
+                        twins[i] = true
+                        break
+                    }
+                }
+            } else {
+                // the middle of a fan, where thousands of triangles may meet: through a table
+                val capacity = capacityFor(to - from)
+                val keys = table!!
+                keys.fill(0L, 0, capacity)
+                val mask = capacity - 1
+                for (i in from until to) {
+                    val key = others[i]
+                    var slot = (mix(key) and mask.toLong()).toInt()
+                    while (true) {
+                        val found = keys[slot]
+                        if (found == 0L) {
+                            keys[slot] = key
+                            break
+                        }
+                        if (found == key) {
+                            if (twins == null) twins = BooleanArray(count)
+                            twins[i] = true
+                            break
+                        }
+                        slot = (slot + 1) and mask
+                    }
+                }
+            }
+            from = to
+        }
+        if (twins == null) return count
+        // The triangles in their order once more, each at its place in the row: those that came before stay.
+        for (i in corners downTo 1) start[i] = start[i - 1]
+        start[0] = 0
+        var kept = 0
+        for (t in 0 until count) {
+            if (twins[start[min(triangles[t * 3], min(triangles[t * 3 + 1], triangles[t * 3 + 2]))]++]) continue
+            if (kept != t) triangles.copyInto(triangles, kept * 3, t * 3, t * 3 + 3)
+            kept++
+        }
+        return kept
+    }
+
+    /** a size of table (a power of two) that [n] keys fill at most half */
+    private fun capacityFor(n: Int): Int {
+        var capacity = 16
+        while (capacity < n * 2) capacity = capacity shl 1
+        return capacity
     }
 
     /** Sorts points into the cells of a grid: [of] says for every point which group it belongs to. */
@@ -345,6 +443,11 @@ internal object MeshEdges {
      * (triangle * 3 + side), and runs from corner `side` to the next one of its triangle. This
      * finds the triangles on both sides of every edge with four bytes per side, where a table of
      * all edges would need several times as much for a body of millions of triangles.
+     *
+     * Where many triangles meet (the tip of a cone, the middle of a fan: tens of thousands), the
+     * sides that leave the corner are sorted by the corner they end at, and those that end at the
+     * same corner by their number: the sides along an edge are found there by halving. The few
+     * sides that leave any other corner stay in the order of their numbers and are looked through.
      */
     private class Sides(val body: Body) {
         val start = IntArray(body.vertexCount + 1)
@@ -356,7 +459,40 @@ internal object MeshEdges {
             for (h in 0 until n) start[t[h] + 1]++
             for (i in 0 until body.vertexCount) start[i + 1] += start[i]
             val next = start.copyOf(body.vertexCount)
+            // (by number: the sides are put in in the order of their numbers)
             for (h in 0 until n) leaving[next[t[h]]++] = h
+            var most = 0
+            for (i in 0 until body.vertexCount) most = max(most, start[i + 1] - start[i])
+            if (most > FEW_SIDES) {
+                val keys = LongArray(most)
+                for (i in 0 until body.vertexCount) {
+                    val from = start[i]
+                    val to = start[i + 1]
+                    if (to - from <= FEW_SIDES) continue
+                    // the end corner, then the number of the side
+                    for (k in from until to) keys[k - from] = (end(leaving[k]).toLong() shl 32) or leaving[k].toLong()
+                    keys.sort(0, to - from)
+                    for (k in from until to) leaving[k] = keys[k - from].toInt()
+                }
+            }
+        }
+
+        /** Whether the sides that leave [corner] are sorted by the corner they end at. */
+        fun sorted(corner: Int): Boolean = start[corner + 1] - start[corner] > FEW_SIDES
+
+        /**
+         * Where in [leaving] to look for the sides from [corner] to [target]: at a corner with
+         * sorted sides the first that ends at [target] or at a later corner, else the first side.
+         */
+        fun firstTowards(corner: Int, target: Int): Int {
+            var low = start[corner]
+            var high = start[corner + 1]
+            if (high - low <= FEW_SIDES) return low
+            while (low < high) {
+                val middle = (low + high) ushr 1
+                if (end(leaving[middle]) < target) low = middle + 1 else high = middle
+            }
+            return low
         }
 
         /** the corner at which a side ends */
@@ -381,19 +517,31 @@ internal object MeshEdges {
             sides@ for (h in 0 until body.triangleCount * 3) {
                 val a = t[h]
                 val b = end(h)
-                // all sides along this edge, either way; the edge is taken up at the first of them
+                // All sides along this edge, either way; the edge is taken up at the first of them. At a corner with
+                // sorted sides they lie side by side, by number, and end where a side ends elsewhere.
                 var count = 1
                 var second = OPEN
-                for (k in start[a] until start[a + 1]) {
-                    val g = leaving[k]
-                    if (g == h || end(g) != b) continue
+                var k = firstTowards(a, b)
+                var inOrder = sorted(a)
+                while (k < start[a + 1]) {
+                    val g = leaving[k++]
+                    if (end(g) != b) {
+                        if (inOrder) break
+                        continue
+                    }
+                    if (g == h) continue
                     if (g < h) continue@sides
                     count++
                     second = g
                 }
-                for (k in start[b] until start[b + 1]) {
-                    val g = leaving[k]
-                    if (end(g) != a) continue
+                k = firstTowards(b, a)
+                inOrder = sorted(b)
+                while (k < start[b + 1]) {
+                    val g = leaving[k++]
+                    if (end(g) != a) {
+                        if (inOrder) break
+                        continue
+                    }
                     if (g < h) continue@sides
                     count++
                     second = g
@@ -410,6 +558,9 @@ internal object MeshEdges {
         companion object {
             const val OPEN = -1
             const val MANY = -2
+
+            /** the sides that leave a corner are looked through one by one up to so many, beyond that they are sorted */
+            private const val FEW_SIDES = 16
         }
     }
 
@@ -478,7 +629,7 @@ internal object MeshEdges {
         val sharper = IntArray(181)
         sides.forEachEdge { h, g, angle ->
             if (angle >= CREASE) {
-                sharper[angle.toInt().coerceIn(0, 180)]++
+                sharper[degree(angle)]++
             } else if (angle >= FLAT && g >= 0) {
                 if (!curved[h / 3]) {
                     curved[h / 3] = true
@@ -501,14 +652,24 @@ internal object MeshEdges {
             above = count
             count += sharper[least]
         }
-        val limit = max(least.toFloat(), CREASE)
         val out = FloatArray(min(count, maxLines) * STRIDE)
         val room = out.size / STRIDE
+        // more edges of that degree than fit: some of each part of the body, not all of the first parts
+        val chosen = if (count > room) spread(body, sides, least, count - above, room - above) else null
         var sharp = 0
         var rest = above
+        var next = 0
         sides.forEachEdge { h, g, angle ->
-            if (angle >= limit) {
-                val slot = if (angle >= least + 1f) sharp++ else if (rest < room) rest++ else -1
+            // (by the same degree as above: the sharper ones are exactly those counted there)
+            val whole = if (angle >= CREASE) degree(angle) else -1
+            if (whole >= least) {
+                val slot = when {
+                    whole > least -> sharp++
+                    chosen == null -> rest++
+                    // (never more than fit, whatever the choice says)
+                    next < chosen.size && chosen[next++] && rest < room -> rest++
+                    else -> -1
+                }
                 if (slot >= 0) {
                     val at = slot * STRIDE
                     val a = t[h]
@@ -524,6 +685,99 @@ internal object MeshEdges {
         // (all of the sharper ones fit, ahead of the others: the lines lie one after the other)
         val written = (sharp + rest - above) * STRIDE
         return if (written == out.size) out else out.copyOf(written)
+    }
+
+    /**
+     * The whole degree nearest to an angle: creases are counted by it. An angle meant to be whole
+     * (a right angle, 45 degrees ...) lies in the middle of its degree, so that what turning a body
+     * does to the last digits of its angles cannot put some of its edges into the degree below.
+     */
+    private fun degree(angle: Float): Int = (angle + 0.5f).toInt().coerceIn(0, 180)
+
+    /**
+     * Which of the [total] edges at [whole] degrees are kept, [wanted] of them, in the order in
+     * which [Sides.forEachEdge] comes to them. Every kept line stands for about the same length of
+     * edges: an edge at least that long is kept for sure (the long edges are what the shape is
+     * made of), and of the shorter ones a line is kept for every so many millimetres of their
+     * length along a row that runs through the body cell by cell (the middles of the edges in the
+     * order of a Z curve, which takes up neighbouring places one after the other). So each part of
+     * the body keeps lines for the same share of the length of its edges, a rim of tiny pieces as
+     * well as a row of pins, and none of its long sides is lost.
+     */
+    private fun spread(body: Body, sides: Sides, whole: Int, total: Int, wanted: Int): BooleanArray {
+        val p = body.positions
+        // the place in the row and the number of the edge, in one number to sort
+        val numberBits = max(1, 32 - Integer.numberOfLeadingZeros(total - 1))
+        val cellBits = min(21, (63 - numberBits) / 3)
+        val cells = (1 shl cellBits) - 1
+        val scale = cells / body.extent
+        val order = LongArray(total)
+        val lengths = FloatArray(total)
+        var all = 0.0
+        var n = 0
+        sides.forEachEdge { h, _, angle ->
+            if (angle >= CREASE && degree(angle) == whole) {
+                val a = body.triangles[h] * 3
+                val b = sides.end(h) * 3
+                var place = 0L
+                var square = 0f
+                for (axis in 0 until 3) {
+                    val cell = (((p[a + axis] + p[b + axis]) / 2f - body.low[axis]) * scale).toInt().coerceIn(0, cells)
+                    place = place or (spreadBits(cell.toLong()) shl axis)
+                    val d = p[b + axis] - p[a + axis]
+                    square += d * d
+                }
+                order[n] = (place shl numberBits) or n.toLong()
+                lengths[n] = sqrt(square)
+                all += lengths[n]
+                n++
+            }
+            n < total
+        }
+        val kept = BooleanArray(total)
+        // From the longest edge down: one as long as what each line stands for of the length that is left is kept.
+        // (Lengths are not negative: their bits sort as they do.)
+        val byLength = LongArray(n) { (lengths[it].toRawBits().toLong() shl 32) or it.toLong() }
+        byLength.sort()
+        var budget = wanted
+        var left = all
+        for (i in n - 1 downTo 0) {
+            if (budget == 0) break
+            val e = byLength[i].toInt()
+            if (lengths[e] * budget.toDouble() < left) break
+            kept[e] = true
+            budget--
+            left -= lengths[e]
+        }
+        if (budget == 0 || !(left > 0.0)) return kept
+        // The others along the row: a line where the length walked passes the next multiple of what a line stands for.
+        // (Each of them is shorter than that: it passes one at most.)
+        order.sort(0, n)
+        val mask = (1L shl numberBits) - 1
+        var walked = 0.0
+        var taken = 0
+        for (k in 0 until n) {
+            val e = (order[k] and mask).toInt()
+            if (kept[e]) continue
+            val before = floor(walked * budget / left + 0.5)
+            walked += lengths[e]
+            if (floor(walked * budget / left + 0.5) > before && taken < budget) {
+                kept[e] = true
+                taken++
+            }
+        }
+        return kept
+    }
+
+    /** The 21 lowest bits of [v], each moved to every third place: put together with those of two more numbers, a place on the Z curve. */
+    private fun spreadBits(v: Long): Long {
+        var x = v and 0x1FFFFF
+        x = (x or (x shl 32)) and 0x1F00000000FFFFL
+        x = (x or (x shl 16)) and 0x1F0000FF0000FFL
+        x = (x or (x shl 8)) and 0x100F00F00F00F00FL
+        x = (x or (x shl 4)) and 0x10C30C30C30C30C3L
+        x = (x or (x shl 2)) and 0x1249249249249249L
+        return x
     }
 
     // --- from triangles to lines ----------------------------------------------------------------

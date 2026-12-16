@@ -598,6 +598,113 @@ class JobPictureTest {
     }
 
     @Test
+    fun anArrayOfManyBoxesHasLinesOnEveryBox() {
+        // 900 boxes with 10800 edges at a right angle, where the wireframe takes 6000 lines: they must be spread over all boxes
+        val n = 30
+        val pitch = 4f
+        val size = 2.4f
+        val boxes = TestModels.boxes(n, pitch, size, height = 6f)
+        val corner = 128f - ((n - 1) * pitch + size) / 2f
+        val matrix = TestModels.placed(corner, corner)
+        val scene = JobScene(bed = TestModels.squareBed(256.0), meshes = listOf(JobMesh(boxes.positions, boxes.indices, matrix)), layerHeights = layers(6f))
+        val geometry = JobGeometry(scene)
+        assertEquals(MeshEdges.WIRE_LINES * MeshEdges.STRIDE, geometry.parts.single().wire.size)
+        val total = scene.layerHeights!!.size
+        // as the view shows it first, and from high above, where the boxes do not hide each other
+        GlRig.keep(draw(geometry, at(33, total)), "hero-boxes-033")
+        val above = Camera.frame(geometry.low, geometry.high, width.toFloat() / height, JobView.FILL, slope = 65f)
+        val lines = GlRig.keep(draw(geometry, JobProgress.NONE, camera = above), "hero-boxes-above")
+        // the same without the lines: the faint bodies alone (in arrays of their own: the edges are kept by the arrays)
+        val alone = JobScene(bed = scene.bed, meshes = listOf(JobMesh(boxes.positions.copyOf(), boxes.indices.copyOf(), matrix)), layerHeights = scene.layerHeights)
+        val bodies = draw(JobGeometry(alone, wires = false), JobProgress.NONE, camera = above)
+        // What the lines add at every box: the share of the pixels where the box is in the picture that they make brighter.
+        // (The lines of a box are on its outline, and their light reaches a few pixels to either side.)
+        val added = Array(n) { row ->
+            FloatArray(n) { column ->
+                val x0 = corner + column * pitch
+                val y0 = corner + row * pitch
+                val corners = (0 until 8).map { k -> above.pixel(x0 + (k and 1) * size, y0 + (k shr 1 and 1) * size, (k shr 2) * 6f, width, height) }
+                var brighter = 0
+                var all = 0
+                for (y in corners.minOf { it[1] }.toInt().coerceAtLeast(0)..corners.maxOf { it[1] }.toInt().coerceAtMost(height - 1)) {
+                    for (x in corners.minOf { it[0] }.toInt().coerceAtLeast(0)..corners.maxOf { it[0] }.toInt().coerceAtMost(width - 1)) {
+                        all++
+                        if ((lines[x, y] and 0xFF) > (bodies[x, y] and 0xFF) + 30) brighter++
+                    }
+                }
+                brighter.toFloat() / all
+            }
+        }
+        val shares = added.flatMap { it.toList() }.sorted()
+        println("what the lines add over each of the 900 boxes: least %.3f, tenth %.3f, middle %.3f, most %.3f".format(shares[0], shares[90], shares[450], shares[899]))
+        println("the least of each row of boxes: " + added.joinToString(" ") { "%.2f".format(it.min()) })
+        for (row in 0 until n) {
+            for (column in 0 until n) assertTrue("the box in row $row, column $column: ${added[row][column]}", added[row][column] > 0.05f)
+        }
+    }
+
+    /**
+     * For each of the [places] (x, y, z in mm on the plate), how much brighter the lines of a job
+     * make its picture [lines] than [bodies], the same picture without lines: at the pixel within 2
+     * pixels of where the place appears where they add most.
+     */
+    private fun added(lines: GlPicture, bodies: GlPicture, camera: Camera, places: List<FloatArray>): List<Int> = places.map { place ->
+        val p = camera.pixel(place[0], place[1], place[2], width, height)
+        var most = Int.MIN_VALUE
+        for (y in (p[1].toInt() - 2).coerceAtLeast(0)..(p[1].toInt() + 2).coerceAtMost(height - 1)) {
+            for (x in (p[0].toInt() - 2).coerceAtLeast(0)..(p[0].toInt() + 2).coerceAtMost(width - 1)) most = maxOf(most, lines.light(x, y) - bodies.light(x, y))
+        }
+        most
+    }
+
+    @Test
+    fun linesThinnedOutAreStillWholeLines() {
+        // Bodies with more edges at one angle than the wireframe takes (6000): the rim of a cone of 40,000 pieces, the border
+        // of a disc of 100,000, and a plate with 100 holes whose rims are 25,600 short pieces beside its long sides. What is
+        // kept of them has to show the rims of the cone and the disc as lines all around, and the sides of the plate whole.
+        // (The rims of the holes keep a share of their pieces, from all around each of them: see MeshEdgesTest.)
+        val plate = TestModels.perforatedPlate(10, 10f, radius = 3f, thickness = 5f, segments = 128)
+        val bodies = listOf(
+            // (the cone and the disc 10 mm above the plate: the job view draws no lines at the height of the plate, which is
+            // printed with the first layer)
+            Triple("cone", TestModels.cone(40_000, radius = 40f, height = 30f), TestModels.placed(128f, 128f).also { it[14] = 10f }),
+            Triple("disc", TestModels.disc(100_000, radius = 50f), TestModels.placed(128f, 128f).also { it[14] = 10f }),
+            Triple("plate-holes", plate, TestModels.placed(78f, 78f)),
+        )
+        for ((name, shape, matrix) in bodies) {
+            val scene = JobScene(bed = TestModels.squareBed(256.0), meshes = listOf(JobMesh(shape.positions, shape.indices, matrix)))
+            val geometry = JobGeometry(scene)
+            assertEquals(name, MeshEdges.WIRE_LINES * MeshEdges.STRIDE, geometry.parts.single().wire.size)
+            // as the view shows it first, and from high above, where nothing hides the rims
+            GlRig.keep(draw(geometry, JobProgress.NONE), "hero-$name")
+            val above = Camera.frame(geometry.low, geometry.high, width.toFloat() / height, JobView.FILL, slope = 65f)
+            val lines = GlRig.keep(draw(geometry, JobProgress.NONE, camera = above), "hero-$name-above")
+            val alone = JobScene(bed = scene.bed, meshes = listOf(JobMesh(shape.positions.copyOf(), shape.indices.copyOf(), matrix)))
+            val without = draw(JobGeometry(alone, wires = false), JobProgress.NONE, camera = above)
+            // every half degree of a rim, every millimetre of the sides of the plate
+            val places = ArrayList<FloatArray>()
+            fun rim(x: Float, y: Float, z: Float, radius: Float) {
+                for (k in 0 until 720) places.add(floatArrayOf(x + radius * kotlin.math.cos(k * Math.PI / 360).toFloat(), y + radius * kotlin.math.sin(k * Math.PI / 360).toFloat(), z))
+            }
+            when (name) {
+                "cone" -> rim(128f, 128f, 10f, 40f)
+                "disc" -> rim(128f, 128f, 10f, 50f)
+                else -> for (k in 0..100) {
+                    val along = 78f + k
+                    places.add(floatArrayOf(along, 78f, 5f))
+                    places.add(floatArrayOf(along, 178f, 5f))
+                    places.add(floatArrayOf(78f, along, 5f))
+                    places.add(floatArrayOf(178f, along, 5f))
+                }
+            }
+            val light = added(lines, without, above, places)
+            val shown = light.count { it > 40 }
+            println("$name: the lines are seen at $shown of ${places.size} places along the rim or the sides, adding light ${light.min()}..${light.max()}")
+            assertEquals(name, places.size, shown)
+        }
+    }
+
+    @Test
     fun smallFiguresAmongManyObjectsDoNotTurnIntoGlare() {
         // Eight objects on the large plate, among them figures 47 mm tall. Seen from far, the edges of such a small
         // figure lie close together: their halos must not merge into one white glare, the figure is still seen.
