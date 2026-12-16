@@ -11,6 +11,7 @@ junit = "4.13.2"
 conscrypt = "2.10.0"
 robolectric = "4.18.1"
 materialIcons = "1.7.8"
+lwjgl = "3.3.6"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -33,6 +34,10 @@ robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectr
 androidx-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
 # Android's TLS implementation for the PC; only used by the tests of :printerlink
 conscrypt-openjdk = { module = "org.conscrypt:conscrypt-openjdk-uber", version.ref = "conscrypt" }
+# OpenGL ES for the PC: lets the tests of the 3D views draw with the real renderers (software rendering)
+lwjgl = { module = "org.lwjgl:lwjgl", version.ref = "lwjgl" }
+lwjgl-egl = { module = "org.lwjgl:lwjgl-egl", version.ref = "lwjgl" }
+lwjgl-opengles = { module = "org.lwjgl:lwjgl-opengles", version.ref = "lwjgl" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

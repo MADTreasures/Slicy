@@ -1,6 +1,6 @@
 package io.github.madtreasures.slicy.gl
 
-/** Colours of the 3D view as ARGB numbers. */
+/** Colours of the 3D views as ARGB numbers. */
 object Palette {
     /** By the id of the kind of line (see SliceRole.id): walls, infill, support, ... */
     private val roles = intArrayOf(
@@ -30,30 +30,32 @@ object Palette {
 
     fun role(id: Int): Int = roles.getOrElse(id) { 0xFFC0C0C0.toInt() }
 
-    const val SELECTION = 0xFF00AE42.toInt()
-    const val OUTSIDE = 0xFFE5484D.toInt()
-    const val LEFT_NOZZLE = 0xFF4D9DE0.toInt()
-    const val RIGHT_NOZZLE = 0xFFE39B3B.toInt()
+    // The light of the app: everything that glows runs from cyan over blue to purple.
+    const val CYAN = 0xFF1FE5F0.toInt()
+    const val BLUE = 0xFF3D7BFF.toInt()
+    const val PURPLE = 0xFF9B4DFF.toInt()
+
+    /** What the screen around the 3D views looks like; they fade into it at their borders. */
+    const val BACKGROUND = 0xFF05070D.toInt()
+
+    const val SELECTION = CYAN
+    const val OUTSIDE = 0xFFFF5A5F.toInt()
+    const val LEFT_NOZZLE = 0xFF58B4FF.toInt()
+    const val RIGHT_NOZZLE = 0xFFFFA94D.toInt()
 
     class Theme(val background: Int, val plate: Int, val gridMinor: Int, val gridMajor: Int, val border: Int, val tower: Int)
 
     val dark = Theme(
-        background = 0xFF15191A.toInt(),
-        plate = 0xFF262C29.toInt(),
-        gridMinor = 0xFF343B37.toInt(),
-        gridMajor = 0xFF48524C.toInt(),
-        border = 0xFF7C8C82.toInt(),
-        tower = 0xFFB9C4BD.toInt(),
+        background = BACKGROUND,
+        plate = 0xFF070A14.toInt(),
+        gridMinor = 0xFF14233F.toInt(),
+        gridMajor = 0xFF1F3A66.toInt(),
+        border = BLUE,
+        tower = 0xFFB4C6F0.toInt(),
     )
 
-    val light = Theme(
-        background = 0xFFEDF0ED.toInt(),
-        plate = 0xFFD5DBD6.toInt(),
-        gridMinor = 0xFFC3CAC5.toInt(),
-        gridMajor = 0xFFA9B3AC.toInt(),
-        border = 0xFF66736B.toInt(),
-        tower = 0xFF6C7A72.toInt(),
-    )
+    /** The app is dark only; the name is left for those who still ask for it. */
+    val light = dark
 
     fun red(color: Int): Float = ((color shr 16) and 0xFF) / 255f
 
