@@ -65,6 +65,37 @@ internal object NativeEngine {
     /** Returns the summary (JSON) and the [ToolpathData] of the file. */
     @JvmStatic external fun nativeLoadGcode(path: String, listener: ProgressListener?): Array<Any?>
     @JvmStatic external fun nativeReadPrintFile(path: String): String
+
+    // painting (see EngineSession.beginPainting)
+    @JvmStatic external fun nativePaintBegin(objectIndex: Int, kind: Int): String
+    @JvmStatic external fun nativePaintEnd(apply: Boolean): Boolean
+    @JvmStatic external fun nativePaintHover(instanceIndex: Int, ray: DoubleArray): DoubleArray
+    @JvmStatic external fun nativePaintStroke(instanceIndex: Int, rays: DoubleArray, tool: Int, radius: Double, state: Int, start: Boolean): DoubleArray
+    @JvmStatic external fun nativePaintStrokeEnd(): Boolean
+    @JvmStatic external fun nativePaintUndo(): Boolean
+    @JvmStatic external fun nativePaintRedo(): Boolean
+    @JvmStatic external fun nativePaintClear(): Boolean
+    @JvmStatic external fun nativePaintState(): String
+    @JvmStatic external fun nativePaintDisplay(since: Int): PaintData
+    @JvmStatic external fun nativeObjectPaint(objectIndex: Int, kind: Int): PaintData
+
+    // fill and range tools, filament and support rules of painting
+    /** [options]: fill angle, overhang angle, height (see [Brush]) */
+    @JvmStatic external fun nativePaintStrokeWith(
+        instanceIndex: Int,
+        rays: DoubleArray,
+        tool: Int,
+        radius: Double,
+        state: Int,
+        start: Boolean,
+        options: DoubleArray,
+    ): DoubleArray
+    @JvmStatic external fun nativePaintHeightRange(instanceIndex: Int, bottom: Double, height: Double, state: Int, overhangAngle: Double): Boolean
+    @JvmStatic external fun nativePaintGaps(area: Double): PaintData
+    @JvmStatic external fun nativePaintFillGaps(area: Double): Boolean
+    @JvmStatic external fun nativeRemoveFilament(filament: Int, replacement: Int)
+    @JvmStatic external fun nativeReorderFilaments(order: IntArray)
+    @JvmStatic external fun nativeEnableSupportForEnforcers(): Boolean
 }
 
 /**
@@ -93,6 +124,9 @@ class EngineException(val code: String, message: String) : RuntimeException(mess
 
         /** a plate has no valid result of a slice that succeeded */
         const val NOT_SLICED = "not_sliced"
+
+        /** a painting session refuses the call, or there is no (valid) session */
+        const val PAINT_SESSION = "paint_session"
     }
 }
 

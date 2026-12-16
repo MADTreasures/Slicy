@@ -29,19 +29,27 @@ tasks.test {
     //   -PslicyHostLib=<directory with libslicy.so>   (native/.work/build/host)
     //   -PslicyResources=<resource directory>         (native/.work/resources)
     //   -PslicyModels=<directory with test models>    (optional, enables the tests that need files)
+    //   -PslicyCli=<slicy_cli of the same build>       (optional; default: slicy_cli next to libslicy.so)
     val hostLib = providers.gradleProperty("slicyHostLib").orNull
     val resources = providers.gradleProperty("slicyResources").orNull
     val models = providers.gradleProperty("slicyModels").orNull
+    val cli = providers.gradleProperty("slicyCli").orNull
     if (hostLib != null) {
         systemProperty("java.library.path", hostLib)
         systemProperty("slicy.hostLib", hostLib)
     }
     if (resources != null) systemProperty("slicy.resources", resources)
     if (models != null) systemProperty("slicy.models", models)
+    if (cli != null) systemProperty("slicy.cli", cli)
     inputs.property("slicyHostLib", hostLib ?: "")
     inputs.property("slicyResources", resources ?: "")
     inputs.property("slicyModels", models ?: "")
+    inputs.property("slicyCli", cli ?: "")
+    // the content counts, not only the paths: a rebuilt engine, tool, resource or model reruns the tests
     if (hostLib != null) inputs.dir(hostLib)
+    if (cli != null) inputs.file(cli).withPropertyName("slicyCliFile")
+    if (resources != null) inputs.dir(resources).withPropertyName("slicyResourcesDir")
+    if (models != null) inputs.dir(models).withPropertyName("slicyModelsDir")
     // one engine per process: every test class gets its own JVM
     forkEvery = 1
     maxHeapSize = "2g"

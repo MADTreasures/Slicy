@@ -412,7 +412,11 @@ class SceneInstance(
     val plate: Int = 0,
 )
 
-data class ScenePart(val index: Int, val name: String, val filament: Int, val painted: Boolean)
+/**
+ * @param painted the part has colour paint
+ * @param paint the kinds of paint that the part has
+ */
+data class ScenePart(val index: Int, val name: String, val filament: Int, val painted: Boolean, val paint: PaintKinds = PaintKinds.NONE)
 
 class SceneObject(
     val index: Int,
@@ -432,6 +436,13 @@ class SceneObject(
     val parts: List<ScenePart>,
     /** the plates that the object has copies on */
     val plates: List<Int> = emptyList(),
+    /** the kinds of paint that the object has (painted = colour paint) */
+    val paint: PaintKinds = PaintKinds.NONE,
+    /**
+     * whether its support enforcers take effect (see [SupportEnforcers]); the enforcers of an open support session on
+     * the object count as the session has them
+     */
+    val supportEnforcers: SupportEnforcers = SupportEnforcers.NONE,
 )
 
 /** Space on the plate that is reserved for the prime tower of a multi filament print. */
@@ -458,6 +469,8 @@ class Scene(
      * them with the nearest one that they can print, the objects keep their own (for another nozzle)
      */
     val rangeChanges: List<LayerRangeChange> = emptyList(),
+    /** the painting session that is open, if any */
+    val paintSession: PaintSessionRef? = null,
 ) {
     val isEmpty: Boolean get() = objects.isEmpty()
 
@@ -499,8 +512,12 @@ class Scene(
                             plate = inst.int("plate"),
                         )
                     },
-                    parts = obj.objects("parts").map { ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted")) },
+                    parts = obj.objects("parts").map {
+                        ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted"), PaintKinds.parse(it.obj("paint")))
+                    },
                     plates = obj.ints("plates"),
+                    paint = PaintKinds.parse(obj.obj("paint")),
+                    supportEnforcers = SupportEnforcers.of(obj.str("support_enforcers", SupportEnforcers.NONE.key)),
                 )
             }
             val tower = o.obj("wipe_tower")?.let(::parseWipeTower)
@@ -511,6 +528,7 @@ class Scene(
                 rangeChanges = o.objects("range_changes").map {
                     LayerRangeChange(it.int("object"), it.str("name"), it.double("min_z"), it.double("max_z"), it.double("from"), it.double("to"))
                 },
+                paintSession = PaintSessionRef.parse(o.obj("paint_session")),
             )
         }
 

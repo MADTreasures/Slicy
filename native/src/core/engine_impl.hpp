@@ -130,6 +130,26 @@ struct PendingImport
     ~PendingImport() { Slic3r::release_PlateData_list(plates); }
 };
 
+// An open painting session (engine_paint.cpp).
+struct PaintSession;
+struct PaintSessionDeleter
+{
+    void operator()(PaintSession *session) const;
+};
+// {"color": bool, "support": bool, "seam": bool}: the kinds of paint that a part carries
+json paint_kinds(const Slic3r::ModelVolume &volume);
+// null, or {"object": index, "kind": "color" | "support" | "seam"} of the open session
+json paint_session_json(const PaintSession *session, const Slic3r::Model &model);
+// A colour session is open on the object: its display mesh shows the parts without their colours, the session's
+// display data shows them.
+bool paint_hides_colors(const PaintSession *session, const Slic3r::Model &model, const Slic3r::ModelObject *object);
+// "none": the object has no support enforcers (painted or enforcer parts); "supports_off": it has some, but its
+// supports are off, so they do nothing (the warning of Print::validate()); "auto": supports are on with an automatic
+// type, the enforcers add to the automatic supports; "manual": supports are on with a manual type, only enforcers get
+// support. The paint of an open support session on the object counts as the session has it.
+json support_enforcers_json(const Slic3r::ModelObject &object, const Slic3r::DynamicPrintConfig &process, const PaintSession *session,
+                            const Slic3r::Model &model);
+
 struct Engine::Impl
 {
     bool        initialized = false;
@@ -401,6 +421,22 @@ struct Engine::Impl
     // of the plates is compressed in one step).
     void write_print_file(const std::string &output_path, const std::map<int, std::shared_ptr<PlateSlice>> &slices, PrintFileLayout layout,
                           const ProgressFn &progress, bool cancelable);
+
+    // --- painting (engine_paint.cpp) ---
+    std::unique_ptr<PaintSession, PaintSessionDeleter> paint;
+    int                                                paint_revision      = 0;                  // display revisions, over all sessions
+    size_t                                             paint_history_limit = size_t(64) << 20; // undo memory of a session (bytes)
+    // Throws Error("paint_session") while a painting session is open: for calls that would take its object away.
+    // A session whose object is gone already is closed instead.
+    void refuse_while_painting();
+    // Throws Error("paint_session") if a colour session is open and the project would get fewer filaments.
+    void refuse_fewer_filaments(size_t count);
+    // The open session, checked against the model and brought up to date with it; throws Error("paint_session") if
+    // there is none or its object changed (then the session is closed).
+    PaintSession &live_paint();
+    // The project filaments become those of the old slots `source` (0-based), in that order: presets, colours, nozzles,
+    // filament settings; what refers to filaments is remapped by the caller.
+    void move_filament_slots(const std::vector<int> &source);
 };
 
 // A number as Bambu Studio writes it ("0.4"), whatever the locale of the process. False if the text does not start

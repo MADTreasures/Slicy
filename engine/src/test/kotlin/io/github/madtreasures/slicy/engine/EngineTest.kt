@@ -10,6 +10,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.AfterClass
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.BeforeClass
@@ -50,6 +51,13 @@ class EngineTest {
                 initialize(File(resources!!), File(work, "data"), "de", logLevel = 1)
                 assertTrue(isInitialized)
             }
+        }
+
+        /** Removes the work directory without following the links to the shared profiles (see [TestFiles]). */
+        @AfterClass
+        @JvmStatic
+        fun removeFiles() {
+            if (::work.isInitialized) TestFiles.removeWorkDirectory(work.toPath())
         }
     }
 

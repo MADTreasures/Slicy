@@ -105,6 +105,28 @@ class EngineSession internal constructor() {
         NativeEngine.nativeSetFilaments(json.toString())
     }
 
+    /**
+     * Removes project filament [filament] (1-based) the way Bambu Studio's filament list deletes one. Its colour paint
+     * goes to [replacement] (1-based in the current numbering; 0: the paint is removed) and the higher filaments move
+     * down by one everywhere: colour paint, object and part filaments (the removed one becomes the replacement, else
+     * filament 1; in height ranges the replacement, else the object's), feature filaments of objects, parts and height
+     * ranges (the removed one falls back to the default) and of the process settings (the removed one becomes the
+     * replacement, else the default), filament changes and colour changes of the plate (those of the removed one go to
+     * the replacement, else they are dropped). Its filament settings go with it, those of the
+     * others move along. Unlike [setFilaments] with a shorter list, this keeps the paint of the other filaments
+     * where it belongs. Fails with EngineException.PAINT_SESSION in a colour session; at least one filament stays.
+     */
+    fun removeFilament(filament: Int, replacement: Int = 0) = NativeEngine.nativeRemoveFilament(filament, replacement)
+
+    /**
+     * Reorders the project filaments: [order] lists every current filament (1-based) once, in the new order (the
+     * first entry becomes filament 1). Colour paint, object, part and height range filaments, feature filaments,
+     * filament changes and filament settings follow their filament, as Bambu Studio's filament remapping does it
+     * (colour paint above the filament count is cleared by it). Fails with EngineException.PAINT_SESSION in a colour
+     * session.
+     */
+    fun reorderFilaments(order: List<Int>) = NativeEngine.nativeReorderFilaments(order.toIntArray())
+
     // --- settings ---
 
     /** Describes the options that exist; unknown keys are left out. The order follows [keys]. */
@@ -376,6 +398,130 @@ class EngineSession internal constructor() {
     fun readPrintFile(file: File): PrintFileInfo = PrintFileInfo.parse(NativeEngine.nativeReadPrintFile(file.absolutePath))
 
     val engineVersion: String get() = NativeEngine.nativeEngineVersion()
+
+    // --- painting ---
+    // Colours, support and seam painting as in Bambu Studio. Rays and hits are in plate coordinates, display data
+    // in object coordinates (those of objectMesh()). One session at a time; no call ends it implicitly.
+    // While it is open, clearScene(), removeObject() and slice() fail with EngineException.PAINT_SESSION, and so
+    // does setFilaments() in a colour session if it would remove filaments. Everything else works as usual. If the
+    // object or a part of it disappears or gets another mesh, the session is closed and the next painting call
+    // (paintState() included) fails with EngineException.PAINT_SESSION. In a colour session, objectMesh() of the
+    // session's object returns the parts without their colours: the session's display data ([paintDisplay]) shows
+    // them. Colour paint with a filament above the project's filament count is shown as the last filament, in the
+    // display data as in objectMesh().
+
+    /** Starts painting [kind] onto an object. The paint it has is loaded. */
+    fun beginPainting(objectIndex: Int, kind: PaintKind): PaintSessionInfo =
+        PaintSessionInfo.parse(NativeEngine.nativePaintBegin(objectIndex, kind.id))
+            ?: throw EngineException(EngineException.ERROR, "No painting session")
+
+    /**
+     * Ends the session: with [apply] the paint is written into the object (the result of the last slice is dropped
+     * if that changed anything); otherwise the object stays as it was. Returns true if the object changed.
+     */
+    fun endPainting(apply: Boolean): Boolean = NativeEngine.nativePaintEnd(apply)
+
+    /** The point of the copy that the ray meets first, and its paint state. Cheap; changes nothing. */
+    fun paintHover(instanceIndex: Int, ray: Ray): PaintHit = PaintHit.of(NativeEngine.nativePaintHover(instanceIndex, ray.toArray()))
+
+    /**
+     * Paints the samples of a stroke (finger down until [endStroke]). Samples are connected with those of the
+     * previous calls of the same stroke, so fast moves leave no gaps. Returns the hit of the last sample.
+     *
+     * Pass [start] = true with the samples of ACTION_DOWN: it ends a stroke that is still open, so that a lost
+     * [endStroke] cannot join two gestures with a line across the model. Call [endStroke] on ACTION_UP and on
+     * ACTION_CANCEL. The cost grows with the brush area: with a large brush on a big mesh, send all samples of a
+     * frame in one call.
+     *
+     * The fill tools ([PaintTool.SMART_FILL], [PaintTool.BUCKET_FILL]) paint the region under every sample, the
+     * height range ([PaintTool.HEIGHT_RANGE]) the band from the lowest to the highest touched point plus
+     * [Brush.height]; [Brush.overhangAngle] limits every tool to overhangs. The whole stroke is one undo step.
+     *
+     * Cost: a brush sample costs what its area covers. A fill sample that fills something walks the whole mesh a few
+     * times (as the desktop's fill does); samples on what the line filled last cost nothing. A height range call
+     * paints only what its band grew by since the previous call. Measured on a PC with a sphere of 1.3 million
+     * triangles: a fill call 20 - 50 ms for a small region and 150 - 320 ms for the whole object, a height range call
+     * of a drag 10 - 50 ms, [paintGaps] and [fillGaps] about 100 ms, undo and redo of a fill of the whole object 50 -
+     * 100 ms; that fill takes 21 MB of the 64 MB history. A phone is several times slower: call the fill and range
+     * tools, gap fill, undo and redo off the main thread and show that they are busy when a call takes longer than a
+     * frame.
+     */
+    fun paintStroke(instanceIndex: Int, rays: List<Ray>, brush: Brush, start: Boolean = false): PaintHit {
+        val values = DoubleArray(rays.size * 6)
+        rays.forEachIndexed { i, ray -> ray.toArray().copyInto(values, i * 6) }
+        val options = doubleArrayOf(brush.fillAngle, brush.overhangAngle, brush.height)
+        return PaintHit.of(
+            NativeEngine.nativePaintStrokeWith(instanceIndex, values, brush.tool.id, brush.radius, brush.state, start, options),
+        )
+    }
+
+    fun paintStroke(instanceIndex: Int, ray: Ray, brush: Brush, start: Boolean = false): PaintHit =
+        paintStroke(instanceIndex, listOf(ray), brush, start)
+
+    /** Finger up (ACTION_UP, ACTION_CANCEL): the stroke becomes one undo step. Returns true if it changed anything. */
+    fun endStroke(): Boolean = NativeEngine.nativePaintStrokeEnd()
+
+    /**
+     * Undoes the last stroke or clear; false if there is none. A session keeps at most 100 steps and 64 MB of them:
+     * older steps are dropped (their changes stay, [PaintSessionInfo.modified] stays true), and a single step that
+     * is larger than that replaces all older ones.
+     */
+    fun paintUndo(): Boolean = NativeEngine.nativePaintUndo()
+
+    fun paintRedo(): Boolean = NativeEngine.nativePaintRedo()
+
+    /** Removes all paint of the session's kind from the object (one undo step). */
+    fun paintClear(): Boolean = NativeEngine.nativePaintClear()
+
+    /**
+     * State of the open session, null if there is none. Fails with EngineException.PAINT_SESSION if the session's
+     * object changed under it (the session is closed then), like the other painting calls.
+     */
+    fun paintState(): PaintSessionInfo? = PaintSessionInfo.parse(NativeEngine.nativePaintState())
+
+    /**
+     * Painted triangles of the session. [since] is the [PaintData.revision] of the display data that the caller shows:
+     * 0 (or a revision of an earlier session) gives everything (the first call after [beginPainting] must do this),
+     * otherwise only the chunks that changed after it. Everything comes anew ([PaintData.full]) after the parts were
+     * turned within the object (autoOrient) or the number of filaments changed. The result depends only on [since]:
+     * a [PaintHit.revision] or [PaintSessionInfo.revision] above the shown revision always means that there is
+     * something new, and nothing else does.
+     */
+    fun paintDisplay(since: Int = 0): PaintData = NativeEngine.nativePaintDisplay(since)
+
+    /** Painted triangles stored in an object (not those of an open session); [kind] null: all kinds. */
+    fun objectPaint(objectIndex: Int, kind: PaintKind? = null): PaintData = NativeEngine.nativeObjectPaint(objectIndex, kind?.id ?: -1)
+
+    /**
+     * The height range with a typed bottom (Bambu Studio's "Bottom" field): paints the plate heights [bottom] ..
+     * [bottom] + [height] mm ([Brush.HEIGHT_MIN] .. [Brush.HEIGHT_MAX]) on all parts, seen with the copy's matrix;
+     * [overhangAngle] as [Brush.overhangAngle]. One undo step; an open stroke ends first. Returns true if the paint
+     * changed.
+     */
+    fun paintHeightRange(instanceIndex: Int, bottom: Double, height: Double, state: Int, overhangAngle: Double = 0.0): Boolean =
+        NativeEngine.nativePaintHeightRange(instanceIndex, bottom, height, state, overhangAngle)
+
+    /**
+     * What [fillGaps] would do, for its preview: the triangles of every connected area of one state (painted or not)
+     * that is smaller than [area] (mm² in the coordinates of the part's mesh, as Bambu Studio measures it; 0 ..
+     * [Brush.GAP_AREA_MAX]) and touches other states. One chunk per part (id: [ScenePart.index]), one range per state
+     * that the area gets: the lowest of the states around it (0: its paint is removed). Changes nothing.
+     */
+    fun paintGaps(area: Double): PaintData = NativeEngine.nativePaintGaps(area)
+
+    /** Gap fill (Bambu Studio's "Perform"), see [paintGaps]: one undo step; an open stroke ends first. True if the paint changed. */
+    fun fillGaps(area: Double): Boolean = NativeEngine.nativePaintFillGaps(area)
+
+    /**
+     * The fix for [SupportEnforcers.SUPPORTS_OFF] (the app's "turn supports on"): turns supports on with the manual
+     * type of the current support style (normal(manual) or tree(manual)), so that the enforcers get support and nothing
+     * else does. Objects whose supports were on keep their settings; objects whose supports were off get none where
+     * they have no enforcers. Enforcers painted in an open support session count (see [SupportEnforcers.NONE]).
+     * Returns false if no object needed it.
+     */
+    fun enableSupportForEnforcers(): Boolean = NativeEngine.nativeEnableSupportForEnforcers()
+
+    private fun Ray.toArray() = doubleArrayOf(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
 
     /** The engine calls back from its own threads, where nobody could handle an exception. */
     private fun safe(listener: ProgressListener) = ProgressListener { percent, message ->

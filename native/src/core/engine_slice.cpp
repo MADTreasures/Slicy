@@ -781,6 +781,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
 std::string Engine::slice(const std::string &output_path, const ProgressFn &progress)
 {
     p->require_init();
+    p->refuse_while_painting();
     Impl::CancelableCall call(*p);
     return p->slice_plate(p->current_plate, output_path, progress, true).dump();
 }

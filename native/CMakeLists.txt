@@ -170,10 +170,14 @@ add_library(slicy_core STATIC
 )
 target_include_directories(slicy_core PUBLIC src/core)
 target_link_libraries(slicy_core PUBLIC libslic3r libslic3r_cgal libnest2d)
+# painting
+target_sources(slicy_core PRIVATE src/core/engine_paint.cpp)
 
 if (SLICY_BUILD_CLI)
     add_executable(slicy_cli src/cli/main.cpp)
     target_link_libraries(slicy_cli PRIVATE slicy_core)
+    # test hooks (project export for the painting tests)
+    target_sources(slicy_cli PRIVATE src/cli/engine_testing.cpp src/cli/engine_testing.hpp)
     if (ANDROID)
         # A static executable needs no Android system around it, so the engine as built for
         # Android can be tested on a PC with a user mode emulator (qemu-aarch64-static).

@@ -32,6 +32,7 @@ namespace slicy {
 //   "too_many_plates" the project would get more plates than Bambu Studio allows (36)
 //   "last_plate"    the only plate of the project cannot be removed
 //   "not_sliced"    a plate has no valid slice (export_plates(), load_plate_toolpaths())
+//   "paint_session" refused because a painting session is open, or there is no (valid) session; see paint_begin()
 class Error : public std::runtime_error
 {
 public:
@@ -90,6 +91,45 @@ struct ToolpathData
     std::vector<float>    layer_z;         // per layer: print z
 
     void clear() { *this = ToolpathData(); }
+};
+
+// Where a ray meets the painted object (Engine::paint_hover(), Engine::paint_stroke()).
+struct PaintHit
+{
+    bool   hit             = false;
+    int    part            = -1;           // model part (index of "parts" in the scene description)
+    int    facet           = -1;           // triangle of the part's mesh
+    int    state           = 0;            // paint state at the point, of the session's kind
+    double point[3]        = {0., 0., 0.}; // plate coordinates (mm)
+    double normal[3]       = {0., 0., 0.}; // plate coordinates, unit length, pointing out of the part
+    double object_point[3] = {0., 0., 0.}; // object coordinates (those of object_mesh())
+    bool   changed         = false;        // paint_stroke(): the painting changed
+    int    revision        = 0;            // display revision after the call (see paint_display())
+};
+
+// Painted triangles for display, in object coordinates (as object_mesh()): one indexed triangle set per
+// (chunk, kind, state). Unpainted surface is not part of it.
+struct PaintData
+{
+    int                   revision = 0;    // the `since` of the next paint_display()
+    bool                  full     = true; // replaces everything; else only the chunks listed
+    std::vector<int>      chunks;          // 3 per chunk: chunk id, first vertex, vertex count
+    std::vector<float>    positions;       // 3 floats per vertex
+    std::vector<uint32_t> indices;         // 3 per triangle, into positions
+    std::vector<int>      ranges;          // 5 per range: chunk id, kind, state, first index, index count
+};
+
+// Options of the fill and range tools of Engine::paint_stroke(), with the defaults of Bambu Studio's paint tools.
+struct PaintOptions
+{
+    // Smart fill and bucket fill cross an edge only between facets whose normals differ by at most this angle
+    // (degrees, 0 .. 90). Bucket fill below 0: no edge detection, the fill takes all touching paint of its state.
+    double fill_angle = 30.;
+    // "On overhangs only": paint only facets that face down and are tilted less than this angle from horizontal
+    // (degrees, 0 .. 90, as the support threshold angle); 0 paints everywhere. Every stroke tool honours it.
+    double overhang_angle = 0.;
+    // Height range: height of the band in mm (0.1 .. 8).
+    double height = 0.2;
 };
 
 class Engine
@@ -374,9 +414,108 @@ public:
     // Version of the underlying Bambu Studio engine.
     static const char *engine_version();
 
+    // --- painting ------------------------------------------------------------------------
+    // Paints the model parts of an object the way Bambu Studio's paint tools do. Kinds: 0 colour, 1 support,
+    // 2 seam. States: 0 = no paint (erase); colour: the filament, 1 .. number of filaments; support and seam:
+    // 1 = enforcer, 2 = blocker. Tools: 0 circle (as seen from the camera), 1 sphere, 2 triangle (one triangle
+    // of the mesh). Rays: origin xyz, direction xyz in plate coordinates (mm), from the camera into the scene.
+    // Display data and hits show colour states above the number of filaments as the last filament, as
+    // object_mesh() does.
+    //
+    // A session paints one kind on one object. Only one session can be open. No other call ends it;
+    // clear_scene(), remove_object() and slice() are refused while it is open, set_filaments() in a colour session
+    // if it would remove filaments (all with code "paint_session"). Everything else stays possible. If the object or
+    // a part of it is gone or has another mesh, the session is closed: the next painting call (paint_state_json()
+    // included) fails with "paint_session", scene() names no session anymore.
+    //
+    // Starts a session and returns its state (see paint_state_json()). The paint already on the object is loaded.
+    std::string paint_begin(int object_index, int kind);
+    // Ends the session. apply: writes the paint into the object (the slice result is dropped if anything changed);
+    // else the object stays as it was. Returns true if the object changed. Without a session: false.
+    bool paint_end(bool apply);
+    // The point of the copy that the ray meets first (front faces of model parts only); changes nothing.
+    PaintHit paint_hover(int instance_index, const double ray[6]);
+    // Paints along a stroke: rays holds one or more samples (6 values each). The samples of one stroke are
+    // connected with those of the previous calls until paint_stroke_end(), as the desktop connects mouse moves.
+    // start: the first call of a gesture (finger down); it ends a stroke that is still open, so that a lost
+    // paint_stroke_end() cannot connect two gestures. radius in mm, 0.05 .. 8 (ignored by the triangle tool).
+    // Returns the hit of the last sample.
+    PaintHit paint_stroke(int instance_index, const std::vector<double> &rays, int tool, double radius, int state, bool start);
+    // Ends the stroke (finger up): what it changed becomes one undo step. Returns true if it changed anything.
+    bool paint_stroke_end();
+    // Undo / redo of whole strokes and clears within the session (at most 100 steps and 64 MB; older steps are
+    // dropped, the newest step is always kept). Return false if there is nothing to do.
+    bool paint_undo();
+    bool paint_redo();
+    // Removes all paint of the session's kind from the object (one undo step). Returns false if there was none.
+    bool paint_clear();
+    // {"object", "kind", "kind_index", "max_state", "parts": [{"index", "name", "triangles", "first_chunk",
+    // "chunks"}], "chunks", "revision", "can_undo", "can_redo", "undo_steps", "redo_steps", "modified", "stroke",
+    // "history_bytes", "radius_min", "radius_max", "tools", "gap_fill", "overhang_angle", "angle_max", "height_min",
+    // "height_max", "gap_area_max"}, or null without a session. "tools": the stroke tools that Bambu Studio offers
+    // for the kind (colour 0 1 2 5 4, support 0 1 3, seam 0 1; the engine takes every tool for every kind),
+    // "gap_fill": it offers gap fill; "overhang_angle": its default angle for "on overhangs only" (support: the
+    // object's support threshold angle if its supports are on with an automatic type, else 0).
+    std::string paint_state_json();
+    // Painted triangles of the session. since is the revision of the display data that the caller has
+    // (PaintData::revision): 0 (or a revision of an earlier session) gives everything, which the first call after
+    // paint_begin() must ask for; else only the chunks that changed after that revision (none if nothing did). A
+    // chunk is a fixed group of triangles of one part, so a stroke only resends the chunks it touched. Everything is
+    // sent anew (full) when the parts were turned or moved within the object (auto_orient()) or the number of
+    // filaments changed; that takes a new revision as well, so a revision above `since` (PaintHit, paint_state_json())
+    // always means new data.
+    PaintData paint_display(int since);
+    // Painted triangles of an object as stored in it (not the open session): kind 0 .. 2, or -1 for all three.
+    // One chunk per painted part; chunk ids are part indexes.
+    PaintData object_paint(int object_index, int kind) const;
+
+    // --- fill and range tools, filament and support rules of painting -------------------
+    // paint_stroke() with options, and the fill and range tools besides the brushes: 3 smart fill (the surface
+    // around the touched facet up to edges sharper than options.fill_angle, whatever its paint), 4 bucket fill (the
+    // touching paint of the touched state, up to such edges unless options.fill_angle < 0), 5 height range (the band
+    // from the plate z of the touched point up options.height mm, on all parts of the object, seen with the copy's
+    // matrix). Fill tools paint the region under every sample (the desktop paints the region under the pointer at
+    // every mouse event); samples of a height range stroke paint the band from their lowest to their highest point.
+    // radius is ignored by all but circle and sphere. options.overhang_angle applies to every tool. A stroke is one
+    // undo step, as with the brushes. The paint_stroke() above is this one with default options and tools 0 .. 2.
+    PaintHit paint_stroke(int instance_index, const std::vector<double> &rays, int tool, double radius, int state, bool start,
+                          const PaintOptions &options);
+    // The height range with a typed bottom (the desktop's "Bottom" field): paints bottom .. bottom + height (plate z,
+    // mm; height 0.1 .. 8) on all parts, seen with the copy's matrix. One undo step; ends an open stroke first.
+    // Returns true if the paint changed.
+    bool paint_height_range(int instance_index, double bottom, double height, int state, double overhang_angle);
+    // Gap fill as the desktop does it: every connected area of one state (painted or not) whose area is below `area`
+    // (mm² in the coordinates of the part's mesh, as the desktop measures it; 0 .. 5) and that touches other states
+    // takes the lowest of those states. paint_gaps() shows what paint_fill_gaps() would do: the triangles of those
+    // areas, one chunk per part (id: part index), one range per new state (0: the paint is removed). It changes
+    // nothing. paint_fill_gaps() does it on all parts as one undo step (ends an open stroke first) and returns true
+    // if the paint changed.
+    PaintData paint_gaps(double area);
+    bool      paint_fill_gaps(double area);
+    // Removes a project filament (1-based) the way Bambu Studio's filament list deletes one: colour paint of it goes
+    // to `replacement` (1-based in the current numbering, 0: the paint is removed), higher filaments move down by one
+    // everywhere. Object and part filaments of it become the replacement (else filament 1), those of height ranges
+    // the replacement (else the object's); feature filaments (wall, infill, support ...) of objects, parts and height
+    // ranges that name it fall back to the default, those of the process settings become the replacement (else the
+    // default). Its filament settings go with it, those of the others move along. Refused in a colour session (code
+    // "paint_session"); at least one filament stays.
+    void remove_filament(int filament, int replacement);
+    // Reorders the project filaments: order[i] is the current filament (1-based) that becomes filament i + 1; order
+    // names every filament exactly once (remove_filament() removes one). Colour paint, object, part and height range
+    // filaments, feature filaments of objects, parts, height ranges and the process, filament changes of the plate
+    // and the filament settings follow their filament, as Bambu Studio's filament remapping does it; colour paint of
+    // a state beyond the filaments is removed. Refused in a colour session (code "paint_session").
+    void reorder_filaments(const std::vector<int> &order);
+    // The fix that the app offers when an object has support enforcers but its supports are off
+    // (scene "support_enforcers": "supports_off"): turns supports on with the manual type of the current support style,
+    // normal(manual) or tree(manual), so that only the enforcers get support. Objects that had supports off before
+    // keep getting none where they have no enforcers. Returns true if a setting changed.
+    bool enable_support_for_enforcers();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> p;
+    friend struct EngineTesting;
 };
 
 } // namespace slicy
