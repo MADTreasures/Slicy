@@ -186,11 +186,11 @@ std::uint64_t Engine::Impl::slice_fingerprint(int plate) const
         if (const auto *opt = project_config().option<ConfigOptionFloats>(key); opt != nullptr && size_t(plate) < opt->values.size())
             add(opt->values[size_t(plate)]);
 
-    for (size_t o = 0; o < model.objects.size(); ++o) {
-        const ModelObject *obj = model.objects[o];
+    // Objects and copies by their ids, which stay the same while others are removed; their order on the plate stays
+    // in the order in which they are added.
+    for (const ModelObject *obj : model.objects) {
         if (std::none_of(obj->instances.begin(), obj->instances.end(), [this, plate](const ModelInstance *inst) { return lies_on(inst, plate); }))
             continue;
-        add(o);
         add(obj->id().id);
         add(obj->printable);
         add(static_cast<const ModelConfig &>(obj->config).timestamp());
@@ -211,11 +211,9 @@ std::uint64_t Engine::Impl::slice_fingerprint(int plate) const
             add(volume->fuzzy_skin_facets.timestamp());
             add(volume->mesh_ptr());
         }
-        for (size_t i = 0; i < obj->instances.size(); ++i) {
-            const ModelInstance *inst = obj->instances[i];
+        for (const ModelInstance *inst : obj->instances) {
             if (!lies_on(inst, plate))
                 continue;
-            add(i);
             add(inst->id().id);
             add_matrix(inst->get_matrix());
             add(inst->printable);
@@ -345,7 +343,7 @@ bool Engine::arrange_all()
     if (copies.empty())
         return true;
 
-    const std::vector<int> bins = p->pack_into_plates(copies, MAX_PLATES);
+    const std::vector<int> bins = p->pack_into_plates(copies, MAX_PLATES, 0);
     int                    needed = 1;
     for (int bin : bins)
         needed = std::max(needed, bin + 1);
@@ -387,8 +385,9 @@ int Engine::move_outside_to_new_plates()
         return 0;
     require_room_for_plate(p->plate_count());
 
+    // (new plates: the prime tower that these copies need, where the printer puts it)
     const int              first = p->plate_count();
-    const std::vector<int> bins  = p->pack_into_plates(outside, MAX_PLATES - first);
+    const std::vector<int> bins  = p->pack_into_plates(outside, MAX_PLATES - first, first);
     // one new plate for every bin that got something, in the order of the bins
     std::map<int, int> plate_of_bin;
     for (int bin : bins)

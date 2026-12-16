@@ -59,16 +59,21 @@ struct WipeTowerBox
 };
 
 // A build plate of the project. Bambu Studio keeps its plates in the user interface (PartPlate); the engine keeps
-// what matters without one: the name. Which copies lie on a plate is kept per copy (Engine::Impl::instance_plates).
+// what matters without one: the name and the place of the prime tower. Which copies lie on a plate is kept per copy
+// (Engine::Impl::instance_plates).
 struct PlateInfo
 {
     std::string name;
+    // Where the author of a project put the prime tower of the plate (lower left corner, relative to the plate
+    // origin, as Bambu Studio keeps wipe_tower_x / wipe_tower_y). Without one it stands where the printer puts it.
+    std::optional<Slic3r::Vec2d> tower;
 };
 
-// What the engine did to the layer height of a height range of an object for another nozzle size.
+// A height range of an object whose layer height the nozzles that print it cannot print: the slice prints it with
+// `to` instead of `from` (the object keeps `from`).
 struct RangeChange
 {
-    size_t      object_id = 0; // of the ModelObject
+    size_t      object_index = 0;
     std::string name;
     double      min_z = 0., max_z = 0.;
     double      from = 0., to = 0.;
@@ -143,8 +148,6 @@ struct Engine::Impl
     // Plate that the result of the last slice belongs to (-1: none), and what that slice was made from.
     int           sliced_plate       = -1;
     std::uint64_t sliced_fingerprint = 0;
-    // Height ranges whose layer height the last change of the printer or the last import had to adapt to the nozzle.
-    std::vector<RangeChange> range_changes;
 
     // slicing
     std::mutex                           print_mutex; // guards `print` against cancel() from other threads
@@ -218,25 +221,46 @@ struct Engine::Impl
     // outline is clear of the places that the printer and the prime tower need. With `footprint_only` an object that
     // is only too tall counts as fitting: no other place on the plate helps it.
     bool                        layout_fits(bool footprint_only = false, int plate = CURRENT_PLATE) const;
+    // The outlines with which a copy covers the plate as Bambu Studio checks them against the places that have to
+    // stay free before it slices: one per part when printing layer by layer, that of the whole object when printing
+    // object by object.
+    Slic3r::Polygons            outlines(const Slic3r::ModelInstance *instance) const;
     // Puts the objects back onto their plates after the printer has changed. The layout of a plate that still fits
     // stays as it is.
     void                        refit_objects();
     // A new nozzle size: settings of the objects and their parts that depend on it are dropped, height ranges only
     // keep their layer height (see fit_layer_ranges()).
     void                        drop_nozzle_bound_object_settings(const std::vector<Slic3r::ModelObject *> &objects);
-    // A new nozzle size: the layer height of a height range that the nozzles of its object cannot print is brought
-    // into their limits, as Bambu Studio limits the layer height of a range that is edited. What changed is kept
-    // in range_changes.
-    void                        fit_layer_ranges(const std::vector<Slic3r::ModelObject *> &objects);
+    // Gives every height range of the object (in `ranges`, a copy of its ranges) a layer height that the nozzles
+    // printing it can print, as Bambu Studio limits the layer height of a range that is edited; a range without a
+    // layer height gets the one that Bambu Studio gives a new range (that of the object). The object keeps its own
+    // ranges: the slice prints with these. Returns whether anything changed; `changes` receives the ranges whose
+    // layer height had to change.
+    bool fit_layer_ranges(const Slic3r::ModelObject &object, Slic3r::t_layer_config_ranges &ranges, std::vector<RangeChange> *changes = nullptr) const;
+    // The height ranges of all objects that the slice prints with another layer height than their own.
+    std::vector<RangeChange>    range_changes() const;
     Slic3r::ModelObject        *object_at(int index) const;
+    // Indices of the copies of the object that lie on the plate.
+    std::vector<size_t>         copies_on(const Slic3r::ModelObject &object, int plate = CURRENT_PLATE) const;
+    // The same for the object tools that act on the copies of the current plate: an error if there are none.
+    std::vector<size_t>         copies_on_current_plate(const Slic3r::ModelObject &object) const;
+    // Puts the copies of the object on the plate back onto the bed together, as ModelObject::ensure_on_bed() does with
+    // all copies: the lowest of them touches it.
+    void                        drop_copies_to_bed(Slic3r::ModelObject &object, int plate = CURRENT_PLATE);
     // Objects must not refer to filaments that do not exist (anymore).
     void                        clamp_object_filaments();
     int                         main_extruder() const; // 1-based
     // 1-based, by the printable objects with a copy on the plate (or on any plate with ALL_PLATES)
     std::set<int>               used_filaments(int plate = CURRENT_PLATE) const;
+    // 1-based, by the printable objects of the copies
+    std::set<int>               used_filaments_of(const std::vector<const Slic3r::ModelInstance *> &copies) const;
     std::optional<WipeTowerBox> wipe_tower_box(int plate = CURRENT_PLATE) const;
     // The same with the configuration of build_flat_config(), which is built into `flat` when it is needed first.
     std::optional<WipeTowerBox> wipe_tower_box(int plate, std::optional<Slic3r::DynamicPrintConfig> &flat) const;
+    // The prime tower that the copies need together (none if they do not need one), in the place that plate `plate`
+    // has for it (a plate after the last one: the printer's place).
+    std::optional<WipeTowerBox> tower_for(const std::vector<const Slic3r::ModelInstance *> &copies, int plate,
+                                          std::optional<Slic3r::DynamicPrintConfig> &flat) const;
     // Puts the prime tower of every plate in its place (wipe_tower_x / wipe_tower_y hold one value per plate).
     void                        place_wipe_tower();
     // Arranges the given instances of a plate (or all of them if empty); everything else stays where it is. Returns
@@ -262,11 +286,13 @@ struct Engine::Impl
     // Removes a plate whose copies are gone already; the plates after it move up.
     void erase_plate(int plate);
     // Distributes copies over bins of the size of a plate like Bambu Studio's arrangement of all plates: the first
-    // bin is filled first, what does not fit there goes on to the next one. A copy that gets a place is moved there;
-    // the result holds its bin, -1 if it fits nowhere or NO_FOOTPRINT if it has no outline to place (as in
+    // bin is filled first, what does not fit there goes on to the next one. Bin k stands for plate first_plate + k:
+    // it keeps the places free that the printer needs and, if the copies together need a prime tower, the place of
+    // that plate's tower (a plate that does not exist yet: the printer's place). A copy that gets a place is moved
+    // there; the result holds its bin, -1 if it fits nowhere or NO_FOOTPRINT if it has no outline to place (as in
     // arrange_instances(), such a copy is left alone). Copies without a bin are not moved.
     static constexpr int NO_FOOTPRINT = -2;
-    std::vector<int> pack_into_plates(const std::vector<Slic3r::ModelInstance *> &copies, int max_bins);
+    std::vector<int> pack_into_plates(const std::vector<Slic3r::ModelInstance *> &copies, int max_bins, int first_plate);
     // The "plates" list of the scene.
     json plates_list() const;
     // What the slice of a plate is made from: the copies on it with their objects and the configuration.
