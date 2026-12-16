@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <functional>
 
 #include <boost/filesystem.hpp>
 #include <boost/format.hpp>
@@ -66,8 +67,10 @@ void collect_step_warnings(const Print &print, std::vector<std::string> &out)
 // Texts for the checks that the G-code generator runs on its own output. Bambu Studio shows them
 // in the preview; the wording (and with it the translation) is taken from there.
 // `codes` receives per text the key of a warning and the error code that the print file carries for it.
-void collect_result_messages(const GCodeProcessorResult &result, int extruder_count, std::vector<std::string> &errors,
-                             std::vector<std::string> &warnings, std::map<std::string, std::pair<std::string, std::string>> &codes)
+// `names` are the names of the two nozzles of a printer with two (Engine::Impl::nozzle_names()).
+void collect_result_messages(const GCodeProcessorResult &result, int extruder_count, const std::array<std::string, 2> &names,
+                             std::vector<std::string> &errors, std::vector<std::string> &warnings,
+                             std::map<std::string, std::pair<std::string, std::string>> &codes)
 {
     const int code = result.gcode_check_result.error_code;
 
@@ -76,9 +79,9 @@ void collect_result_messages(const GCodeProcessorResult &result, int extruder_co
     if (code & (1 << 3))
         add_unique(errors, translate("A G-code path goes beyond the max print height."));
 
-    auto nozzle_name = [extruder_count](int extruder) -> std::string {
+    auto nozzle_name = [extruder_count, &names](int extruder) -> std::string {
         if (extruder_count == 2)
-            return translate(extruder == 0 ? "left nozzle" : "right nozzle");
+            return translate(names[extruder == 0 ? 0 : 1] + " nozzle");
         return translate("nozzle") + " " + std::to_string(extruder + 1);
     };
     auto per_extruder = [&](const std::map<int, std::vector<std::pair<int, int>>> &infos, const char *single, const char *plural) {
@@ -150,6 +153,14 @@ void collect_result_messages(const GCodeProcessorResult &result, int extruder_co
     }
 }
 
+// Gives the configuration of a slice the position of the prime tower of one plate (as the only one).
+void use_tower_of_plate(DynamicPrintConfig &config, int plate)
+{
+    for (const char *key : {"wipe_tower_x", "wipe_tower_y"})
+        if (auto *opt = config.option<ConfigOptionFloats>(key); opt != nullptr && !opt->values.empty())
+            opt->values = {opt->values[std::min(size_t(std::max(plate, 0)), opt->values.size() - 1)]};
+}
+
 // Triangle meshes of everything that is printed, coloured by filament, for the preview pictures.
 struct PreviewScene
 {
@@ -157,7 +168,8 @@ struct PreviewScene
     std::vector<RasterMesh>          meshes;
 };
 
-void build_preview_scene(const Model &model, const std::vector<std::string> &colors, PreviewScene &scene)
+void build_preview_scene(const Model &model, const std::vector<std::string> &colors, const std::function<bool(const ModelInstance &)> &shown,
+                         PreviewScene &scene)
 {
     const int n = std::max<int>(1, int(colors.size()));
     auto color_of = [&colors, n](int filament) {
@@ -166,7 +178,7 @@ void build_preview_scene(const Model &model, const std::vector<std::string> &col
     };
     for (const ModelObject *object : model.objects)
         for (const ModelInstance *instance : object->instances) {
-            if (!instance->is_printable())
+            if (!shown(*instance))
                 continue;
             for (const ModelVolume *volume : object->volumes) {
                 if (!volume->is_model_part())
@@ -347,6 +359,7 @@ json Engine::Impl::export_3mf(const std::string &output_path)
     // --- configuration that is stored in the file ---
     DynamicPrintConfig cfg = bundle->full_config_for_3mf();
     apply_filament_overrides(cfg);
+    use_tower_of_plate(cfg, current_plate);
     {
         // In single diameter mode every filament prints with the printer's nozzle diameter.
         auto *diameter_map = cfg.option<ConfigOptionStrings>("filament_diameter_map", true);
@@ -365,7 +378,7 @@ json Engine::Impl::export_3mf(const std::string &output_path)
     if (const auto *opt = cfg.option<ConfigOptionStrings>("filament_colour"))
         colors = opt->values;
     PreviewScene scene;
-    build_preview_scene(model, colors, scene);
+    build_preview_scene(model, colors, [](const ModelInstance &instance) { return instance.is_printable(); }, scene);
     ThumbnailData       thumb, thumb_no_light, thumb_top, thumb_pick;
     const BoundingBoxf3 plate_box = b.volume_box();
     render_thumbnail(thumb, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Iso, RasterMode::Lit);
@@ -494,11 +507,36 @@ json Engine::Impl::export_3mf(const std::string &output_path)
 }
 
 // ---------------------------------------------------------------------------------------
+// pictures of the plates
+// ---------------------------------------------------------------------------------------
+
+std::vector<uint8_t> Engine::Impl::plate_picture(int plate, int width, int height, int view) const
+{
+    std::vector<std::string> colors;
+    if (const auto *opt = project_config().option<ConfigOptionStrings>("filament_colour"))
+        colors = opt->values;
+    PreviewScene scene;
+    build_preview_scene(model, colors, [this, plate](const ModelInstance &instance) {
+        return lies_on(&instance, plate) && instance.printable && instance.get_object()->printable;
+    }, scene);
+    ThumbnailData picture;
+    render_thumbnail(picture, unsigned(width), unsigned(height), scene.meshes, bed().volume_box(), view == 1 ? RasterView::Top : RasterView::Iso,
+                     RasterMode::Lit);
+    // (the renderer writes the bottom row first)
+    std::vector<uint8_t> out(picture.pixels.size());
+    const size_t         row = size_t(width) * 4;
+    for (size_t y = 0; y < size_t(height) && (y + 1) * row <= picture.pixels.size(); ++y)
+        std::copy_n(picture.pixels.begin() + long((size_t(height) - 1 - y) * row), row, out.begin() + long(y * row));
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------
 // slicing
 // ---------------------------------------------------------------------------------------
 
 void Engine::Impl::invalidate_slice()
 {
+    sliced_plate = -1;
     toolpaths.clear();
     gcode_result.reset();
     {
@@ -515,8 +553,9 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     p->require_init();
     Impl &d = *p;
 
-    if (d.model.objects.empty())
+    if (d.instances_on(d.current_plate).empty())
         throw Error("The plate is empty.", "empty_plate");
+    d.sliced_plate = -1;
 
     d.toolpaths.clear();
     d.clamp_object_filaments();
@@ -527,6 +566,8 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
         for (const ModelObject *object : d.model.objects) {
             bool object_outside = false;
             for (const ModelInstance *instance : object->instances) {
+                if (!d.lies_on(instance, d.current_plate))
+                    continue;
                 if (instance->print_volume_state != ModelInstancePVS_Inside)
                     object_outside = true;
                 else if (instance->is_printable())
@@ -543,8 +584,28 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     d.check_filament_nozzles();
 
     d.place_wipe_tower();
-    const DynamicPrintConfig config = d.build_print_config();
-    const DynamicPrintConfig flat   = d.build_flat_config();
+    DynamicPrintConfig config = d.build_print_config();
+    // The slicer reads the position of the prime tower of plate 0: that of the current plate goes there.
+    use_tower_of_plate(config, d.current_plate);
+    const DynamicPrintConfig flat        = d.build_flat_config();
+    const std::uint64_t      fingerprint = d.slice_fingerprint(d.current_plate);
+
+    // The copies on the other plates are not part of this slice: the slicer leaves out what is not printable.
+    struct OtherPlates
+    {
+        std::vector<ModelInstance *> hidden;
+        ~OtherPlates()
+        {
+            for (ModelInstance *instance : hidden)
+                instance->printable = true;
+        }
+    } other_plates;
+    for (ModelObject *object : d.model.objects)
+        for (ModelInstance *instance : object->instances)
+            if (instance->printable && !d.lies_on(instance, d.current_plate)) {
+                instance->printable = false;
+                other_plates.hidden.push_back(instance);
+            }
 
     // From here on cancel() has something to stop.
     {
@@ -634,7 +695,7 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     collect_step_warnings(print, warnings);
     std::vector<std::string>                                     errors;
     std::map<std::string, std::pair<std::string, std::string>> warning_codes;
-    collect_result_messages(d.gcode_result, d.extruder_count(), errors, warnings, warning_codes);
+    collect_result_messages(d.gcode_result, d.extruder_count(), d.nozzle_names(), errors, warnings, warning_codes);
 
     d.build_toolpaths();
     // The raw move list is by far the largest part of the result; only the compact copy is kept.
@@ -714,6 +775,8 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     if (const auto *opt = d.printer_config().option<ConfigOptionFloatsNullable>("nozzle_diameter"); opt != nullptr && !opt->values.empty())
         out["nozzle_diameter"] = opt->values.front();
 
+    d.sliced_plate       = d.current_plate;
+    d.sliced_fingerprint = fingerprint;
     report(100, "");
     return out.dump();
 }

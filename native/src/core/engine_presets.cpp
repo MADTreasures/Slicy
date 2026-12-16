@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
@@ -14,6 +15,7 @@
 
 #include "libslic3r/FlushVolCalc.hpp"
 #include "libslic3r/LocalesUtils.hpp"
+#include "libslic3r/Slicing.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r_version.h"
 
@@ -621,11 +623,12 @@ void Engine::Impl::check_filament_nozzles() const
         if (preset == nullptr)
             continue;
         const std::string name = preset->alias.empty() ? strip_vendor_suffix(preset->name) : preset->alias;
-        // Some materials may only go through one nozzle of two (bit 0: left, bit 1: right).
+        // Some materials may only go through one nozzle of two (bit 0: first nozzle, bit 1: second one). The nozzle
+        // is named as Bambu Studio names it for the printer.
         if (extruders > 1)
             if (const auto *opt = preset->config.option<ConfigOptionInts>("filament_printable"); opt != nullptr && !opt->values.empty() &&
                                                                                                     ((opt->values.front() >> (maps[i] - 1)) & 1) == 0)
-                fail(translate(maps[i] == 1 ? "left" : "right"), name);
+                fail(translate(nozzle_names()[maps[i] == 1 ? 0 : 1]), name);
         // The material needs settings for the kind of hotend that prints it.
         const NozzleVolumeType kind = NozzleVolumeType(kinds[i]);
         if (!is_nozzle_printable_for_filament(kind, extruder_variants_of(*preset), bundle->filaments.is_bbl_brand_filament(*preset)))
@@ -1006,6 +1009,10 @@ void Engine::Impl::change_printer(const std::string &preset_name)
         }
     }
     clamp_object_filaments();
+    // (with the nozzles that print the filaments of an object now)
+    range_changes.clear();
+    if (!same_nozzle)
+        fit_layer_ranges(model.objects);
     recalc_flush_volumes();
     place_wipe_tower();
     refit_objects();
@@ -1018,10 +1025,56 @@ void Engine::Impl::drop_nozzle_bound_object_settings(const std::vector<ModelObje
         drop_nozzle_bound(obj->config);
         for (ModelVolume *volume : obj->volumes)
             drop_nozzle_bound(volume->config);
-        // A height range always has a layer height, and the slicer scales it to the nozzle like a variable layer
-        // height (or drops the variable one if it does not suit the nozzle); both are kept for that reason.
+        // A height range keeps its layer height: without it the range would not be one anymore. The slicer takes
+        // it as it is, so fit_layer_ranges() has to bring it into the limits of the new nozzle.
         for (auto &[range, config] : obj->layer_config_ranges)
             drop_nozzle_bound(config, "layer_height");
+    }
+}
+
+void Engine::Impl::fit_layer_ranges(const std::vector<ModelObject *> &objects)
+{
+    const DynamicPrintConfig &printer = printer_config();
+    if (printer.option("min_layer_height") == nullptr || printer.option("max_layer_height") == nullptr || printer.option("nozzle_diameter") == nullptr)
+        return;
+    const int                    extruders = std::max(1, extruder_count());
+    const int                    n         = std::max(1, int(filament_count()));
+    const std::vector<int>       maps      = filament_map();
+    const GlobalFeatureFilaments features  = GlobalFeatureFilaments::from_config(process_config(), size_t(n));
+    auto extruder_of = [&](int filament /* 1-based */) {
+        const size_t i = size_t(std::clamp(filament, 1, n)) - 1;
+        return std::clamp(i < maps.size() ? maps[i] : main_extruder(), 1, extruders);
+    };
+    for (ModelObject *obj : objects) {
+        std::set<int> object_extruders;
+        for (const ModelVolume *volume : obj->volumes)
+            for (int id : volume->get_extruders(features))
+                if (id > 0)
+                    object_extruders.insert(extruder_of(id));
+        for (auto &[range, config] : obj->layer_config_ranges) {
+            const ConfigOption *height = config.option("layer_height");
+            if (height == nullptr)
+                continue;
+            // The layer height that the nozzles of the range can print: as Bambu Studio limits it when a range is
+            // edited, and as the slicer limits a variable layer height.
+            std::set<int> used = object_extruders;
+            if (const ConfigOption *opt = config.option("extruder"); opt != nullptr && opt->getInt() > 0)
+                used.insert(extruder_of(opt->getInt()));
+            if (used.empty())
+                used.insert(main_extruder());
+            double lo = 0., hi = std::numeric_limits<double>::max();
+            for (int extruder : used) {
+                lo = std::max(lo, Slicing::min_layer_height_from_nozzle(printer, extruder));
+                hi = std::min(hi, Slicing::max_layer_height_from_nozzle(printer, extruder));
+            }
+            lo = std::min(lo, hi);
+            const double from = height->getFloat();
+            const double to   = std::clamp(from, lo, hi);
+            if (!(std::abs(to - from) > 1e-6))
+                continue;
+            config.set("layer_height", to);
+            range_changes.push_back({obj->id().id, obj->name, range.first, range.second, from, to});
+        }
     }
 }
 
@@ -1267,6 +1320,9 @@ json Engine::Impl::printer_models() const
             if (const auto *opt = config.option<ConfigOptionInt>("master_extruder_id"))
                 main = std::clamp(opt->value, 1, int(slots.size()));
             item["main_extruder"] = main;
+            // what Bambu Studio calls the nozzles of a printer with two (first nozzle first)
+            const std::array<std::string, 2> names = nozzle_names_of(model.model_id);
+            item["nozzle_names"] = slots.size() == 2 ? json::array({names[0], names[1]}) : json::array();
 
             json bed;
             if (const auto *area = config.option<ConfigOptionPoints>("printable_area"); area != nullptr && area->values.size() >= 3) {

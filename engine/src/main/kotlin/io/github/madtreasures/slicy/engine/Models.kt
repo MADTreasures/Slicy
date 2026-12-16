@@ -119,6 +119,11 @@ data class PrinterModel(
     val modelIds: List<String> = listOf(modelId),
     /** the first three characters of the serial numbers of the model's printers ("094") */
     val serialPrefixes: List<String> = emptyList(),
+    /**
+     * what Bambu Studio calls the two nozzles of a model with two, first nozzle first: "left", "right" or (X2D) "main",
+     * "auxiliary"; empty for a model with one nozzle
+     */
+    val nozzleNames: List<String> = emptyList(),
 ) {
     /** The name without the vendor: "A1 mini". */
     val shortName: String get() = name.removePrefix("Bambu Lab ")
@@ -155,6 +160,7 @@ data class PrinterModel(
                 defaultBedType = o.str("default_bed_type"),
                 modelIds = o.strings("model_ids").ifEmpty { listOf(o.str("model_id")) },
                 serialPrefixes = o.strings("serial_prefixes"),
+                nozzleNames = o.strings("nozzle_names"),
             )
         }
 
@@ -402,6 +408,8 @@ class SceneInstance(
     /** radians, XYZ euler angles */
     val rotation: Vec3,
     val scale: Vec3,
+    /** the plate that the copy lies on (0-based); its coordinates are those on that plate */
+    val plate: Int = 0,
 )
 
 data class ScenePart(val index: Int, val name: String, val filament: Int, val painted: Boolean)
@@ -419,11 +427,17 @@ class SceneObject(
     val triangles: Long,
     val instances: List<SceneInstance>,
     val parts: List<ScenePart>,
+    /** the plates that the object has copies on */
+    val plates: List<Int> = emptyList(),
 )
 
 /** Space on the plate that is reserved for the prime tower of a multi filament print. */
 data class WipeTower(val x: Double, val y: Double, val width: Double, val depth: Double, val height: Double, val brim: Double)
 
+/**
+ * The objects of all plates. Every copy lies on one plate ([SceneInstance.plate]); [allInside], [filamentsUsed] and
+ * [wipeTower] are those of the current plate.
+ */
 class Scene(
     val bed: Bed,
     val objects: List<SceneObject>,
@@ -432,6 +446,12 @@ class Scene(
     val filamentsUsed: List<Int>,
     val triangles: Long,
     val wipeTower: WipeTower?,
+    /** the plates of the project, at least one */
+    val plates: List<ScenePlate> = emptyList(),
+    /** the plate that the functions of the scene act on */
+    val currentPlate: Int = 0,
+    /** height ranges whose layer height the last change of the printer or the last import adapted to the nozzle */
+    val rangeChanges: List<LayerRangeChange> = emptyList(),
 ) {
     val isEmpty: Boolean get() = objects.isEmpty()
 
@@ -470,24 +490,96 @@ class Scene(
                             offset = inst["offset"].vec3(),
                             rotation = inst["rotation"].vec3(),
                             scale = inst["scale"].let { if (it is JsonArray) it.vec3() else Vec3.ONE },
+                            plate = inst.int("plate"),
                         )
                     },
                     parts = obj.objects("parts").map { ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted")) },
+                    plates = obj.ints("plates"),
                 )
             }
-            val tower = o.obj("wipe_tower")?.let {
-                WipeTower(it.double("x"), it.double("y"), it.double("width"), it.double("depth"), it.double("height"), it.double("brim"))
-            }
-            return Scene(bed, objects, o.bool("all_inside", true), o.ints("filaments_used"), o.long("triangles"), tower)
+            val tower = o.obj("wipe_tower")?.let(::parseWipeTower)
+            return Scene(
+                bed, objects, o.bool("all_inside", true), o.ints("filaments_used"), o.long("triangles"), tower,
+                plates = o.objects("plates").map(ScenePlate::parse),
+                currentPlate = o.int("current_plate"),
+                rangeChanges = o.objects("range_changes").map {
+                    LayerRangeChange(it.int("object"), it.str("name"), it.double("min_z"), it.double("max_z"), it.double("from"), it.double("to"))
+                },
+            )
         }
 
         private fun JsonElement?.points1(): Point2 = doubles().let { Point2(it.getOrElse(0) { 0.0 }, it.getOrElse(1) { 0.0 }) }
     }
 }
 
+internal fun parseWipeTower(o: JsonObject) =
+    WipeTower(o.double("x"), o.double("y"), o.double("width"), o.double("depth"), o.double("height"), o.double("brim"))
+
+// --- plates -------------------------------------------------------------------------------------
+
+/** A plate of the project. Plates count from 0. */
+data class ScenePlate(
+    val index: Int,
+    val name: String,
+    /** objects with a copy on the plate */
+    val objects: Int,
+    /** copies on the plate */
+    val instances: Int,
+    /** filaments (1-based) that the copies on the plate use */
+    val filaments: List<Int>,
+    /** every copy on the plate is inside the printable volume */
+    val allInside: Boolean,
+    /** the place of the prime tower of the plate, if it needs one */
+    val wipeTower: WipeTower?,
+    /** the result of the last slice is that of this plate, and nothing it depends on has changed since */
+    val sliced: Boolean,
+) {
+    val isEmpty: Boolean get() = instances == 0
+
+    companion object {
+        fun parse(o: JsonObject) = ScenePlate(
+            index = o.int("index"),
+            name = o.str("name"),
+            objects = o.int("objects"),
+            instances = o.int("instances"),
+            filaments = o.ints("filaments"),
+            allInside = o.bool("all_inside", true),
+            wipeTower = o.obj("wipe_tower")?.let(::parseWipeTower),
+            sliced = o.bool("sliced"),
+        )
+    }
+}
+
+/** The plates of the project and which of them is the current one. */
+data class PlateList(val currentPlate: Int, val maxPlates: Int, val plates: List<ScenePlate>) {
+    val current: ScenePlate? get() = plates.getOrNull(currentPlate)
+
+    companion object {
+        fun parse(text: String): PlateList {
+            val o = parseObject(text)
+            return PlateList(o.int("current_plate"), o.int("max_plates", 36), o.objects("plates").map(ScenePlate::parse))
+        }
+    }
+}
+
+/**
+ * A height range of an object whose layer height the engine brought into the limits of the nozzle.
+ * @param objectIndex index of the object in the scene
+ * @param from the layer height before, [to] the one now (mm)
+ */
+data class LayerRangeChange(val objectIndex: Int, val name: String, val minZ: Double, val maxZ: Double, val from: Double, val to: Double)
+
+/** A picture of a plate: RGBA, 8 bits per channel, top row first. */
+class PlateThumbnail(val width: Int, val height: Int, val rgba: ByteArray)
+
 // --- import -------------------------------------------------------------------------------------
 
-data class ImportPlate(val index: Int, val name: String, val objects: Int)
+/**
+ * A plate of a project file (plates of a file count from 1).
+ * @param settings what the plate has set for itself (bed type, print sequence ...). The engine has these settings for
+ * the whole project only and does not take them over.
+ */
+data class ImportPlate(val index: Int, val name: String, val objects: Int, val settings: List<ImportSetting> = emptyList())
 
 data class ImportFilament(val color: String, val type: String, val preset: String)
 
@@ -531,21 +623,23 @@ data class ImportInfo(
                 name = o.str("name"),
                 objects = o.int("objects"),
                 triangles = o.long("triangles"),
-                plates = o.objects("plates").map { ImportPlate(it.int("index"), it.str("name"), it.int("objects")) },
+                plates = o.objects("plates").map { ImportPlate(it.int("index"), it.str("name"), it.int("objects"), parseSettings(it.objects("settings"))) },
                 filaments = o.objects("filaments").map { ImportFilament(it.str("color", "#FFFFFF"), it.str("type"), it.str("preset")) },
-                settings = o.objects("settings").map {
-                    ImportSetting(it.str("key"), it.str("label", it.str("key")), it.str("value"), it.bool("bool"), it.str("display"), it.str("unit"))
-                },
+                settings = parseSettings(o.objects("settings")),
                 unitHint = o.str("unit_hint"),
                 printer = o.str("printer"),
                 process = o.str("process"),
                 layerHeight = o.doubleOrNull("layer_height"),
             )
         }
+
+        private fun parseSettings(list: List<JsonObject>) = list.map {
+            ImportSetting(it.str("key"), it.str("label", it.str("key")), it.str("value"), it.bool("bool"), it.str("display"), it.str("unit"))
+        }
     }
 }
 
-/** How a pending import is put onto the plate. */
+/** How a pending import is put onto the current plate. */
 data class ImportOptions(
     /** 0 = everything, otherwise only the objects of this plate of a project with several plates */
     val plate: Int = 0,
@@ -553,8 +647,14 @@ data class ImportOptions(
     val scale: Double = 1.0,
     val useFilaments: Boolean = true,
     val useSettings: Boolean = true,
+    /**
+     * with [plate] 0: the plates of a project become plates of the scene, with their names and the objects where the
+     * author put them, instead of everything going onto the current plate (see [EngineSession.importPending])
+     */
+    val keepPlates: Boolean = false,
 ) {
-    fun toJson(): String = """{"plate":$plate,"scale":$scale,"use_filaments":$useFilaments,"use_settings":$useSettings}"""
+    fun toJson(): String =
+        """{"plate":$plate,"scale":$scale,"use_filaments":$useFilaments,"use_settings":$useSettings,"keep_plates":$keepPlates}"""
 }
 
 // --- slicing ------------------------------------------------------------------------------------

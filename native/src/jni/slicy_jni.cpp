@@ -478,6 +478,57 @@ void n_set_nozzle_count(JNIEnv *env, jclass, jint extruder, jint count)
     guarded(env, [&] { engine().set_nozzle_count(extruder, count); });
 }
 
+// --- plates -------------------------------------------------------------------------------
+
+jstring n_plates(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().plates_json()); });
+}
+
+jint n_add_plate(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return jint(engine().add_plate()); });
+}
+
+void n_remove_plate(JNIEnv *env, jclass, jint plate)
+{
+    guarded(env, [&] { engine().remove_plate(plate); });
+}
+
+void n_rename_plate(JNIEnv *env, jclass, jint plate, jstring name)
+{
+    guarded(env, [&] { engine().rename_plate(plate, to_utf8(env, name)); });
+}
+
+void n_select_plate(JNIEnv *env, jclass, jint plate)
+{
+    guarded(env, [&] { engine().select_plate(plate); });
+}
+
+jint n_move_to_plate(JNIEnv *env, jclass, jint object_index, jint instance_index, jint plate)
+{
+    return guarded(env, [&] { return jint(engine().move_to_plate(object_index, instance_index, plate)); });
+}
+
+jboolean n_arrange_all(JNIEnv *env, jclass)
+{
+    return guarded(env, [&]() -> jboolean { return engine().arrange_all() ? JNI_TRUE : JNI_FALSE; });
+}
+
+jint n_move_outside_to_new_plates(JNIEnv *env, jclass)
+{
+    return guarded(env, [&] { return jint(engine().move_outside_to_new_plates()); });
+}
+
+jbyteArray n_plate_thumbnail(JNIEnv *env, jclass, jint plate, jint width, jint height, jint view)
+{
+    return guarded(env, [&] {
+        const std::vector<uint8_t> rgba = engine().plate_thumbnail(plate, width, height, view);
+        check_size(rgba.size());
+        return to_array(env, rgba);
+    });
+}
+
 #define SLICY_STR "Ljava/lang/String;"
 #define SLICY_LISTENER "Lio/github/madtreasures/slicy/engine/ProgressListener;"
 
@@ -519,6 +570,16 @@ const JNINativeMethod kMethods[] = {
     SLICY_NATIVE("nativeEngineVersion", "()" SLICY_STR, n_engine_version),
     SLICY_NATIVE("nativePrinterModels", "()" SLICY_STR, n_printer_models),
     SLICY_NATIVE("nativeSetNozzleCount", "(II)V", n_set_nozzle_count),
+    // plates
+    SLICY_NATIVE("nativePlates", "()" SLICY_STR, n_plates),
+    SLICY_NATIVE("nativeAddPlate", "()I", n_add_plate),
+    SLICY_NATIVE("nativeRemovePlate", "(I)V", n_remove_plate),
+    SLICY_NATIVE("nativeRenamePlate", "(I" SLICY_STR ")V", n_rename_plate),
+    SLICY_NATIVE("nativeSelectPlate", "(I)V", n_select_plate),
+    SLICY_NATIVE("nativeMoveToPlate", "(III)I", n_move_to_plate),
+    SLICY_NATIVE("nativeArrangeAll", "()Z", n_arrange_all),
+    SLICY_NATIVE("nativeMoveOutsideToNewPlates", "()I", n_move_outside_to_new_plates),
+    SLICY_NATIVE("nativePlateThumbnail", "(IIII)[B", n_plate_thumbnail),
 };
 
 jclass global_class(JNIEnv *env, const char *name)

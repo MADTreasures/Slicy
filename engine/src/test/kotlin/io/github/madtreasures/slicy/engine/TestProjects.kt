@@ -18,7 +18,9 @@ object TestProjects {
 
     /**
      * A cube of a project: [size] mm, standing on the plate with its middle at ([x], [y]) in the coordinates of the
-     * file, printed with [filament] (1-based). [settings] are its own settings, as Bambu Studio stores them.
+     * file, printed with [filament] (1-based). [settings] are its own settings, as Bambu Studio stores them. It is
+     * turned by [rotation] degrees about the vertical axis; [copies] are further copies of it, [ranges] height ranges
+     * with a layer height of their own.
      */
     data class Cube(
         val name: String,
@@ -28,7 +30,16 @@ object TestProjects {
         val filament: Int = 1,
         val plate: Int = 1,
         val settings: Map<String, String> = emptyMap(),
+        val rotation: Double = 0.0,
+        val copies: List<Copy> = emptyList(),
+        val ranges: List<Range> = emptyList(),
     )
+
+    /** A further copy of a cube, with its middle at ([x], [y]) in the coordinates of the file, on [plate] (1-based). */
+    data class Copy(val x: Double, val y: Double, val plate: Int)
+
+    /** A height range of an object from [minZ] to [maxZ] mm with layers of [layerHeight] mm. */
+    data class Range(val minZ: Double, val maxZ: Double, val layerHeight: Double)
 
     /** A filament of a project file. */
     data class Filament(val preset: String, val type: String, val color: String, val extruder: Int = 1)
@@ -57,9 +68,34 @@ object TestProjects {
             // Bambu Studio lays the plates out in a row, a fifth of their width apart
             Cube("cube30", 30.0, PLATE_WIDTH * 1.2 + PLATE_WIDTH / 2, PLATE_DEPTH / 2, filament = 2, plate = 2),
         )
+        write(target, cubes, listOf("first", "second"), h2dProjectSettings())
+    }
+
+    /**
+     * A project for the H2D (settings as in [twoPlates]) with three plates in a grid of two columns:
+     * - "first": "shared", a cube of 20 mm at (100, 160), and "cube20" at (250, 160), both printed with filament 1;
+     * - "second" (printed by object): "cube30" at (175, 160), printed with filament 2;
+     * - "third" (on the cool plate): a copy of "shared" at (100, 160) and "small", a cube of 10 mm at (250, 160)
+     *   printed with filament 2.
+     * The places are those on the plate.
+     */
+    fun threePlates(target: File) {
+        val row = PLATE_DEPTH * 1.2
+        val column = PLATE_WIDTH * 1.2
+        val cubes = listOf(
+            Cube("shared", 20.0, 100.0, 160.0, filament = 1, plate = 1, copies = listOf(Copy(100.0, 160.0 - row, 3))),
+            Cube("cube20", 20.0, 250.0, 160.0, filament = 1, plate = 1),
+            Cube("cube30", 30.0, column + 175.0, 160.0, filament = 2, plate = 2),
+            Cube("small", 10.0, 250.0, 160.0 - row, filament = 2, plate = 3),
+        )
         write(
-            target, cubes, listOf("first", "second"),
-            """{
+            target, cubes, listOf("first", "second", "third"), h2dProjectSettings(),
+            plateSettings = listOf(emptyMap(), mapOf("print_sequence" to "by object"), mapOf("bed_type" to "Cool Plate")),
+        )
+    }
+
+    private fun h2dProjectSettings() =
+        """{
     "from": "project",
     "name": "project_settings",
     "version": "02.09.02.65",
@@ -78,9 +114,7 @@ object TestProjects {
     "sparse_infill_density": "30%",
     "different_settings_to_system": ["sparse_infill_density", "", "", ""]
 }
-""",
-        )
-    }
+"""
 
     /** A project with one plate, made for [printer], with [cubes] on it. */
     fun onePlate(target: File, printer: Printer, filaments: List<Filament>, cubes: List<Cube>) {
@@ -111,12 +145,19 @@ object TestProjects {
         )
     }
 
-    private fun write(target: File, cubes: List<Cube>, plateNames: List<String>, projectSettings: String) {
+    private fun write(
+        target: File,
+        cubes: List<Cube>,
+        plateNames: List<String>,
+        projectSettings: String,
+        plateSettings: List<Map<String, String>> = emptyList(),
+    ) {
         val objects = StringBuilder()
         val build = StringBuilder()
         val settings = StringBuilder()
         val plates = StringBuilder()
         val relations = StringBuilder()
+        val ranges = StringBuilder()
 
         ZipOutputStream(target.outputStream()).use { zip ->
             fun entry(name: String, text: String) {
@@ -171,8 +212,23 @@ ${cubeMesh(cube.size)}   </mesh>
                 )
                 build.append(
                     "  <item objectid=\"$objectId\" p:UUID=\"0000000${i + 2}-b1ec-4553-aec9-835e5b724bb4\" " +
-                        "transform=\"1 0 0 0 1 0 0 0 1 ${cube.x} ${cube.y} ${cube.size / 2}\" printable=\"1\"/>\n"
+                        "transform=\"${turn(cube.rotation)} ${cube.x} ${cube.y} ${cube.size / 2}\" printable=\"1\"/>\n"
                 )
+                for ((k, copy) in cube.copies.withIndex())
+                    build.append(
+                        "  <item objectid=\"$objectId\" p:UUID=\"00${i + 1}0000${k + 1}-b1ec-4553-aec9-835e5b724bb4\" " +
+                            "transform=\"${turn(cube.rotation)} ${copy.x} ${copy.y} ${cube.size / 2}\" printable=\"1\"/>\n"
+                    )
+                if (cube.ranges.isNotEmpty()) {
+                    // numbered like the objects of the model, from 1
+                    ranges.append(" <object id=\"${i + 1}\">\n")
+                    for (range in cube.ranges)
+                        ranges.append(
+                            "  <range min_z=\"${range.minZ}\" max_z=\"${range.maxZ}\">\n" +
+                                "   <option opt_key=\"layer_height\">${range.layerHeight}</option>\n  </range>\n"
+                        )
+                    ranges.append(" </object>\n")
+                }
                 val own = cube.settings.entries.joinToString("") { (key, value) -> "    <metadata key=\"$key\" value=\"$value\"/>\n" }
                 settings.append(
                     """  <object id="$objectId">
@@ -187,20 +243,27 @@ $own    <part id="$meshId" subtype="normal_part">
                 )
             }
             for ((p, name) in plateNames.withIndex()) {
-                val instances = cubes.withIndex().filter { it.value.plate == p + 1 }.joinToString("") { (i, _) ->
+                // the first copy of every cube on the plate (Bambu Studio lists one copy of an object per plate)
+                val instances = cubes.withIndex().mapNotNull { (i, cube) ->
+                    val copy = (listOf(cube.plate) + cube.copies.map { it.plate }).indexOf(p + 1)
+                    if (copy < 0) null else Triple(i, copy, if (copy == 0) 100 + i else 1000 + 10 * i + copy)
+                }.joinToString("") { (i, copy, identify) ->
                     """    <model_instance>
       <metadata key="object_id" value="${2 * i + 2}"/>
-      <metadata key="instance_id" value="0"/>
-      <metadata key="identify_id" value="${100 + i}"/>
+      <metadata key="instance_id" value="$copy"/>
+      <metadata key="identify_id" value="$identify"/>
     </model_instance>
 """
+                }
+                val own = plateSettings.getOrElse(p) { emptyMap() }.entries.joinToString("") { (key, value) ->
+                    "    <metadata key=\"$key\" value=\"$value\"/>\n"
                 }
                 plates.append(
                     """  <plate>
     <metadata key="plater_id" value="${p + 1}"/>
     <metadata key="plater_name" value="$name"/>
     <metadata key="locked" value="false"/>
-$instances  </plate>
+$own$instances  </plate>
 """
                 )
             }
@@ -224,7 +287,18 @@ $build </build>
             )
             entry("Metadata/model_settings.config", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n$settings$plates</config>\n")
             entry("Metadata/project_settings.config", projectSettings)
+            if (ranges.isNotEmpty())
+                entry("Metadata/layer_config_ranges.xml", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n$ranges</objects>\n")
         }
+    }
+
+    /** The rotation part of the transformation of a build item: turned by [degrees] about the vertical axis. */
+    private fun turn(degrees: Double): String {
+        if (degrees == 0.0) return "1 0 0 0 1 0 0 0 1"
+        val a = Math.toRadians(degrees)
+        val c = Math.cos(a)
+        val s = Math.sin(a)
+        return "$c $s 0 ${-s} $c 0 0 0 1"
     }
 
     /** Vertices and triangles of a cube around the origin, as the elements of a 3MF mesh. */

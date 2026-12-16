@@ -48,11 +48,13 @@ class EngineSession internal constructor() {
      * Selects another printer preset and takes the project along: the process of the same name (or else of the same
      * layer height), for every filament the preset of the same material, the changed settings that still apply, the
      * colours and the objects. Filaments of the main nozzle stay on the main nozzle. With another nozzle size the
-     * settings that depend on it (layer heights, line widths) are dropped from the process and from objects, parts and
-     * height ranges. Objects that are not on the new plate anymore, or not where their nozzles reach, are put back
-     * onto it (the layout is centred or, if that is not enough, arranged anew); what fits nowhere lies beside the
-     * plate, see [Scene.allInside]. An object that is only too tall stays where it is. The result of the last slice
-     * is dropped.
+     * settings that depend on it (layer heights, line widths) are dropped from the process and from objects and parts;
+     * a height range of an object keeps its layer height where the new nozzles can print it, otherwise the layer
+     * height is brought into the limits of the printer for them ([Scene.rangeChanges] lists what changed). Objects
+     * that are not on their plate anymore, or not where their nozzles reach, are put back onto it, plate by plate (the
+     * layout of the plate is centred or, if that is not enough, arranged anew); what fits nowhere lies beside the
+     * plate, see [Scene.allInside] and [ScenePlate.allInside]. An object that is only too tall stays where it is. The
+     * result of the last slice is dropped.
      */
     fun selectPrinter(name: String) = NativeEngine.nativeSelectPrinter(name)
 
@@ -123,26 +125,36 @@ class EngineSession internal constructor() {
         ImportInfo.parse(NativeEngine.nativeOpenFile(file.absolutePath, progress?.let(::safe)))
 
     /**
-     * Puts the file read by [openFile] onto the plate. The objects of a project keep their layout where it suits the
-     * selected printer (on the plate, where their nozzles reach, clear of the places the printer needs for itself),
-     * otherwise they are arranged anew. Objects of a project for another nozzle size lose their own layer heights and
-     * line widths.
+     * Puts the file read by [openFile] onto the current plate. The objects of a project keep their layout where it
+     * suits the selected printer (on the plate, where their nozzles reach, clear of the places the printer needs for
+     * itself), otherwise they are arranged anew. Objects of a project for another nozzle size lose their own layer
+     * heights and line widths, and the layer heights of their height ranges are brought into the limits of the nozzle
+     * (see [selectPrinter]). Filaments and settings of a project are only taken over when the scene is empty.
+     *
+     * With [ImportOptions.keepPlates] the plates of a project become plates of the scene, with their names and the
+     * objects on the plate where the author put them: they replace the plates of an empty scene and are added after
+     * the last plate otherwise ([EngineException.TOO_MANY_PLATES], and nothing imported, if that would make more than
+     * [MAX_PLATES]). The first of them becomes the current plate. A file without plates of its own (plain geometry,
+     * a 3MF of another program) goes onto the current plate as without the option.
      */
     fun importPending(options: ImportOptions = ImportOptions()): Scene = Scene.parse(NativeEngine.nativeImportPending(options.toJson()))
 
     fun discardPending() = NativeEngine.nativeDiscardPending()
 
+    /** Removes all objects of all plates and leaves one empty plate. */
     fun clearScene() = NativeEngine.nativeClearScene()
 
     fun scene(): Scene = Scene.parse(NativeEngine.nativeScene())
 
     fun objectMesh(objectIndex: Int): MeshData = NativeEngine.nativeObjectMesh(objectIndex)
 
+    /** Removes the object with its copies on all plates. */
     fun removeObject(objectIndex: Int) = NativeEngine.nativeRemoveObject(objectIndex)
 
     /**
-     * Sets the number of copies. New copies are put beside what is on the plate; if there is no room for
-     * all of them, fewer are made. Returns the resulting number.
+     * Sets the number of copies on the current plate (the object may have copies on other plates as well). New copies
+     * are put beside what is on the plate; if there is no room for all of them, fewer are made. Returns the resulting
+     * number of copies on the current plate.
      */
     fun setInstanceCount(objectIndex: Int, count: Int): Int = NativeEngine.nativeSetInstanceCount(objectIndex, count)
 
@@ -166,13 +178,64 @@ class EngineSession internal constructor() {
     /** Lays the object onto the face that suits printing best. */
     fun autoOrient(objectIndex: Int) = NativeEngine.nativeAutoOrient(objectIndex)
 
-    /** Distributes all objects over the plate. False if they do not all fit. */
+    /** Distributes the objects of the current plate over it. False if they do not all fit. */
     fun arrange(): Boolean = NativeEngine.nativeArrange()
+
+    // --- plates ---
+
+    /** The plates of the project and which one is the current one. Plates count from 0. */
+    fun plates(): PlateList = PlateList.parse(NativeEngine.nativePlates())
+
+    /** Adds an empty plate after the last one and makes it the current plate. Returns its index. */
+    fun addPlate(): Int = NativeEngine.nativeAddPlate()
+
+    /**
+     * Removes a plate together with the copies on it; an object without copies left is removed. The plates after it
+     * move up. The last plate cannot be removed ([EngineException.LAST_PLATE]). The current plate stays the same plate;
+     * if that is the removed one, the plate before it (or the new first plate) becomes the current one.
+     */
+    fun removePlate(plate: Int) = NativeEngine.nativeRemovePlate(plate)
+
+    fun renamePlate(plate: Int, name: String) = NativeEngine.nativeRenamePlate(plate, name)
+
+    /** Makes a plate the current one: the functions of the scene act on it, [slice] slices it. */
+    fun selectPlate(plate: Int) = NativeEngine.nativeSelectPlate(plate)
+
+    /**
+     * Moves one copy ([instanceIndex] >= 0) or all copies ([ALL_COPIES]) of an object onto another plate ([NEW_PLATE]:
+     * onto a new plate after the last one). There they get a free place like copies that are added; what fits nowhere
+     * lies beside that plate. The current plate stays the same. Returns the plate.
+     */
+    fun moveToPlate(objectIndex: Int, instanceIndex: Int = ALL_COPIES, plate: Int = NEW_PLATE): Int =
+        NativeEngine.nativeMoveToPlate(objectIndex, instanceIndex, plate)
+
+    /**
+     * Distributes the objects of all plates over the plates like Bambu Studio's "arrange all plates": the first plate
+     * is filled first, what does not fit goes on to the next plates, with new plates as needed (up to [MAX_PLATES]).
+     * Plates that are empty afterwards are removed, except the first one (the current plate then follows the rule of
+     * [removePlate]; otherwise it keeps its index). What fits on no plate lies beside its plate. False if something
+     * fits on no plate.
+     */
+    fun arrangeAll(): Boolean = NativeEngine.nativeArrangeAll()
+
+    /**
+     * Moves the copies that lie completely beside the current plate (e.g. those that found no place there when a file
+     * was added) onto new plates after the last one, arranged as by [arrangeAll]. The current plate stays the same.
+     * Returns the number of new plates.
+     */
+    fun moveOutsideToNewPlates(): Int = NativeEngine.nativeMoveOutsideToNewPlates()
+
+    /**
+     * A picture of a plate with the copies on it in the colours of their filaments.
+     * @param view [VIEW_ISO]: from the front at an angle, zoomed to the objects; [VIEW_TOP]: from above, the whole plate
+     */
+    fun plateThumbnail(plate: Int, width: Int, height: Int, view: Int = VIEW_ISO): PlateThumbnail =
+        PlateThumbnail(width, height, NativeEngine.nativePlateThumbnail(plate, width, height, view))
 
     // --- slicing ---
 
     /**
-     * Slices the plate and writes the print file. Throws [EngineException] with the code
+     * Slices the current plate and writes the print file. Throws [EngineException] with the code
      * [EngineException.CANCELED] if [SlicerEngine.cancel] was called meanwhile, and with
      * [EngineException.VALIDATION] for what Bambu Studio refuses as well, e.g. a filament that no hotend of its
      * nozzle can print ("The right nozzle can not print Bambu TPU 85A.").
@@ -200,6 +263,18 @@ class EngineSession internal constructor() {
     companion object {
         const val SCOPE_PROCESS = "process"
         const val SCOPE_PRINTER = "printer"
+
+        /** Bambu Studio's limit of plates in a project. */
+        const val MAX_PLATES = 36
+
+        /** For [moveToPlate]: a new plate after the last one. */
+        const val NEW_PLATE = -1
+
+        /** For [moveToPlate]: all copies of the object. */
+        const val ALL_COPIES = -1
+
+        const val VIEW_ISO = 0
+        const val VIEW_TOP = 1
 
         /** Scope of the settings of a project filament (0-based). */
         fun filamentScope(index: Int) = "filament:$index"

@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/format.hpp>
 #include <boost/log/trivial.hpp>
 
 #include "libslic3r/Arrange.hpp"
@@ -74,6 +76,34 @@ std::vector<std::pair<std::string, std::string>> project_settings(const DynamicP
                 out.emplace_back(key, first_value(*opt));
     return out;
 }
+
+// A setting of a project file as open_file() describes it.
+json setting_entry(const std::string &key, const std::string &value)
+{
+    json                   s;
+    const ConfigOptionDef *def = print_config_def.get(key);
+    s["key"]   = key;
+    s["label"] = def != nullptr ? translate(def->full_label.empty() ? def->label : def->full_label) : key;
+    s["value"] = value;
+    if (def != nullptr) {
+        // what the user reads instead of the bare value: "Off" for a switch, the name of a choice
+        s["bool"] = def->type == coBool || def->type == coBools;
+        s["unit"] = translate(def->sidetext);
+        for (size_t i = 0; i < def->enum_values.size(); ++i)
+            if (def->enum_values[i] == value) {
+                s["display"] = translate(i < def->enum_labels.size() ? def->enum_labels[i] : value);
+                break;
+            }
+    }
+    return s;
+}
+
+// Settings that a plate of a project file can have for itself (Bambu Studio's plate settings). The engine has them
+// for the whole project only.
+const char *const PLATE_SETTING_KEYS[] = {
+    "curr_bed_type", "print_sequence", "first_layer_print_sequence", "other_layers_print_sequence", "spiral_mode",
+    "filament_map_mode", "filament_map",
+};
 
 // Reads a model file. plate_id > 0 restricts a project file to the objects of one plate.
 void read_model_file(const std::string &path, int plate_id, const ProgressFn &progress, Model &model, PlateDataPtrs &plates,
@@ -288,12 +318,13 @@ ModelObject *Engine::Impl::object_at(int index) const
     return model.objects[size_t(index)];
 }
 
-std::set<int> Engine::Impl::used_filaments() const
+std::set<int> Engine::Impl::used_filaments(int plate) const
 {
     std::set<int> used;
     const int     n = int(filament_count());
     if (n == 0)
         return used;
+    plate = plate_or_current(plate);
     const DynamicPrintConfig     &process  = process_config();
     const GlobalFeatureFilaments  features = GlobalFeatureFilaments::from_config(process, size_t(n));
     auto                          add      = [&used, n](int id) {
@@ -301,7 +332,9 @@ std::set<int> Engine::Impl::used_filaments() const
             used.insert(std::min(id, n));
     };
     for (const ModelObject *obj : model.objects) {
-        if (!obj->printable || obj->instances.empty())
+        if (!obj->printable || std::none_of(obj->instances.begin(), obj->instances.end(), [this, plate](const ModelInstance *inst) {
+                return lies_on(inst, plate);
+            }))
             continue;
         for (const ModelVolume *volume : obj->volumes)
             for (int id : volume->get_extruders(features))
@@ -347,9 +380,21 @@ void Engine::Impl::clamp_object_filaments()
 
 // Port of PartPlate::estimate_wipe_tower_size() / estimate_wipe_tower_polygon() of Bambu Studio's GUI:
 // the footprint that has to be kept free for the prime tower before the plate has been sliced.
-std::optional<WipeTowerBox> Engine::Impl::wipe_tower_box() const
+std::optional<WipeTowerBox> Engine::Impl::wipe_tower_box(int plate) const
 {
-    if (model.objects.empty())
+    std::optional<DynamicPrintConfig> flat;
+    return wipe_tower_box(plate, flat);
+}
+
+std::optional<WipeTowerBox> Engine::Impl::wipe_tower_box(int plate, std::optional<DynamicPrintConfig> &flat) const
+{
+    plate = plate_or_current(plate);
+    std::vector<const ModelInstance *> copies;
+    for (const ModelObject *obj : model.objects)
+        for (const ModelInstance *inst : obj->instances)
+            if (lies_on(inst, plate))
+                copies.push_back(inst);
+    if (copies.empty())
         return std::nullopt;
     const DynamicPrintConfig &process = process_config();
     auto                      flag    = [&process](const char *key) {
@@ -362,12 +407,14 @@ std::optional<WipeTowerBox> Engine::Impl::wipe_tower_box() const
     bool smooth_timelapse = false;
     if (const auto *opt = process.option<ConfigOptionEnum<TimelapseType>>("timelapse_type"))
         smooth_timelapse = opt->value == TimelapseType::tlSmooth;
-    const std::set<int> used  = used_filaments();
+    const std::set<int> used  = used_filaments(plate);
     const int           count = int(used.size());
     if (count == 0 || (count < 2 && !smooth_timelapse))
         return std::nullopt;
 
-    const DynamicPrintConfig cfg = build_flat_config();
+    if (!flat)
+        flat = build_flat_config();
+    const DynamicPrintConfig &cfg = *flat;
     auto number = [&cfg](const char *key, double fallback) {
         const ConfigOption *opt = cfg.option(key);
         return opt != nullptr ? opt->getFloat() : fallback;
@@ -378,9 +425,11 @@ std::optional<WipeTowerBox> Engine::Impl::wipe_tower_box() const
     };
 
     double max_height = 0.;
-    for (const ModelObject *obj : model.objects)
-        for (size_t i = 0; i < obj->instances.size(); ++i)
-            max_height = std::max(max_height, obj->instance_bounding_box(i).max.z());
+    for (const ModelInstance *inst : copies) {
+        const ModelObject *obj = inst->get_object();
+        const auto         it  = std::find(obj->instances.begin(), obj->instances.end(), inst);
+        max_height = std::max(max_height, obj->instance_bounding_box(size_t(it - obj->instances.begin())).max.z());
+    }
 
     const bool wrapping = cfg.option<ConfigOptionBool>("enable_wrapping_detection") != nullptr && cfg.opt_bool("enable_wrapping_detection");
     const bool need_tower    = smooth_timelapse || wrapping;
@@ -459,87 +508,75 @@ void Engine::Impl::place_wipe_tower()
 {
     if (!initialized || !bundle)
         return;
-    const std::optional<WipeTowerBox> box = wipe_tower_box();
-    double                            x = 0., y = 0.;
-    if (box) {
-        x = box->x;
-        y = box->y;
-    } else {
-        const BedInfo b = bed();
-        Vec2d         pos(0.644, 0.977);
-        if (const auto *opt = printer_config().option<ConfigOptionPoint>("default_wipe_tower_pos"))
-            pos = opt->value;
-        x = std::clamp(pos.x(), 0., 1.) * b.bbox.size().x();
-        y = std::clamp(pos.y(), 0., 1.) * b.bbox.size().y();
+    std::optional<DynamicPrintConfig> flat;
+    std::vector<double>               xs, ys;
+    for (int plate = 0; plate < plate_count(); ++plate) {
+        const std::optional<WipeTowerBox> box = wipe_tower_box(plate, flat);
+        double                            x = 0., y = 0.;
+        if (box) {
+            x = box->x;
+            y = box->y;
+        } else {
+            const BedInfo b = bed();
+            Vec2d         pos(0.644, 0.977);
+            if (const auto *opt = printer_config().option<ConfigOptionPoint>("default_wipe_tower_pos"))
+                pos = opt->value;
+            x = std::clamp(pos.x(), 0., 1.) * b.bbox.size().x();
+            y = std::clamp(pos.y(), 0., 1.) * b.bbox.size().y();
+        }
+        xs.push_back(x);
+        ys.push_back(y);
     }
-    project_config().option<ConfigOptionFloats>("wipe_tower_x", true)->values = {x};
-    project_config().option<ConfigOptionFloats>("wipe_tower_y", true)->values = {y};
+    // one value per plate, as Bambu Studio keeps them
+    project_config().option<ConfigOptionFloats>("wipe_tower_x", true)->values = xs;
+    project_config().option<ConfigOptionFloats>("wipe_tower_y", true)->values = ys;
 }
 
 // ---------------------------------------------------------------------------------------
 // arrangement
 // ---------------------------------------------------------------------------------------
 
-bool Engine::Impl::arrange_instances(const std::set<const ModelInstance *> &selected_set, std::vector<ModelInstance *> *unplaced)
+namespace {
+
+// A place of the plate that the arranger has to leave free, in bin `bin`.
+void add_fixed_box(ArrangePolygons &out, double x0, double y0, double x1, double y1, const char *name, bool is_tower, int bin)
 {
-    if (unplaced != nullptr)
-        unplaced->clear();
-    if (model.objects.empty())
-        return true;
-    place_wipe_tower();
-    const DynamicPrintConfig cfg = build_flat_config();
-    Model::setExtruderParams(cfg, int(filament_count()));
+    ArrangePolygon ap;
+    ap.poly.contour   = Polygon({{scaled(x0), scaled(y0)}, {scaled(x1), scaled(y0)}, {scaled(x1), scaled(y1)}, {scaled(x0), scaled(y1)}});
+    ap.translation    = {0, 0};
+    ap.rotation       = 0.;
+    ap.bed_idx        = bin;
+    ap.setter         = nullptr;
+    ap.name           = name;
+    ap.is_virt_object = true;
+    ap.is_wipe_tower  = is_tower;
+    ap.height         = 1.;
+    out.emplace_back(std::move(ap));
+}
 
-    ArrangePolygons              selected, unselected;
-    std::vector<ModelInstance *> owners; // of the selected items
-    for (ModelObject *obj : model.objects)
-        for (ModelInstance *inst : obj->instances) {
-            ArrangePolygon ap = get_instance_arrange_poly(inst, cfg);
-            if (ap.poly.contour.size() < 3)
-                continue; // degenerate footprint, nothing to place
-            if (selected_set.empty() || selected_set.count(inst) != 0) {
-                ap.itemid = int(selected.size());
-                selected.emplace_back(std::move(ap));
-                owners.push_back(inst);
-            } else {
-                ap.itemid = int(unselected.size());
-                unselected.emplace_back(std::move(ap));
-            }
-        }
-    if (selected.empty())
-        return true;
-    // Other objects stay where they are: the new ones are put beside them.
-    const bool keep_layout = !unselected.empty();
-
-    auto add_fixed_box = [&unselected](double x0, double y0, double x1, double y1, const char *name, bool is_tower) {
-        ArrangePolygon ap;
-        ap.poly.contour   = Polygon({{scaled(x0), scaled(y0)}, {scaled(x1), scaled(y0)}, {scaled(x1), scaled(y1)}, {scaled(x0), scaled(y1)}});
-        ap.translation    = {0, 0};
-        ap.rotation       = 0.;
-        ap.bed_idx        = 0;
-        ap.setter         = nullptr;
-        ap.name           = name;
-        ap.is_virt_object = true;
-        ap.is_wipe_tower  = is_tower;
-        ap.height         = 1.;
-        unselected.emplace_back(std::move(ap));
-    };
-    const BedInfo b = bed();
-    if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
+// The places of a plate that the arranger has to leave free in bin `bin`: the prime tower, the areas that the
+// printer needs for itself (always rectangles) and the area of the clumping check.
+void add_fixed_places(ArrangePolygons &out, const BedInfo &b, const std::optional<WipeTowerBox> &tower, const DynamicPrintConfig &cfg, int bin)
+{
+    if (tower) {
         const double x = b.bbox.min.x() + tower->x, y = b.bbox.min.y() + tower->y;
-        add_fixed_box(x - tower->brim, y - tower->brim, x + tower->width + tower->brim, y + tower->depth + tower->brim, "WipeTower", true);
+        add_fixed_box(out, x - tower->brim, y - tower->brim, x + tower->width + tower->brim, y + tower->depth + tower->brim, "WipeTower", true, bin);
     }
-    // areas of the plate that the printer needs for itself (always rectangles)
     for (size_t i = 0; i + 3 < b.exclude.size(); i += 4) {
         const BoundingBoxf box(Pointfs(b.exclude.begin() + long(i), b.exclude.begin() + long(i) + 4));
-        add_fixed_box(box.min.x(), box.min.y(), box.max.x(), box.max.y(), "ExcludedRegion", false);
+        add_fixed_box(out, box.min.x(), box.min.y(), box.max.x(), box.max.y(), "ExcludedRegion", false, bin);
     }
     if (const auto *opt = cfg.option<ConfigOptionBool>("enable_wrapping_detection"); opt != nullptr && opt->value)
         if (const auto *area = cfg.option<ConfigOptionPoints>("wrapping_exclude_area"); area != nullptr && area->values.size() > 2) {
             const BoundingBoxf box(area->values);
-            add_fixed_box(box.min.x(), box.min.y(), box.max.x(), box.max.y(), "WrappingRegion", false);
+            add_fixed_box(out, box.min.x(), box.min.y(), box.max.x(), box.max.y(), "WrappingRegion", false, bin);
         }
+}
 
+// Settings of the arranger as Bambu Studio sets them for a plate. With `keep_layout` the objects that are on the
+// plate stay and new ones are put beside them.
+ArrangeParams arrange_params(const DynamicPrintConfig &cfg, bool keep_layout)
+{
     auto number = [&cfg](const char *key, double fallback) {
         const ConfigOption *opt = cfg.option(key);
         return opt != nullptr ? opt->getFloat() : fallback;
@@ -568,7 +605,49 @@ bool Engine::Impl::arrange_instances(const std::set<const ModelInstance *> &sele
     if (const auto *opt = cfg.option<ConfigOptionEnum<PrinterStructure>>("printer_structure"))
         params.align_to_y_axis = opt->value == PrinterStructure::psI3;
     params.progressind = [](unsigned, std::string) {};
+    return params;
+}
 
+} // namespace
+
+bool Engine::Impl::arrange_instances(const std::set<const ModelInstance *> &selected_set, std::vector<ModelInstance *> *unplaced, int plate)
+{
+    if (unplaced != nullptr)
+        unplaced->clear();
+    plate = plate_or_current(plate);
+    if (instances_on(plate).empty())
+        return true;
+    place_wipe_tower();
+    const DynamicPrintConfig cfg = build_flat_config();
+    Model::setExtruderParams(cfg, int(filament_count()));
+
+    ArrangePolygons              selected, unselected;
+    std::vector<ModelInstance *> owners; // of the selected items
+    for (ModelObject *obj : model.objects)
+        for (ModelInstance *inst : obj->instances) {
+            if (!lies_on(inst, plate))
+                continue;
+            ArrangePolygon ap = get_instance_arrange_poly(inst, cfg);
+            if (ap.poly.contour.size() < 3)
+                continue; // degenerate footprint, nothing to place
+            if (selected_set.empty() || selected_set.count(inst) != 0) {
+                ap.itemid = int(selected.size());
+                selected.emplace_back(std::move(ap));
+                owners.push_back(inst);
+            } else {
+                ap.itemid = int(unselected.size());
+                unselected.emplace_back(std::move(ap));
+            }
+        }
+    if (selected.empty())
+        return true;
+    // Other objects stay where they are: the new ones are put beside them.
+    const bool keep_layout = !unselected.empty();
+
+    const BedInfo b = bed();
+    add_fixed_places(unselected, b, wipe_tower_box(plate), cfg, 0);
+
+    ArrangeParams params = arrange_params(cfg, keep_layout);
     arrangement::update_arrange_params(params, cfg, selected);
     arrangement::update_selected_items_inflation(selected, cfg, params);
     arrangement::update_unselected_items_inflation(unselected, cfg, params);
@@ -641,19 +720,20 @@ bool Engine::Impl::arrange_instances(const std::set<const ModelInstance *> &sele
     return all_fit;
 }
 
-std::vector<ModelInstance *> Engine::Impl::place_new_instances(const std::set<const ModelInstance *> &added, const ModelObject *copies_of)
+std::vector<ModelInstance *> Engine::Impl::place_new_instances(const std::set<const ModelInstance *> &added, const ModelObject *copies_of,
+                                                              int plate)
 {
+    plate = plate_or_current(plate);
     std::vector<ModelInstance *> unplaced;
-    if (added.empty() || arrange_instances(added, &unplaced))
+    if (added.empty() || arrange_instances(added, &unplaced, plate))
         return {};
 
     // There is not enough room beside what is on the plate: try again with a new layout of the whole plate.
     std::vector<std::pair<ModelInstance *, Geometry::Transformation>> layout;
-    for (ModelObject *obj : model.objects)
-        for (ModelInstance *inst : obj->instances)
-            layout.emplace_back(inst, inst->get_transformation());
+    for (ModelInstance *inst : instances_on(plate))
+        layout.emplace_back(inst, inst->get_transformation());
     std::vector<ModelInstance *> unplaced_anew;
-    if (arrange_instances({}, &unplaced_anew))
+    if (arrange_instances({}, &unplaced_anew, plate))
         return {};
     // Copies of one object are interchangeable. If only such copies are left over and fewer than before,
     // the new layout is the better one.
@@ -669,22 +749,84 @@ std::vector<ModelInstance *> Engine::Impl::place_new_instances(const std::set<co
     return unplaced;
 }
 
-bool Engine::Impl::layout_fits(bool footprint_only) const
+std::vector<int> Engine::Impl::pack_into_plates(const std::vector<ModelInstance *> &copies, int max_bins)
 {
-    if (model.objects.empty())
-        return true;
+    std::vector<int> bins(copies.size(), -1);
+    if (copies.empty() || max_bins <= 0)
+        return bins;
+    place_wipe_tower();
+    const DynamicPrintConfig cfg = build_flat_config();
+    Model::setExtruderParams(cfg, int(filament_count()));
     const BedInfo b = bed();
 
-    // places on the plate that have to stay free
-    std::vector<BoundingBoxf> taken;
-    for (size_t i = 0; i + 3 < b.exclude.size(); i += 4)
-        taken.emplace_back(Pointfs(b.exclude.begin() + long(i), b.exclude.begin() + long(i) + 4));
+    ArrangePolygons     selected, fixed;
+    std::vector<size_t> owners; // index in `copies` of each selected item
+    for (size_t i = 0; i < copies.size(); ++i) {
+        ArrangePolygon ap = get_instance_arrange_poly(copies[i], cfg);
+        if (ap.poly.contour.size() < 3)
+            continue; // degenerate footprint, nothing to place
+        ap.itemid  = int(selected.size());
+        ap.bed_idx = 0; // (the arranger takes items of bin -1 for ones that fit nowhere and skips them)
+        selected.emplace_back(std::move(ap));
+        owners.push_back(i);
+    }
+    if (selected.empty())
+        return bins;
+
+    // Every plate keeps the places free that the printer needs, and the place of a prime tower if the objects
+    // together need one: which of them end up on a plate is not known before (Bambu Studio does the same).
+    const std::optional<WipeTowerBox> tower = wipe_tower_box(ALL_PLATES);
+    for (int bin = 0; bin < max_bins; ++bin)
+        add_fixed_places(fixed, b, tower, cfg, bin);
+
+    ArrangeParams params = arrange_params(cfg, false);
+    arrangement::update_arrange_params(params, cfg, selected);
+    arrangement::update_selected_items_inflation(selected, cfg, params);
+    arrangement::update_unselected_items_inflation(fixed, cfg, params);
+    const Points bed_points = arrangement::get_shrink_bedpts(cfg, params);
+    try {
+        arrangement::arrange(selected, fixed, bed_points, params);
+    } catch (const std::exception &e) {
+        BOOST_LOG_TRIVIAL(error) << "Arranging failed: " << e.what();
+        return bins;
+    }
+    for (size_t k = 0; k < selected.size(); ++k) {
+        ArrangePolygon &ap = selected[k];
+        if (ap.bed_idx < 0 || ap.bed_idx >= max_bins)
+            continue;
+        ap.apply(); // (plate coordinates: every bin is a plate of its own)
+        bins[owners[k]] = ap.bed_idx;
+    }
+    for (ModelObject *obj : model.objects)
+        obj->invalidate_bounding_box();
+    return bins;
+}
+
+bool Engine::Impl::layout_fits(bool footprint_only, int plate) const
+{
+    plate = plate_or_current(plate);
+    const BedInfo b = bed();
+
+    // Places on the plate that have to stay free. Like the check that Bambu Studio runs before it slices, the outline
+    // of every part has to stay clear of them, not just its bounding box.
+    Polygons taken;
+    auto     rectangle = [](double x0, double y0, double x1, double y1) {
+        return Polygon({{scaled(x0), scaled(y0)}, {scaled(x1), scaled(y0)}, {scaled(x1), scaled(y1)}, {scaled(x0), scaled(y1)}});
+    };
+    for (size_t i = 0; i + 3 < b.exclude.size(); i += 4) {
+        const BoundingBoxf box(Pointfs(b.exclude.begin() + long(i), b.exclude.begin() + long(i) + 4));
+        taken.push_back(rectangle(box.min.x(), box.min.y(), box.max.x(), box.max.y()));
+    }
     if (const auto *opt = process_config().option<ConfigOptionBool>("enable_wrapping_detection"); opt != nullptr && opt->value)
-        if (const auto *area = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area"); area != nullptr && area->values.size() > 2)
-            taken.emplace_back(area->values);
-    if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
+        if (const auto *area = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area"); area != nullptr && area->values.size() > 2) {
+            Polygon polygon;
+            for (const Vec2d &pt : area->values)
+                polygon.points.emplace_back(scaled(pt.x()), scaled(pt.y()));
+            taken.push_back(std::move(polygon));
+        }
+    if (const std::optional<WipeTowerBox> tower = wipe_tower_box(plate)) {
         const double x = b.bbox.min.x() + tower->x, y = b.bbox.min.y() + tower->y;
-        taken.emplace_back(Pointfs{Vec2d(x - tower->brim, y - tower->brim), Vec2d(x + tower->width + tower->brim, y + tower->depth + tower->brim)});
+        taken.push_back(rectangle(x - tower->brim, y - tower->brim, x + tower->width + tower->brim, y + tower->depth + tower->brim));
     }
 
     const std::vector<int>       maps     = filament_map();
@@ -704,15 +846,24 @@ bool Engine::Impl::layout_fits(bool footprint_only) const
                 hi = hi.cwiseMin(reach.max);
             }
         for (size_t i = 0; i < obj->instances.size(); ++i) {
+            const ModelInstance *inst = obj->instances[i];
+            if (!lies_on(inst, plate))
+                continue;
             // (the footprint against the plate is part of the reach below)
-            if (!footprint_only && obj->instances[i]->print_volume_state != ModelInstancePVS_Inside)
+            if (!footprint_only && inst->print_volume_state != ModelInstancePVS_Inside)
                 return false;
             const BoundingBoxf3 box = obj->instance_bounding_box(i);
             if (box.min.x() < lo.x() - EPSILON || box.max.x() > hi.x() + EPSILON || box.min.y() < lo.y() - EPSILON || box.max.y() > hi.y() + EPSILON)
                 return false;
-            for (const BoundingBoxf &place : taken)
-                if (box.min.x() < place.max.x() && box.max.x() > place.min.x() && box.min.y() < place.max.y() && box.max.y() > place.min.y())
+            if (taken.empty())
+                continue;
+            for (const ModelVolume *volume : obj->volumes) {
+                if (!volume->is_model_part())
+                    continue;
+                const Polygon outline = volume->get_convex_hull_2d(inst->get_matrix());
+                if (!intersection(taken, Polygons{outline}).empty())
                     return false;
+            }
         }
     }
     return true;
@@ -726,38 +877,42 @@ void Engine::Impl::refit_objects()
         obj->invalidate_bounding_box();
     update_volume_state();
     place_wipe_tower();
-    // An object that is only too tall for the printer stays where it is: no other place helps it, and the other
-    // objects keep their places. The slice reports it.
-    if (layout_fits(true))
-        return;
-
-    // First the layout as a whole into the middle of what every nozzle reaches: the objects keep their places
-    // relative to each other.
     const BedInfo b = bed();
-    Vec2d         lo = b.bbox.min, hi = b.bbox.max;
-    for (const Pointfs &area : b.extruder_areas) {
-        if (area.size() < 3)
+    for (int plate = 0; plate < plate_count(); ++plate) {
+        // An object that is only too tall for the printer stays where it is: no other place helps it, and the other
+        // objects keep their places. The slice reports it.
+        if (layout_fits(true, plate))
             continue;
-        const BoundingBoxf reach(area);
-        lo = lo.cwiseMax(reach.min);
-        hi = hi.cwiseMin(reach.max);
-    }
-    BoundingBoxf3 all;
-    for (const ModelObject *obj : model.objects)
-        for (size_t i = 0; i < obj->instances.size(); ++i)
-            all.merge(obj->instance_bounding_box(i));
-    const Vec2d delta = 0.5 * (lo + hi) - Vec2d(all.center().x(), all.center().y());
-    for (ModelObject *obj : model.objects) {
-        for (ModelInstance *inst : obj->instances)
-            inst->set_offset(inst->get_offset() + Vec3d(delta.x(), delta.y(), 0.));
-        obj->invalidate_bounding_box();
-    }
-    update_volume_state();
-    if (layout_fits(true))
-        return;
 
-    // Not enough room for the layout: a new one. What fits nowhere is put beside the plate.
-    arrange_instances({});
+        // First the layout of the plate as a whole into the middle of what every nozzle reaches: the objects keep
+        // their places relative to each other.
+        Vec2d lo = b.bbox.min, hi = b.bbox.max;
+        for (const Pointfs &area : b.extruder_areas) {
+            if (area.size() < 3)
+                continue;
+            const BoundingBoxf reach(area);
+            lo = lo.cwiseMax(reach.min);
+            hi = hi.cwiseMin(reach.max);
+        }
+        BoundingBoxf3 all;
+        for (const ModelObject *obj : model.objects)
+            for (size_t i = 0; i < obj->instances.size(); ++i)
+                if (lies_on(obj->instances[i], plate))
+                    all.merge(obj->instance_bounding_box(i));
+        const Vec2d delta = 0.5 * (lo + hi) - Vec2d(all.center().x(), all.center().y());
+        for (ModelObject *obj : model.objects) {
+            for (ModelInstance *inst : obj->instances)
+                if (lies_on(inst, plate))
+                    inst->set_offset(inst->get_offset() + Vec3d(delta.x(), delta.y(), 0.));
+            obj->invalidate_bounding_box();
+        }
+        update_volume_state();
+        if (layout_fits(true, plate))
+            continue;
+
+        // Not enough room for the layout: a new one. What fits nowhere is put beside the plate.
+        arrange_instances({}, nullptr, plate);
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -911,12 +1066,16 @@ json Engine::Impl::scene() const
         item["triangles"] = triangles;
         item["parts"]     = std::move(parts);
 
-        json instances = json::array();
+        json          instances = json::array();
+        std::set<int> on_plates;
         for (size_t k = 0; k < obj->instances.size(); ++k) {
             const ModelInstance *inst = obj->instances[k];
             const BoundingBoxf3  box  = obj->instance_bounding_box(k);
+            const int            plate = plate_of(inst);
             json                 ji;
             ji["index"]    = k;
+            ji["plate"]    = plate;
+            on_plates.insert(plate);
             ji["offset"]   = vec3_json(inst->get_offset());
             ji["rotation"] = vec3_json(inst->get_rotation());
             ji["scale"]    = vec3_json(inst->get_scaling_factor());
@@ -929,18 +1088,33 @@ json Engine::Impl::scene() const
                 for (int r = 0; r < 4; ++r)
                     matrix.push_back(m(r, c));
             ji["matrix"] = std::move(matrix); // column major, as OpenGL expects it
-            all_inside   = all_inside && inst->print_volume_state == ModelInstancePVS_Inside;
+            if (plate == current_plate)
+                all_inside = all_inside && inst->print_volume_state == ModelInstancePVS_Inside;
             if (k == 0)
                 item["size"] = vec3_json(box.size());
             instances.push_back(std::move(ji));
         }
         item["instances"] = std::move(instances);
+        item["plates"]    = on_plates;
         objects.push_back(std::move(item));
     }
     out["objects"]        = std::move(objects);
     out["all_inside"]     = all_inside;
     out["triangles"]      = triangles_total;
     out["filaments_used"] = used_filaments();
+    out["current_plate"]  = current_plate;
+    out["plates"]         = plates_list();
+    {
+        json changes = json::array();
+        for (const RangeChange &change : range_changes)
+            for (size_t i = 0; i < model.objects.size(); ++i)
+                if (model.objects[i]->id().id == change.object_id) {
+                    changes.push_back({{"object", i}, {"name", change.name}, {"min_z", change.min_z}, {"max_z", change.max_z},
+                                       {"from", change.from}, {"to", change.to}});
+                    break;
+                }
+        out["range_changes"] = std::move(changes);
+    }
     if (const std::optional<WipeTowerBox> tower = wipe_tower_box()) {
         json t;
         t["x"]      = b.bbox.min.x() + tower->x;
@@ -985,6 +1159,11 @@ std::string Engine::open_file(const std::string &path, const ProgressFn &progres
             plate["index"]   = i + 1;
             plate["name"]    = imp->plates[i]->plate_name;
             plate["objects"] = imp->plates[i]->obj_inst_map.size();
+            json own = json::array();
+            for (const char *key : PLATE_SETTING_KEYS)
+                if (const ConfigOption *opt = imp->plates[i]->config.option(key))
+                    own.push_back(setting_entry(key, opt->serialize()));
+            plate["settings"] = std::move(own);
             plates.push_back(std::move(plate));
         }
     out["plates"] = std::move(plates);
@@ -1005,24 +1184,8 @@ std::string Engine::open_file(const std::string &path, const ProgressFn &progres
             f["preset"] = i < imp->filament_presets.size() ? imp->filament_presets[i] : std::string();
             filaments.push_back(std::move(f));
         }
-        for (const auto &[key, value] : project_settings(imp->config)) {
-            json                   s;
-            const ConfigOptionDef *def = print_config_def.get(key);
-            s["key"]   = key;
-            s["label"] = def != nullptr ? translate(def->full_label.empty() ? def->label : def->full_label) : key;
-            s["value"] = value;
-            if (def != nullptr) {
-                // what the user reads instead of the bare value: "Off" for a switch, the name of a choice
-                s["bool"] = def->type == coBool || def->type == coBools;
-                s["unit"] = translate(def->sidetext);
-                for (size_t i = 0; i < def->enum_values.size(); ++i)
-                    if (def->enum_values[i] == value) {
-                        s["display"] = translate(i < def->enum_labels.size() ? def->enum_labels[i] : value);
-                        break;
-                    }
-            }
-            settings.push_back(std::move(s));
-        }
+        for (const auto &[key, value] : project_settings(imp->config))
+            settings.push_back(setting_entry(key, value));
         if (const auto *opt = imp->config.option<ConfigOptionString>("printer_settings_id"))
             out["printer"] = opt->value;
         if (const auto *opt = imp->config.option<ConfigOptionString>("print_settings_id"))
@@ -1067,8 +1230,31 @@ std::string Engine::import_pending(const std::string &options_json)
     const double scale         = options.value("scale", 1.0);
     const bool   use_filaments = options.value("use_filaments", true);
     const bool   use_settings  = options.value("use_settings", true);
+    const bool   keep_plates   = options.value("keep_plates", false);
     if (!(scale > 0.) || !std::isfinite(scale))
         throw Error("Invalid scale");
+
+    // Plate layout of the project file.
+    Vec2d        plate_origin(0., 0.);
+    double       file_w = 0., file_d = 0.;
+    BoundingBoxf file_area;
+    if (p->pending->is_project)
+        if (const auto *area = p->pending->config.option<ConfigOptionPoints>("printable_area"); area != nullptr && area->values.size() >= 3) {
+            file_area = BoundingBoxf(area->values);
+            file_w    = file_area.size().x();
+            file_d    = file_area.size().y();
+        }
+    const bool has_grid = file_w > 1. && file_d > 1.;
+
+    // With "keep_plates" the plates of a project become plates of the scene: they replace the plates of an empty
+    // scene and are added after the last plate otherwise. Without plates of its own (or without their size) a file
+    // goes onto the current plate.
+    const bool scene_was_empty = p->model.objects.empty();
+    const int  file_plates     = p->pending->is_project ? int(p->pending->plates.size()) : 0;
+    const bool as_plates       = keep_plates && plate <= 0 && file_plates > 0 && has_grid;
+    const int  first_plate     = as_plates ? (scene_was_empty ? 0 : p->plate_count()) : p->current_plate;
+    if (as_plates && first_plate + file_plates > MAX_PLATES)
+        throw Error((boost::format("A project can have at most %1% plates.") % MAX_PLATES).str(), "too_many_plates");
 
     std::unique_ptr<PendingImport> imp = std::move(p->pending);
     const int                      plate_count = int(imp->plates.size());
@@ -1085,16 +1271,6 @@ std::string Engine::import_pending(const std::string &options_json)
         src = &plate_model;
     }
 
-    // Plate layout of the project file.
-    Vec2d  plate_origin(0., 0.);
-    double file_w = 0., file_d = 0.;
-    if (imp->is_project)
-        if (const auto *area = imp->config.option<ConfigOptionPoints>("printable_area"); area != nullptr && area->values.size() >= 3) {
-            const BoundingBoxf box(area->values);
-            file_w = box.size().x();
-            file_d = box.size().y();
-        }
-    const bool has_grid = file_w > 1. && file_d > 1.;
     if (has_grid && plate > 0 && plate_count > 1) {
         const int cols = plate_columns(plate_count);
         plate_origin   = Vec2d(((plate - 1) % cols) * file_w * (1. + PLATE_GAP), -((plate - 1) / cols) * file_d * (1. + PLATE_GAP));
@@ -1116,7 +1292,7 @@ std::string Engine::import_pending(const std::string &options_json)
         }
     }
 
-    const bool    scene_was_empty = p->model.objects.empty();
+    const bool    plate_was_empty = as_plates || p->instances_on(p->current_plate).empty();
     const size_t  max_filaments   = size_t(EnforcerBlockerType::ExtruderMax);
     int           max_filament    = 1;
     for (const ModelObject *obj : src->objects)
@@ -1169,7 +1345,10 @@ std::string Engine::import_pending(const std::string &options_json)
             obj->invalidate_bounding_box();
             obj->ensure_on_bed();
         }
-    } else {
+        for (const ModelObject *obj : added_objects)
+            for (const ModelInstance *inst : obj->instances)
+                p->put_on_plate(inst, p->current_plate);
+    } else if (!as_plates) {
         // Project: keep the layout that the author chose, moved onto this plate.
         BoundingBoxf3 box;
         for (const ModelObject *obj : added_objects)
@@ -1183,10 +1362,68 @@ std::string Engine::import_pending(const std::string &options_json)
                 inst->set_offset(inst->get_offset() + Vec3d(delta.x(), delta.y(), 0.));
             obj->invalidate_bounding_box();
         }
+        for (const ModelObject *obj : added_objects)
+            for (const ModelInstance *inst : obj->instances)
+                p->put_on_plate(inst, p->current_plate);
+    } else {
+        // Project with its plates: every copy goes onto the plate of the file that it lies on (the first one that it
+        // touches, as Bambu Studio decides it when it loads a project, else the nearest one), with the layout that
+        // the author chose there.
+        const int cols   = plate_columns(file_plates);
+        auto      origin = [&](int k) { return Vec2d((k % cols) * file_w * (1. + PLATE_GAP), -(k / cols) * file_d * (1. + PLATE_GAP)); };
+        std::vector<std::pair<ModelInstance *, int>> placed; // copy -> plate of the file
+        for (ModelObject *obj : added_objects)
+            for (size_t i = 0; i < obj->instances.size(); ++i) {
+                const BoundingBoxf3 box = obj->instance_bounding_box(i);
+                int                 on  = -1;
+                for (int k = 0; k < file_plates && on < 0; ++k) {
+                    const Vec2d lo = file_area.min + origin(k), hi = file_area.max + origin(k);
+                    if (box.min.x() < hi.x() && box.max.x() > lo.x() && box.min.y() < hi.y() && box.max.y() > lo.y())
+                        on = k;
+                }
+                if (on < 0) {
+                    double nearest = std::numeric_limits<double>::max();
+                    for (int k = 0; k < file_plates; ++k) {
+                        const Vec2d  center   = file_area.center() + origin(k);
+                        const double distance = (Vec2d(box.center().x(), box.center().y()) - center).squaredNorm();
+                        if (distance < nearest) {
+                            nearest = distance;
+                            on      = k;
+                        }
+                    }
+                }
+                placed.emplace_back(obj->instances[i], std::max(on, 0));
+            }
+        if (scene_was_empty) {
+            p->plates.clear();
+            p->instance_plates.clear();
+            p->sliced_plate = -1;
+        }
+        for (int k = 0; k < file_plates; ++k)
+            p->plates.push_back(PlateInfo{imp->plates[size_t(k)]->plate_name});
+        p->current_plate = first_plate;
+
+        // On a plate of the same size the copies keep their places, else the layout of each plate is centred on it.
+        const bool same_bed = std::abs(file_w - bed.bbox.size().x()) < 1. && std::abs(file_d - bed.bbox.size().y()) < 1.;
+        std::vector<BoundingBoxf> layouts(static_cast<size_t>(file_plates));
+        for (const auto &[inst, k] : placed) {
+            const ModelObject *obj = inst->get_object();
+            const auto         it  = std::find(obj->instances.begin(), obj->instances.end(), inst);
+            const BoundingBoxf3 box = obj->instance_bounding_box(size_t(it - obj->instances.begin()));
+            layouts[size_t(k)].merge(BoundingBoxf(Vec2d(box.min.x(), box.min.y()), Vec2d(box.max.x(), box.max.y())));
+        }
+        for (const auto &[inst, k] : placed) {
+            const Vec2d delta = same_bed ? Vec2d(-origin(k)) : Vec2d(bed.center() - layouts[size_t(k)].center());
+            inst->set_offset(inst->get_offset() + Vec3d(delta.x(), delta.y(), 0.));
+            p->put_on_plate(inst, first_plate + k);
+        }
+        for (ModelObject *obj : added_objects)
+            obj->invalidate_bounding_box();
     }
 
     // Layer heights and line widths that the objects of a project got for another nozzle size do not suit this one,
     // as on a change of the printer.
+    p->range_changes.clear();
     if (imp->is_project) {
         double project_nozzle = 0.;
         if (const auto *opt = imp->config.option<ConfigOptionString>("printer_variant"); opt != nullptr && !opt->value.empty())
@@ -1195,8 +1432,10 @@ std::string Engine::import_pending(const std::string &options_json)
                  diameters != nullptr && !diameters->values.empty() && !diameters->is_nil(0))
             project_nozzle = diameters->values.front();
         const double nozzle = string_to_double_decimal_point(p->printer_config().opt_string("printer_variant"));
-        if (project_nozzle > 0. && std::abs(project_nozzle - nozzle) > 1e-3)
+        if (project_nozzle > 0. && std::abs(project_nozzle - nozzle) > 1e-3) {
             p->drop_nozzle_bound_object_settings(added_objects);
+            p->fit_layer_ranges(added_objects);
+        }
     }
 
     p->clamp_object_filaments();
@@ -1208,28 +1447,38 @@ std::string Engine::import_pending(const std::string &options_json)
         for (const ModelInstance *inst : obj->instances)
             added.insert(inst);
 
-    bool needs_arrange = !scene_was_empty || (!imp->is_project && added.size() > 1);
-    for (const ModelInstance *inst : added)
-        needs_arrange = needs_arrange || inst->print_volume_state != ModelInstancePVS_Inside;
-    if (!needs_arrange)
-        if (const std::optional<WipeTowerBox> tower = p->wipe_tower_box()) {
-            // the prime tower needs its place as well
-            const double gap = tower->brim + 2.;
-            const double x0 = bed.bbox.min.x() + tower->x - gap, y0 = bed.bbox.min.y() + tower->y - gap;
-            const double x1 = x0 + tower->width + 2. * gap, y1 = y0 + tower->depth + 2. * gap;
-            for (const ModelObject *obj : added_objects)
-                for (size_t i = 0; i < obj->instances.size(); ++i) {
-                    const BoundingBoxf3 box = obj->instance_bounding_box(i);
-                    if (box.min.x() < x1 && box.max.x() > x0 && box.min.y() < y1 && box.max.y() > y0)
-                        needs_arrange = true;
-                }
-        }
-    // A project made for another printer can have objects where this one needs the plate for itself, or where the
-    // nozzle of their filament does not reach: the slice would refuse them.
-    if (!needs_arrange && imp->is_project)
-        needs_arrange = !p->layout_fits();
-    if (needs_arrange) {
-        if (scene_was_empty)
+    // Whether the copies on a plate (all of them added now) need a new layout.
+    auto layout_needed = [&](int target, bool needs_arrange) {
+        for (const ModelInstance *inst : added)
+            if (p->lies_on(inst, target))
+                needs_arrange = needs_arrange || inst->print_volume_state != ModelInstancePVS_Inside;
+        if (!needs_arrange)
+            if (const std::optional<WipeTowerBox> tower = p->wipe_tower_box(target)) {
+                // the prime tower needs its place as well
+                const double gap = tower->brim + 2.;
+                const double x0 = bed.bbox.min.x() + tower->x - gap, y0 = bed.bbox.min.y() + tower->y - gap;
+                const double x1 = x0 + tower->width + 2. * gap, y1 = y0 + tower->depth + 2. * gap;
+                for (const ModelObject *obj : added_objects)
+                    for (size_t i = 0; i < obj->instances.size(); ++i) {
+                        if (!p->lies_on(obj->instances[i], target))
+                            continue;
+                        const BoundingBoxf3 box = obj->instance_bounding_box(i);
+                        if (box.min.x() < x1 && box.max.x() > x0 && box.min.y() < y1 && box.max.y() > y0)
+                            needs_arrange = true;
+                    }
+            }
+        // A project made for another printer can have objects where this one needs the plate for itself, or where the
+        // nozzle of their filament does not reach: the slice would refuse them.
+        if (!needs_arrange && imp->is_project)
+            needs_arrange = !p->layout_fits(false, target);
+        return needs_arrange;
+    };
+    if (as_plates) {
+        for (int target = first_plate; target < first_plate + file_plates; ++target)
+            if (layout_needed(target, false))
+                p->arrange_instances({}, nullptr, target);
+    } else if (layout_needed(p->current_plate, !plate_was_empty || (!imp->is_project && added.size() > 1))) {
+        if (plate_was_empty)
             p->arrange_instances({});
         else
             p->place_new_instances(added);
@@ -1251,6 +1500,12 @@ void Engine::clear_scene()
 {
     p->require_init();
     p->model.clear_objects();
+    // a new project: one plate without a name
+    p->plates.assign(1, PlateInfo());
+    p->current_plate = 0;
+    p->instance_plates.clear();
+    p->sliced_plate = -1;
+    p->range_changes.clear();
     p->place_wipe_tower();
 }
 
@@ -1326,12 +1581,28 @@ int Engine::set_instance_count(int object_index, int count)
     ModelObject *obj = p->object_at(object_index);
     count            = std::clamp(count, 1, 200);
     if (obj->instances.empty())
-        obj->add_instance();
-    while (int(obj->instances.size()) > count)
-        obj->delete_last_instance();
+        p->put_on_plate(obj->add_instance(), p->current_plate);
+    // Only the copies on the current plate count; those on other plates stay as they are.
+    auto on_plate = [&]() {
+        std::vector<size_t> out;
+        for (size_t i = 0; i < obj->instances.size(); ++i)
+            if (p->lies_on(obj->instances[i], p->current_plate))
+                out.push_back(i);
+        return out;
+    };
+    std::vector<size_t> here = on_plate();
+    while (int(here.size()) > count) {
+        obj->delete_instance(here.back());
+        here.pop_back();
+    }
+    // New copies are made from the first copy on the plate, or from the first one of the object.
+    const ModelInstance            *model_copy = obj->instances[here.empty() ? 0 : here.front()];
     std::set<const ModelInstance *> added;
-    while (int(obj->instances.size()) < count)
-        added.insert(obj->add_instance(*obj->instances.front()));
+    for (int k = int(here.size()); k < count; ++k) {
+        ModelInstance *inst = obj->add_instance(*model_copy);
+        p->put_on_plate(inst, p->current_plate);
+        added.insert(inst);
+    }
     obj->invalidate_bounding_box();
     if (!added.empty()) {
         // Copies that find no place on the plate are not kept.
@@ -1344,7 +1615,7 @@ int Engine::set_instance_count(int object_index, int count)
     }
     p->update_volume_state();
     p->place_wipe_tower();
-    return int(obj->instances.size());
+    return int(on_plate().size());
 }
 
 void Engine::set_instance_transform(int object_index, int instance_index, const double offset[3], const double rotation[3],

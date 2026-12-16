@@ -6,6 +6,7 @@ import java.util.Locale
 import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.sqrt
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1500,6 +1501,148 @@ class PrinterModelsTest {
             val h2d = slice(File(work, "out/warning-h2d.gcode.3mf"))
             assertTrue(h2d.printable)
             assertTrue(h2d.warningDetails.toString(), h2d.warningDetails.none { it.key == "not_support_traditional_timelapse" })
+        }
+    }
+
+    /** Heights of the layers of the last slice that lie above [from] and up to [to] mm, with the one below them first. */
+    private fun layerHeights(paths: ToolpathData, from: Double, to: Double): List<Double> {
+        val z = paths.layerZ.map { it.toDouble() }.sorted()
+        return z.zipWithNext().filter { (below, top) -> below >= from - 1e-3 && top <= to + 1e-3 }.map { (below, top) -> top - below }
+    }
+
+    @Test
+    fun heightRangesAreBroughtIntoTheLimitsOfTheNozzle() {
+        // made for the H2D with 0.4 mm nozzles: a cube with height ranges of 0.28, 0.24 and 0.12 mm layers
+        val project = File(work, "height-ranges.3mf")
+        TestProjects.onePlate(
+            project,
+            TestProjects.Printer(H2D, "Bambu Lab H2D", "0.4", 2, PROCESS_H2D, "0.2", 350.0, 320.0, 325.0),
+            listOf(TestProjects.Filament(PLA_H2D, "PLA", "#FF8000", 2)),
+            listOf(
+                TestProjects.Cube(
+                    "ranged", 20.0, 175.0, 160.0,
+                    ranges = listOf(TestProjects.Range(2.0, 6.0, 0.28), TestProjects.Range(8.0, 12.0, 0.24), TestProjects.Range(14.0, 18.0, 0.12)),
+                ),
+            ),
+        )
+        engine {
+            openFile(project)
+            var scene = importPending()
+            // the 0.4 mm nozzles print all of them as they are
+            assertEquals(emptyList<LayerRangeChange>(), scene.rangeChanges)
+            val coarse = slice(File(work, "out/ranges-04.gcode.3mf"))
+            assertTrue(coarse.errors.toString(), coarse.printable)
+            var paths = toolpaths()
+            assertTrue(layerHeights(paths, 2.3, 6.0).toString(), layerHeights(paths, 2.3, 6.0).any { abs(it - 0.28) < 0.005 })
+            assertTrue(layerHeights(paths, 8.3, 12.0).toString(), layerHeights(paths, 8.3, 12.0).any { abs(it - 0.24) < 0.005 })
+            releaseToolpaths()
+
+            // the printer allows 0.04 to 0.14 mm for 0.2 mm nozzles: a range of 0.28 mm would make the slice fail,
+            // one of 0.24 mm would print layers thicker than the nozzle
+            selectPrinter("Bambu Lab H2D 0.2 nozzle")
+            scene = scene()
+            val expected = listOf(
+                LayerRangeChange(0, "ranged", 2.0, 6.0, 0.28, 0.14),
+                LayerRangeChange(0, "ranged", 8.0, 12.0, 0.24, 0.14),
+            )
+            assertEquals(expected, scene.rangeChanges)
+            val fine = slice(File(work, "out/ranges-02.gcode.3mf"))
+            assertTrue(fine.errors.toString(), fine.printable)
+            paths = toolpaths()
+            for ((from, to) in listOf(2.3 to 6.0, 8.3 to 12.0)) {
+                val heights = layerHeights(paths, from, to)
+                assertTrue("$from..$to: $heights", heights.isNotEmpty() && heights.all { it <= 0.14 + 1e-3 } && heights.any { abs(it - 0.14) < 0.005 })
+            }
+            // the range of 0.12 mm stays
+            assertTrue(layerHeights(paths, 14.3, 18.0).toString(), layerHeights(paths, 14.3, 18.0).any { abs(it - 0.12) < 0.005 })
+            releaseToolpaths()
+
+            // the same when the project is opened with 0.2 mm nozzles
+            clearScene()
+            assertEquals(emptyList<LayerRangeChange>(), scene().rangeChanges)
+            openFile(project)
+            scene = importPending()
+            assertEquals(expected, scene.rangeChanges)
+            val opened = slice(File(work, "out/ranges-opened-02.gcode.3mf"))
+            assertTrue(opened.errors.toString(), opened.printable)
+            assertEquals(fine.layers, opened.layers)
+
+            // 0.8 mm nozzles print layers of 0.16 mm at least
+            clearScene()
+            selectPrinter(H2D)
+            openFile(project)
+            importPending()
+            selectPrinter("Bambu Lab H2D 0.8 nozzle")
+            assertEquals(listOf(LayerRangeChange(0, "ranged", 14.0, 18.0, 0.12, 0.16)), scene().rangeChanges)
+            assertTrue(slice(File(work, "out/ranges-08.gcode.3mf")).printable)
+        }
+    }
+
+    @Test
+    fun anObjectWhoseOutlineIsClearOfAnExcludedCornerKeepsItsPlace() {
+        // made for the X1 Carbon: a cube turned by 45 degrees near the front left corner that the printer needs for
+        // itself, and a cube in the middle
+        fun project(name: String, x: Double, y: Double) = File(work, name).also {
+            TestProjects.onePlate(
+                it,
+                TestProjects.Printer("Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab X1 Carbon", "0.4", 1, "0.20mm Standard @BBL X1C", "0.2", 256.0, 256.0, 250.0),
+                listOf(TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#FF8000")),
+                listOf(TestProjects.Cube("diamond", 20.0, x, y, rotation = 45.0), TestProjects.Cube("middle", 20.0, 128.0, 128.0)),
+            )
+        }
+        fun middleOf(instance: SceneInstance) = Point2((instance.min.x + instance.max.x) / 2, (instance.min.y + instance.max.y) / 2)
+        // The turned cube is a square with its corners 10 * sqrt(2) mm from its middle along the axes: it touches a
+        // rectangle where the nearest point of the rectangle is nearer than that (measured along the axes).
+        fun outlineOnExcludedPlace(bed: Bed, middle: Point2): Boolean = bed.exclude.chunked(4).any { corners ->
+            val x = middle.x.coerceIn(corners.minOf { it.x }, corners.maxOf { it.x })
+            val y = middle.y.coerceIn(corners.minOf { it.y }, corners.maxOf { it.y })
+            abs(middle.x - x) + abs(middle.y - y) < 10.0 * sqrt(2.0)
+        }
+        engine {
+            selectPrinter("Bambu Lab X1 Carbon 0.4 nozzle")
+            // its box reaches into the corner, its outline does not: the layout stays
+            openFile(project("x1c-turned-clear.3mf", 30.0, 40.0))
+            var scene = importPending()
+            assertTrue(scene.bed.exclude.isNotEmpty())
+            val clear = scene.objects[0].instances.single()
+            assertTrue("box x ${clear.min.x}..${clear.max.x}, y ${clear.min.y}..${clear.max.y}", onExcludedPlace(scene.bed, clear))
+            assertFalse(outlineOnExcludedPlace(scene.bed, middleOf(clear)))
+            assertNear("turned cube", Point2(30.0, 40.0), clear.offset, 1e-3)
+            assertNear("cube in the middle", Point2(128.0, 128.0), scene.objects[1].instances.single().offset, 1e-3)
+            val result = slice(File(work, "out/x1c-turned-clear.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+
+            // a little nearer the corner its outline reaches into it: the plate is arranged anew
+            clearScene()
+            openFile(project("x1c-turned-corner.3mf", 24.0, 33.0))
+            scene = importPending()
+            assertTrue(scene.allInside)
+            val moved = scene.objects[0].instances.single()
+            assertTrue("the turned cube lies at ${middleOf(moved)}", abs(moved.offset.x - 24.0) > 1.0 || abs(moved.offset.y - 33.0) > 1.0)
+            assertFalse("the turned cube lies at ${middleOf(moved)}", outlineOnExcludedPlace(scene.bed, middleOf(moved)))
+        }
+    }
+
+    @Test
+    fun theNozzlesOfAPrinterAreNamedAsBambuStudioNamesThem() {
+        engine {
+            val models = printerModels()
+            assertEquals(listOf("main", "auxiliary"), models.single { it.name == "Bambu Lab X2D" }.nozzleNames)
+            for (name in listOf("Bambu Lab H2D", "Bambu Lab H2D Pro", "Bambu Lab H2C"))
+                assertEquals(name, listOf("left", "right"), models.single { it.name == name }.nozzleNames)
+            for (model in models.filter { it.nozzleCount == 1 })
+                assertEquals(model.name, emptyList<String>(), model.nozzleNames)
+            assertEquals(emptyList<String>(), PrinterModel.parseList("""[{"name":"Bare"}]""").single().nozzleNames)
+
+            // PLA Aero goes through the main nozzle of the X2D only
+            selectPrinter("Bambu Lab X2D 0.4 nozzle")
+            val aero = preset("Bambu PLA Aero")
+            setFilaments(listOf(FilamentChoice(aero, "#FFFFFF", 2)))
+            addCube()
+            assertRefused("The auxiliary nozzle can not print Bambu PLA Aero.", File(work, "out/x2d-auxiliary-aero.gcode.3mf"))
+            setFilaments(listOf(FilamentChoice(aero, "#FFFFFF", 1)))
+            val result = slice(File(work, "out/x2d-main-aero.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
         }
     }
 }

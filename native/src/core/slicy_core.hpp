@@ -29,6 +29,8 @@ namespace slicy {
 //   "slicing"       the engine failed while slicing
 //   "export"        the print file could not be written
 //   "file"          a model file could not be read
+//   "too_many_plates" the project would get more plates than Bambu Studio allows (36)
+//   "last_plate"    the only plate of the project cannot be removed
 class Error : public std::runtime_error
 {
 public:
@@ -123,14 +125,18 @@ public:
     //  "nozzle_count": 1 | 2 (nozzles that filaments are assigned to),
     //  "nozzle_slots": [1] | [1, 6] | [9] (hotends that each of them can hold ready: more than one is a nozzle rack),
     //  "main_extruder": 1 | 2, "bed": {"width": 180, "depth": 180, "height": 180, "min": [0, 0]},
-    //  "structure": "corexy" | "i3", "bed_types": [keys], "default_bed_type": key}
+    //  "structure": "corexy" | "i3", "bed_types": [keys], "default_bed_type": key,
+    //  "nozzle_names": ["left", "right"] | ["main", "auxiliary"] | [] (what Bambu Studio calls the two nozzles of a
+    //  model with two, first nozzle first; the engine's messages name them so)}
     std::string printer_models_json() const;
     // Selects another printer preset. The project is taken along: the process preset of the same name (or else of the
     // same layer height), for every filament the preset of the same material, the changed settings that still apply,
     // the colours and the objects. Filaments of the main nozzle stay on the main nozzle. With another nozzle size the
-    // settings that depend on it (layer heights, line widths) are dropped from the process and from objects, parts
-    // and height ranges. Objects that are not on the new plate anymore, or not where their nozzles reach, are put
-    // back onto it (the layout is centred or, if that is not enough, arranged anew); what fits nowhere lies beside
+    // settings that depend on it (layer heights, line widths) are dropped from the process and from objects and
+    // parts; height ranges of objects keep their layer height where the new nozzles can print it, otherwise it is
+    // brought into the limits of the printer for them (the scene's "range_changes" lists what changed). Objects
+    // that are not on their plate anymore, or not where their nozzles reach, are put back onto it, plate by plate
+    // (the layout of the plate is centred or, if that is not enough, arranged anew); what fits nowhere lies beside
     // the plate, an object that is only too tall stays where it is. The result of the last slice is dropped.
     void select_printer(const std::string &preset_name);
     void select_process(const std::string &preset_name);
@@ -167,30 +173,48 @@ public:
 
     // --- scene ---------------------------------------------------------------------------
     // Reads an STL / 3MF / OBJ file and keeps it as the pending import. Returns a description:
-    // {"project": bool, "objects": 5, "plates": [{"index": 1, "name": "", "objects": 3}],
+    // {"project": bool, "objects": 5, "plates": [{"index": 1, "name": "", "objects": 3, "settings": [...]}],
     //  "filaments": [{"color": "#RRGGBB", "type": "PLA", "preset": "..."}],
     //  "settings": [{"key": "...", "label": "...", "value": "..."}], "unit_hint": "" | "m" | "in"}
+    // The plates of a project count from 1. Their "settings" are the settings that the plate of the file has for
+    // itself (bed type, print sequence, ...), in the form of "settings": the engine has them for the whole project
+    // only and does not take them over.
     std::string open_file(const std::string &path, const ProgressFn &progress = nullptr);
-    // Adds the pending import to the plate and returns the scene. Options (JSON object, all optional):
+    // Adds the pending import to the current plate and returns the scene. Options (JSON object, all optional):
     //   "plate":         0 = all objects, n > 0 = only the objects of that plate of a multi plate project
+    //   "keep_plates":   with "plate" 0: the plates of a project become plates of the scene, with their names and
+    //                    the objects where the author put them (default false: everything onto the current plate)
     //   "scale":         uniform scale factor for plain geometry files (unit conversion)
     //   "use_filaments": take over the filament list (colours, materials) of a project file (default true)
     //   "use_settings":  take over the model related process settings of a project file (default true)
-    // Filaments and settings are only taken over when the plate is empty. The objects of a project keep their layout
+    // Filaments and settings are only taken over when the scene is empty. The objects of a project keep their layout
     // where it suits the selected printer (on the plate, where their nozzles reach, clear of the places the printer
     // needs for itself), otherwise they are arranged anew. Objects of a project for another nozzle size lose their own
-    // layer heights and line widths.
+    // layer heights and line widths, and the layer height of a height range is brought into the limits of the nozzle
+    // (see select_printer()).
+    // With "keep_plates" the plates of the file replace the plates of an empty scene; otherwise they are added after
+    // the last plate (error, and nothing imported, if that would make more than 36 plates). The first of them becomes
+    // the current plate. A file without plates of its own (plain geometry, a 3MF of another program) goes onto the
+    // current plate as without the option.
     std::string import_pending(const std::string &options_json = "{}");
     void        discard_pending();
     // open_file() + import_pending()
     std::string add_model_file(const std::string &path, const ProgressFn &progress = nullptr);
+    // Removes all objects of all plates and leaves one empty plate.
     void        clear_scene();
-    // Objects on the plate with their transformations and sizes, plus bed information.
+    // Objects with their transformations and sizes, plus bed information. Objects of all plates are listed; every
+    // copy names its plate ("plate"), every object the plates it has copies on ("plates"), and the coordinates of a
+    // copy are those on its plate. "all_inside", "filaments_used" and "wipe_tower" are those of the current plate,
+    // "plates" and "current_plate" are those of plates_json(). "range_changes" lists the height ranges whose layer
+    // height the last change of the printer or the last import adapted to the nozzle:
+    // [{"object": index, "name", "min_z", "max_z", "from", "to"}].
     std::string scene_json() const;
     MeshData    object_mesh(int object_index) const;
+    // Removes the object with all its copies on all plates.
     void        remove_object(int object_index);
-    // Sets the number of copies of the object. New copies are put beside the objects that are on the plate; copies
-    // that find no place are dropped. Returns the resulting number of copies.
+    // Sets the number of copies of the object on the current plate (the object may have copies on other plates as
+    // well). New copies are put beside the objects that are on the plate; copies that find no place are dropped.
+    // Returns the resulting number of copies on the current plate.
     int set_instance_count(int object_index, int count);
     // offset in mm, rotation in radians (XYZ euler angles), scale factors.
     void set_instance_transform(int object_index, int instance_index, const double offset[3], const double rotation[3],
@@ -203,11 +227,46 @@ public:
     void drop_to_bed(int object_index);
     // Lays the object onto the face that is best suited for printing.
     void auto_orient(int object_index);
-    // Distributes all objects over the plate. Returns false if they do not all fit.
+    // Distributes the objects of the current plate over it. Returns false if they do not all fit.
     bool arrange();
 
+    // --- plates --------------------------------------------------------------------------
+    // Plates count from 0 here (the plates of a project file in open_file() / import_pending() count from 1).
+    // Every copy of an object lies on one plate; all functions above act on the current plate.
+    // {"current_plate": 0, "max_plates": 36, "plates": [{"index": 0, "name": "", "objects": 2, "instances": 3,
+    //  "filaments": [1, 2], "all_inside": true, "wipe_tower": {...} | null, "sliced": false, "summary": null}]}
+    // "objects" counts the objects with a copy on the plate, "instances" the copies. "sliced" is true for the plate
+    // that the last successful slice() was for, as long as nothing that the slice depends on has changed;
+    // "summary" is always null for now.
+    std::string plates_json() const;
+    // Adds an empty plate after the last one and makes it the current plate. Returns its index.
+    int add_plate();
+    // Removes a plate together with the copies on it; an object without copies left is removed. The plates after it
+    // move up. The last plate cannot be removed. The current plate stays the same plate; if that is the removed one,
+    // the plate before it (or the new first plate) becomes the current one.
+    void remove_plate(int plate);
+    void rename_plate(int plate, const std::string &name);
+    void select_plate(int plate);
+    // Moves a copy (instance_index >= 0) or all copies of an object (instance_index < 0) onto another plate
+    // (plate < 0: onto a new plate after the last one). There they get a free place like copies that are added;
+    // what fits nowhere lies beside that plate. The current plate stays the same. Returns the plate.
+    int move_to_plate(int object_index, int instance_index, int plate);
+    // Distributes the objects of all plates over the plates like Bambu Studio's "arrange all plates": the first plate
+    // is filled first, what does not fit goes on to the next plates, with new plates as needed (up to 36). Plates that
+    // are empty afterwards are removed, except the first one (the current plate then follows the rule of
+    // remove_plate(); otherwise it keeps its index). What fits on no plate lies beside its plate.
+    // Returns false if something fits on no plate.
+    bool arrange_all();
+    // Moves the copies that lie completely beside the current plate (those that found no place there, e.g. on an
+    // import) onto new plates after the last one, arranged as by arrange_all(). The current plate stays the same.
+    // Returns the number of new plates.
+    int move_outside_to_new_plates();
+    // A picture of the plate with the copies on it in the colours of their filaments: RGBA, 8 bit per channel, top
+    // row first. view 0: from the front at an angle, zoomed to the objects; 1: from above, the whole plate.
+    std::vector<uint8_t> plate_thumbnail(int plate, int width, int height, int view) const;
+
     // --- slicing -------------------------------------------------------------------------
-    // Slices the plate and writes a printer-ready .gcode.3mf to output_path.
+    // Slices the current plate and writes a printer-ready .gcode.3mf to output_path.
     // Returns a JSON summary (time, filament usage, warnings, errors ...). "printable" is false
     // if the result must not be sent to the printer ("errors" says why). "warning_details" holds the
     // warnings again as {"text", "key", "code"} with the slicer's key and the error code of the print

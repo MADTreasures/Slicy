@@ -46,6 +46,17 @@ internal object NativeEngine {
     @JvmStatic external fun nativeEngineVersion(): String
     @JvmStatic external fun nativePrinterModels(): String
     @JvmStatic external fun nativeSetNozzleCount(extruder: Int, count: Int)
+
+    // plates
+    @JvmStatic external fun nativePlates(): String
+    @JvmStatic external fun nativeAddPlate(): Int
+    @JvmStatic external fun nativeRemovePlate(plate: Int)
+    @JvmStatic external fun nativeRenamePlate(plate: Int, name: String)
+    @JvmStatic external fun nativeSelectPlate(plate: Int)
+    @JvmStatic external fun nativeMoveToPlate(objectIndex: Int, instanceIndex: Int, plate: Int): Int
+    @JvmStatic external fun nativeArrangeAll(): Boolean
+    @JvmStatic external fun nativeMoveOutsideToNewPlates(): Int
+    @JvmStatic external fun nativePlateThumbnail(plate: Int, width: Int, height: Int, view: Int): ByteArray
 }
 
 /**
@@ -65,6 +76,12 @@ class EngineException(val code: String, message: String) : RuntimeException(mess
         const val EXPORT = "export"
         const val FILE = "file"
         const val MEMORY = "memory"
+
+        /** a plate more than a project can have (36) */
+        const val TOO_MANY_PLATES = "too_many_plates"
+
+        /** the only plate of the project cannot be removed */
+        const val LAST_PLATE = "last_plate"
     }
 }
 

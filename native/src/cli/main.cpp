@@ -52,6 +52,16 @@ void usage()
         "  rotate <object> <axis 0-2> <degrees>\n"
         "  orient <object>                  automatic orientation\n"
         "  arrange                          distribute the objects on the plate\n"
+        "  plates                           plates of the project (JSON)\n"
+        "  plate-add                        add a plate after the last one and make it the current one\n"
+        "  plate-remove <plate>             remove a plate together with the copies on it\n"
+        "  plate-rename <plate> <name>\n"
+        "  plate-select <plate>             make a plate the current one\n"
+        "  plate-move <object> <instance|-1> <plate|-1>\n"
+        "                                   move a copy (-1: all copies) onto a plate (-1: a new one)\n"
+        "  arrange-all                      distribute the objects of all plates over the plates\n"
+        "  plates-outside                   move the copies beside the current plate onto new plates\n"
+        "  thumbnail <plate> <w> <h> <view> picture of a plate (view 0: iso, 1: top): size, covered pixels\n"
         "  slice <out.gcode.3mf>            slice and write the print file, print the summary\n"
         "  toolpaths                        statistics of the preview data of the last slice\n"
         "  cancel-after <percent>           cancel the next slice once it reaches the percentage\n");
@@ -258,6 +268,37 @@ int main(int argc, char **argv)
             } else if (cmd == "arrange") {
                 const bool fits = engine.arrange();
                 std::printf("{\"arranged\":%s}\n", fits ? "true" : "false");
+            } else if (cmd == "plates") {
+                std::printf("%s\n", engine.plates_json().c_str());
+            } else if (cmd == "plate-add") {
+                std::printf("{\"plate\":%d}\n", engine.add_plate());
+            } else if (cmd == "plate-remove") {
+                engine.remove_plate(args.next_int("plate"));
+            } else if (cmd == "plate-rename") {
+                const int plate = args.next_int("plate");
+                engine.rename_plate(plate, args.next("name"));
+            } else if (cmd == "plate-select") {
+                engine.select_plate(args.next_int("plate"));
+            } else if (cmd == "plate-move") {
+                const int object   = args.next_int("object");
+                const int instance = args.next_int("instance");
+                std::printf("{\"plate\":%d}\n", engine.move_to_plate(object, instance, args.next_int("plate")));
+            } else if (cmd == "arrange-all") {
+                const bool fits = engine.arrange_all();
+                std::printf("{\"arranged\":%s}\n", fits ? "true" : "false");
+            } else if (cmd == "plates-outside") {
+                std::printf("{\"new_plates\":%d}\n", engine.move_outside_to_new_plates());
+            } else if (cmd == "thumbnail") {
+                const int plate  = args.next_int("plate");
+                const int width  = args.next_int("width");
+                const int height = args.next_int("height");
+                const int view   = args.next_int("view");
+                const std::vector<uint8_t> rgba = engine.plate_thumbnail(plate, width, height, view);
+                size_t covered = 0;
+                for (size_t i = 3; i < rgba.size(); i += 4)
+                    if (rgba[i] != 0)
+                        ++covered;
+                std::printf("{\"width\":%d,\"height\":%d,\"bytes\":%zu,\"covered\":%zu}\n", width, height, rgba.size(), covered);
             } else if (cmd == "cancel-after") {
                 cancel_after = args.next_int("percent");
             } else if (cmd == "slice") {

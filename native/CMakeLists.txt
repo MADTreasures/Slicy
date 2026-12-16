@@ -155,6 +155,7 @@ target_link_libraries(libslic3r slicy_support)
 add_library(slicy_core STATIC
     src/core/slicy_core.hpp
     src/core/engine_impl.hpp
+    src/core/engine_plates.cpp
     src/core/engine_presets.cpp
     src/core/engine_scene.cpp
     src/core/engine_slice.cpp
