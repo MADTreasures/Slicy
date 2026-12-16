@@ -15,7 +15,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${SLICY_WORK_DIR:-$ROOT/.work}"
-BUILD="$WORK/build/host"
+BUILD="${SLICY_BUILD_DIR:-$WORK/build/host}"
 JOBS="${JOBS:-$(nproc)}"
 
 if [ ! -d "$WORK/src/BambuStudio/src/libslic3r" ]; then
@@ -28,8 +28,12 @@ if command -v ccache > /dev/null 2>&1; then
     LAUNCHER=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 fi
 
+# SLICY_WORK_DIR selects the directory with the sources and dependencies (default native/.work),
+# SLICY_BUILD_DIR the build directory (default $SLICY_WORK_DIR/build/host); together they let a second
+# checkout build against the same sources without touching this one's build.
 # SLICY_BUILD_JNI also builds the bridge to Java as $BUILD/libslicy.so (needs a JDK); the tests
 # of the Gradle module "engine" use it:  ./gradlew :engine:test -PslicyHostLib=$BUILD
-cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSLICY_BUILD_JNI=ON "${LAUNCHER[@]}"
+cmake -S "$ROOT" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSLICY_BUILD_JNI=ON \
+    -DSLICY_BBS_DIR="$WORK/src/BambuStudio" "${LAUNCHER[@]}"
 cmake --build "$BUILD" -j "$JOBS" --target slicy_cli slicy
 echo "Built $BUILD/slicy_cli and $BUILD/libslicy.so"
