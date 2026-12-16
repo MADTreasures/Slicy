@@ -263,7 +263,9 @@ struct Engine::Impl
     void erase_plate(int plate);
     // Distributes copies over bins of the size of a plate like Bambu Studio's arrangement of all plates: the first
     // bin is filled first, what does not fit there goes on to the next one. A copy that gets a place is moved there;
-    // the result holds its bin, or -1 if it fits nowhere (that copy is not moved).
+    // the result holds its bin, -1 if it fits nowhere or NO_FOOTPRINT if it has no outline to place (as in
+    // arrange_instances(), such a copy is left alone). Copies without a bin are not moved.
+    static constexpr int NO_FOOTPRINT = -2;
     std::vector<int> pack_into_plates(const std::vector<Slic3r::ModelInstance *> &copies, int max_bins);
     // The "plates" list of the scene.
     json plates_list() const;

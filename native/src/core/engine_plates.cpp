@@ -358,7 +358,7 @@ bool Engine::arrange_all()
     for (size_t i = 0; i < copies.size(); ++i) {
         if (bins[i] >= 0) {
             p->put_on_plate(copies[i], bins[i]);
-        } else {
+        } else if (bins[i] != Engine::Impl::NO_FOOTPRINT) {
             all_fit = false;
             unplaced[was_on[i]].push_back(copies[i]);
         }

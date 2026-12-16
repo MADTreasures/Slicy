@@ -763,8 +763,10 @@ std::vector<int> Engine::Impl::pack_into_plates(const std::vector<ModelInstance 
     std::vector<size_t> owners; // index in `copies` of each selected item
     for (size_t i = 0; i < copies.size(); ++i) {
         ArrangePolygon ap = get_instance_arrange_poly(copies[i], cfg);
-        if (ap.poly.contour.size() < 3)
-            continue; // degenerate footprint, nothing to place
+        if (ap.poly.contour.size() < 3) {
+            bins[i] = NO_FOOTPRINT; // degenerate footprint, nothing to place
+            continue;
+        }
         ap.itemid  = int(selected.size());
         ap.bed_idx = 0; // (the arranger takes items of bin -1 for ones that fit nowhere and skips them)
         selected.emplace_back(std::move(ap));
