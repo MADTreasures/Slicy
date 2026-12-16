@@ -13,6 +13,23 @@ document is in German.*
 > Gefahr: vor jedem Druck die Vorschau prüfen und einen laufenden Drucker nicht
 > unbeaufsichtigt lassen.
 
+## Neu in Version 2.0.0
+
+- **Neues Aussehen** nach dem Vorbild des Referenzbilds: dunkles Design mit Neon-Akzenten,
+  vier Bereiche (Drucker, Dateien, Verlauf, Profil) und ein Dashboard mit großer Prozentanzeige,
+  Fortschrittsbalken, Schicht, Temperaturen und Lüfter.
+- **Erklärungen hinter ⓘ:** Alle Erklärungen und Bedienungshinweise öffnen sich erst beim
+  Antippen des Info-Symbols. Automatische Tests gehen alle Bildschirme in Deutsch und Englisch
+  durch und prüfen das.
+- **Verlauf** aller gesendeten Aufträge mit Bild der Druckplatte, Ergebnis und „Erneut senden“.
+- **3D-Darstellung** der Druckplatte im Neon-Look.
+- Unter der Oberfläche schon enthalten, in der App aber noch nicht bedienbar (siehe „Grenzen“):
+  die Engine kennt alle 16 Druckermodelle von Bambu Lab, mehrere Druckplatten pro Projekt
+  (slicen und gemeinsam exportieren) und die Mal-Werkzeuge für Farben, Stützen und Naht; der
+  Netzwerkteil spricht mit allen Druckerfamilien und kann das Kamerabild empfangen.
+- Behoben: Projekte mit eingeschalteter Verklumpungserkennung ließen sich auf H2D, H2D Pro,
+  H2S, H2C und P2S nicht slicen.
+
 ## Was die App kann
 
 - **Dateien öffnen:** STL, 3MF (auch Projekte aus Bambu Studio samt Filamenten und
@@ -37,6 +54,11 @@ document is in German.*
   Filament verwendet wird und ob der Drucker Bett, Fluss und Düsenversatz vermisst.
 - **Druckdatei speichern:** statt zu senden, lässt sich die fertige Datei auch ablegen,
   zum Beispiel für einen USB-Stick.
+- **Verlauf:** Jeder Auftrag, den die App an einen Drucker gesendet und dort gestartet hat,
+  steht im Verlauf – nach Tagen geordnet, mit dem Bild der Druckplatte, Drucker, Zeit,
+  Schätzung und wie er ausging (gesendet, druckt, fertig, fehlgeschlagen, abgebrochen oder
+  unbekannt). Von dort lässt er sich erneut senden, solange die Druckdatei noch aufbewahrt
+  ist und der Drucker zum Modell der Datei passt.
 
 ## Installieren
 
@@ -86,6 +108,8 @@ dem Gerät vertraut werden soll; danach warnt sie, falls es sich ändert.
   aus dem Quelltext von Bambu Studio, reiner Text, den die App nicht verwendet.)
 - Der Zugangscode des Druckers wird mit einem Schlüssel aus dem Android-Keystore
   verschlüsselt gespeichert. Die Daten der App sind vom Android-Backup ausgenommen.
+- Der Verlauf liegt im privaten Speicher der App und ist wie alle Daten der App vom
+  Android-Backup ausgenommen. Er verlässt das Telefon nicht.
 - Android verlangt die Berechtigung „Internet“ für jede Netzwerkverbindung, auch im
   Heimnetz; für etwas anderes nutzt die App sie nicht. Die übrigen Berechtigungen:
   WLAN-Zustand und Multicast (Druckersuche), Geräte im lokalen Netzwerk (ab Android 17
@@ -94,18 +118,92 @@ dem Gerät vertraut werden soll; danach warnt sie, falls es sich ändert.
 
 ## Grenzen
 
-- Nur der **H2D**: Profile anderer Drucker sind nicht enthalten, und an andere Modelle
-  sendet die App nicht. Laser- und Schneidmodul werden nicht unterstützt.
-- Eine Druckplatte pro Auftrag. Bei 3MF-Projekten mit mehreren Platten wird beim Öffnen
-  gewählt, welche Platte geladen wird – oder alle zusammen auf eine.
-- Keine Werkzeuge zum Bemalen (Farben, Stützen, Naht), Schneiden oder für Modifier. Was
-  ein Bambu-Studio-Projekt davon enthält, übernimmt die Engine, soweit sie es aus der
-  Datei liest; bearbeiten lässt es sich in der App nicht.
-- Keine STEP-Dateien.
-- Vom Drucker zeigt die App den Status und steuert Pause, Fortsetzen und Abbrechen.
-  Kamera, Achsen bewegen oder Temperaturen von Hand setzen gehören nicht dazu.
+- **In der App nur der H2D:** Die Engine enthält die Profile aller 16 Modelle und der
+  Netzwerkteil kennt alle Druckerfamilien, aber die Auswahl eines anderen Modells in der App
+  fehlt noch. Laser- und Schneidmodul werden nicht unterstützt.
+- **Eine Druckplatte pro Auftrag in der App.** Die Engine kann mehrere Platten verwalten,
+  slicen und gemeinsam exportieren; die Bedienung dafür fehlt noch. Bei 3MF-Projekten mit
+  mehreren Platten wird beim Öffnen gewählt, welche Platte geladen wird – oder alle zusammen
+  auf eine.
+- **Keine Mal-Werkzeuge in der App.** Die Engine kann Farben, Stützen und Naht malen (mit
+  Füllwerkzeugen); die Bedienung dafür fehlt noch. Was ein Bambu-Studio-Projekt an Bemalung
+  enthält, wird gedruckt. Schneiden und Modifier gibt es nicht.
+- **Keine STEP-Dateien:** Die Bibliothek zum Lesen von STEP ist gebaut, aber noch nicht in
+  die App eingebunden.
+- **Kein Kamerabild und keine 3D-Live-Ansicht im Dashboard:** Der Netzwerkteil kann das
+  Kamerabild empfangen, und die 3D-Ansicht des Druckfortschritts ist gebaut; im Dashboard
+  steht vorerst das Bild der Druckplatte. Achsen bewegen oder Temperaturen von Hand setzen
+  gehören nicht dazu.
 - Slicen braucht Arbeitsspeicher und Zeit: Sehr große oder sehr fein aufgelöste Modelle
   können ein Telefon überfordern.
+
+## Der Verlauf
+
+Was die App aufbewahrt (`app/.../core/history/JobStore.kt`):
+
+- die **neuesten 200 Aufträge** mit ihren Angaben und dem Bild der Druckplatte
+  (`Metadata/plate_<n>.png` aus der Druckdatei, höchstens 1 MB);
+- die **Druckdateien** der neuesten Aufträge, damit sie erneut gesendet werden können:
+  höchstens **5 Dateien und zusammen höchstens 500 MB**;
+- die **3D-Daten** der Druckplatte (Schnappschuss für die 3D-Ansicht) der neuesten
+  Aufträge, zusammen höchstens **300 MB**.
+
+Gezählt wird vom neuesten Auftrag an. Passt eine Datei nicht mehr hinein, fallen sie und die
+Dateien aller älteren Aufträge weg; der Auftrag selbst bleibt im Verlauf, und seine Seite
+zeigt, dass die Druckdatei oder die 3D-Daten nicht mehr da sind (dann steht das Bild der
+Druckplatte für die 3D-Ansicht). Beim erneuten Senden übernimmt der neue Auftrag Bild und
+3D-Daten des alten. Die Druckdatei wird schon beim Senden gesichert (die App legt sie neben den
+Auftrag, solange sie hochgeladen wird) und wieder verworfen, wenn der Drucker den Druck nicht
+startet. Auf dem Telefon ist die gesicherte Druckdatei in aller Regel eine Kopie (Android lässt
+Apps keine harten Links anlegen) und belegt ihren Platz noch einmal; jede Datei zählt bei ihrem
+Auftrag mit.
+
+Ablage im privaten Speicher der App (`files/history/`), ein Verzeichnis pro Auftrag:
+
+| Datei | Inhalt |
+| --- | --- |
+| `<id>/job.json` | die Angaben zum Auftrag (JSON, `"format": 1`) |
+| `<id>/thumbnail.png` | das Bild der Druckplatte aus der Druckdatei |
+| `<id>/print.gcode.3mf` | die Druckdatei zum erneuten Senden |
+| `<id>/scene.bin` | der Schnappschuss der Druckplatte (Binärformat „SLSN“, Version 1) |
+
+Die `<id>` beginnt mit der Sendezeit in Millisekunden (13 Stellen), dann eine Zufallszahl.
+Ein neuer Auftrag entsteht in `.new-<id>/` und wird erst umbenannt, wenn er vollständig ist;
+alle seine Dateien sind dann auf den Speicher geschrieben (`fsync`). `job.json` wird neben die
+alte Datei geschrieben und darübergeschoben; was gelöscht wird, heißt zuerst `.gone-<id>/`. Ein
+Absturz hinterlässt so den alten oder den neuen Stand; solche Reste räumt die App beim nächsten
+Start weg. `job.json` nennt die Größe des Schnappschusses: Hat `scene.bin` eine andere Größe
+oder nicht den Kopf eines Schnappschusses, gilt er als nicht vorhanden („Keine 3D-Daten“).
+Einträge, deren `job.json` die App nicht lesen kann (beschädigt oder von einer neueren
+Version der App), überspringt sie und lässt sie mit ihren Dateien liegen; sie zählen nicht zu
+den Grenzen, und erst „Verlauf leeren“ entfernt sie.
+
+Wie ein Auftrag ausging, erfährt die App nur aus den Meldungen des Druckers, solange sie mit
+ihm verbunden ist – sie fragt im Hintergrund nichts ab
+(`app/.../core/history/JobTracker.kt`):
+
+- Eine Meldung gehört zu einem Auftrag, wenn sie vom selben Drucker (Seriennummer) kommt und
+  entweder die Auftragsnummer nennt, unter der die App den Druck gestartet hat, oder den Namen
+  des Auftrags bzw. seiner Datei, solange der Auftrag noch laufen kann (höchstens doppelte
+  geschätzte Druckzeit plus 24 Stunden nach dem Senden). Hat der Drucker die Nummer des
+  Auftrags schon einmal genannt, ist eine Meldung mit einer anderen Nummer ein anderer
+  Auftrag, auch wenn er gleich heißt.
+- Verfolgt wird je Drucker nur der neueste offene Auftrag; ein neu gesendeter Auftrag macht
+  die älteren offenen Aufträge dieses Druckers „unbekannt“. In den ersten 5 Minuten nach dem
+  Senden zählen Meldungen über andere Aufträge oder einen leeren Drucker noch nicht.
+- **Fertig**, wenn der Drucker das Ende des Auftrags meldet – auch wenn die App das erst nach
+  dem Verbinden sieht: das Ende ist eindeutig.
+- **Abgebrochen**, wenn der Drucker einen Abbruch meldet (Fehlercode `0300400C` oder
+  `0500400E` im Auftrag oder, mit der Meldung des Endes, in der Liste seiner Meldungen) oder
+  wenn die App den Auftrag kurz zuvor selbst gestoppt hat. Gestoppt zählt nur, wenn die App
+  verbunden war und der Drucker diesen Auftrag gerade druckte. Kommt der Abbruch-Code bis zu
+  einer Minute nach der Meldung „fehlgeschlagen“, wird der Auftrag noch „abgebrochen“.
+- **Fehlgeschlagen**, wenn der Drucker einen anderen Fehlercode nennt, oder wenn die App den
+  Auftrag auf dieser Verbindung drucken und dann scheitern sah.
+- **Unbekannt**, wenn der Drucker das Scheitern ohne Fehlercode erst meldet, nachdem die App
+  (wieder) verbunden ist – ein Abbruch am Drucker sieht dann genauso aus wie ein Fehler –,
+  wenn der Drucker inzwischen einen anderen Auftrag hat oder leer ist, oder wenn der Auftrag
+  nicht mehr laufen kann (auch während die App offen ist).
 
 ## Stand der Prüfung
 
