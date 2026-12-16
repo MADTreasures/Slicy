@@ -6,11 +6,13 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <locale>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -384,10 +386,22 @@ struct Engine::Impl
         // The same with the objects of all plates, so that the file can be opened as a project again.
         PlatesWithModel,
     };
-    // Writes a print file with the valid slices of the given plates (ascending, each sliced and printable).
-    // `progress` gets 0..100.
-    void write_print_file(const std::string &output_path, const std::vector<int> &plates, PrintFileLayout layout, const ProgressFn &progress);
+    // Writes a print file with the slices of the given plates (by plate; each a slice that succeeded). The callers
+    // check that the slices are valid: slice() writes its file before the objects are back as they were before it
+    // (see slice_plate()). `progress` gets 0..100.
+    void write_print_file(const std::string &output_path, const std::map<int, std::shared_ptr<PlateSlice>> &slices, PrintFileLayout layout,
+                          const ProgressFn &progress);
 };
+
+// A number as Bambu Studio writes it ("0.4"), whatever the locale of the process. False if the text does not start
+// with one.
+inline bool parse_number(const std::string &text, double &value)
+{
+    std::istringstream in(text);
+    in.imbue(std::locale::classic());
+    in >> value;
+    return !in.fail();
+}
 
 // Tool paths for the layer preview from the moves that Bambu Studio's G-code processor found. `check_cancel` is
 // called now and then and may throw.

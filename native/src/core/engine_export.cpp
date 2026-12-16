@@ -87,33 +87,29 @@ json nozzle_info_json(const MultiNozzleUtils::NozzleInfo &nozzle)
 
 } // namespace
 
-void Engine::Impl::write_print_file(const std::string &output_path, const std::vector<int> &plates_to_write, PrintFileLayout layout,
-                                    const ProgressFn &progress)
+void Engine::Impl::write_print_file(const std::string &output_path, const std::map<int, std::shared_ptr<PlateSlice>> &slices,
+                                    PrintFileLayout layout, const ProgressFn &progress)
 {
-    if (plates_to_write.empty())
+    if (slices.empty())
         throw Error("No plate to write.", "not_sliced");
     const bool one_plate = layout == PrintFileLayout::OnePlate;
-    if (one_plate && plates_to_write.size() != 1)
+    if (one_plate && slices.size() != 1)
         throw Error("A print file of one plate holds one plate.");
 
     // --- the slices ---
-    const std::uint64_t                      config_part = config_fingerprint();
-    std::map<int, std::shared_ptr<PlateSlice>> slices;
-    for (int plate : plates_to_write) {
+    for (const auto &[plate, slice] : slices) {
         require_plate(plate);
-        std::shared_ptr<PlateSlice> slice = slice_of(plate, config_part);
         if (!slice || !slice->sliced() || !slice->record)
             throw Error(plate_text(translate("Plate %d") , plate + 1) + ": not sliced.", "not_sliced");
         boost::system::error_code ec;
         if (!fs::exists(slice->gcode_path, ec))
             throw Error(plate_text(translate("Plate %d"), plate + 1) + ": the G-code of the slice is gone.", "export");
-        slices[plate] = std::move(slice);
     }
 
     // --- configuration that is stored in the file ---
     DynamicPrintConfig cfg = print_file_config();
     if (one_plate)
-        use_tower_of_plate(cfg, plates_to_write.front());
+        use_tower_of_plate(cfg, slices.begin()->first);
     std::vector<std::string> colors;
     if (const auto *opt = cfg.option<ConfigOptionStrings>("filament_colour"))
         colors = opt->values;
@@ -142,7 +138,7 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::v
     int done = 0;
 
     for (int k = 0; k < entries; ++k) {
-        const int  plate = one_plate ? plates_to_write.front() : k;
+        const int  plate = one_plate ? slices.begin()->first : k;
         const auto slice = slices.find(plate);
         PlateData *data  = slice != slices.end() ? new PlateData(*slice->second->record) : new PlateData();
         list.push_back(data);
@@ -262,9 +258,9 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::v
         params.strategy = SaveStrategy::Silence | SaveStrategy::SkipModel | SaveStrategy::WithGcode | SaveStrategy::SkipAuxiliary | SaveStrategy::Zip64;
         break;
     case PrintFileLayout::Plates:
-        // as Bambu Studio exports the sliced plates of a project
-        params.strategy = SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel | SaveStrategy::SkipAuxiliary |
-                          SaveStrategy::Zip64;
+        // The same: the file of the only plate of a project is the one that slice() writes. (Bambu Studio's menu
+        // "Export all sliced file" adds SplitModel, which without objects only declares a namespace in 3dmodel.model.)
+        params.strategy = SaveStrategy::Silence | SaveStrategy::SkipModel | SaveStrategy::WithGcode | SaveStrategy::SkipAuxiliary | SaveStrategy::Zip64;
         break;
     case PrintFileLayout::PlatesWithModel:
         // as Bambu Studio writes a print file together with the objects
@@ -309,8 +305,9 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
     if (!options.is_object())
         throw Error("Invalid export options");
 
-    const std::uint64_t config_part = d.config_fingerprint();
-    std::vector<int>    plates;
+    const std::uint64_t                        config_part = d.config_fingerprint();
+    std::vector<int>                           plates;
+    std::map<int, std::shared_ptr<PlateSlice>> slices;
     if (options.contains("plates") && !options["plates"].is_null()) {
         if (!options["plates"].is_array())
             throw Error("Invalid export options");
@@ -338,19 +335,22 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
                     why = ": " + errors->front().get<std::string>();
                 throw Error(plate_text(translate("Plate %d"), plate + 1) + why, "validation");
             }
+            slices[plate] = slice;
         }
     } else {
         // all plates whose slice is valid and printable
         for (int plate = 0; plate < d.plate_count(); ++plate)
-            if (const std::shared_ptr<PlateSlice> slice = d.slice_of(plate, config_part); slice && slice->printable())
+            if (const std::shared_ptr<PlateSlice> slice = d.slice_of(plate, config_part); slice && slice->printable()) {
                 plates.push_back(plate);
+                slices[plate] = slice;
+            }
         if (plates.empty())
             throw Error("No plate has been sliced.", "not_sliced");
     }
     const bool with_model = options.value("with_model", false);
 
     Impl::CancelableCall call(d);
-    d.write_print_file(output_path, plates, with_model ? Impl::PrintFileLayout::PlatesWithModel : Impl::PrintFileLayout::Plates, progress);
+    d.write_print_file(output_path, slices, with_model ? Impl::PrintFileLayout::PlatesWithModel : Impl::PrintFileLayout::Plates, progress);
 
     json out;
     out["output"] = output_path;
@@ -419,7 +419,8 @@ std::string Engine::read_print_file(const std::string &path) const
         item["has_gcode"]   = has_gcode;
         item["md5_matches"] = md5_matches;
         item["prediction_s"] = plate->gcode_prediction.empty() ? json() : json(std::atoi(plate->gcode_prediction.c_str()));
-        item["weight_g"]     = plate->gcode_weight.empty() ? json() : json(std::atof(plate->gcode_weight.c_str()));
+        double weight        = 0.;
+        item["weight_g"]     = parse_number(plate->gcode_weight, weight) ? json(weight) : json();
         item["printer_model_id"] = plate->printer_model_id;
         json filaments           = json::array();
         for (const FilamentInfo &info : plate->slice_filaments_info)

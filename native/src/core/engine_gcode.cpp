@@ -108,11 +108,10 @@ std::vector<double> split_numbers(const std::string &text)
         const size_t end  = std::min(text.find(',', start), text.size());
         const std::string item = trim(text.substr(start, end - start));
         if (!item.empty()) {
-            try {
-                out.push_back(std::stod(item));
-            } catch (const std::exception &) {
+            double value = 0.;
+            if (!parse_number(item, value))
                 return {};
-            }
+            out.push_back(value);
         }
         start = end + 1;
     }
@@ -144,9 +143,14 @@ void build_toolpaths(const std::vector<GCodeProcessorResult::MoveVertex> &moves,
         return;
 
     size_t extrusions = 0;
+    // The G-code of another program has none of the layer marks that give the nominal print height: its layers
+    // follow the height of the extrusions then, as in Bambu Studio's preview.
+    bool nominal_heights = false;
     for (const GCodeProcessorResult::MoveVertex &move : moves)
-        if (move.type == EMoveType::Extrude)
+        if (move.type == EMoveType::Extrude) {
             ++extrusions;
+            nominal_heights = nominal_heights || move.print_z > 0.f;
+        }
     tp.positions.reserve((extrusions + extrusions / 4) * 3);
     tp.roles.reserve(extrusions + extrusions / 4);
     tp.filaments.reserve(extrusions + extrusions / 4);
@@ -186,12 +190,13 @@ void build_toolpaths(const std::vector<GCodeProcessorResult::MoveVertex> &moves,
         }
         // A new layer starts whenever the nominal print height changes. Extrusions of the start
         // sequence (before the first layer) are shown together with the first layer.
-        if (curr.print_z > 0.f && (!have_layer || std::abs(curr.print_z - layer_z) > 1e-4f)) {
+        const float z = nominal_heights ? curr.print_z : curr.position.z();
+        if (z > 0.f && (!have_layer || std::abs(z - layer_z) > 1e-4f)) {
             end_strip();
             if (have_layer)
                 tp.layer_index_end.push_back(int32_t(tp.indices.size()));
-            tp.layer_z.push_back(curr.print_z);
-            layer_z    = curr.print_z;
+            tp.layer_z.push_back(z);
+            layer_z    = z;
             have_layer = true;
         }
         const uint8_t role     = uint8_t(curr.extrusion_role);

@@ -294,7 +294,7 @@ class EngineSession internal constructor() {
      * Writes one print file (.gcode.3mf) with the slices of several plates, the way Bambu Studio exports the sliced
      * plates of a project: plate p is plate p + 1 of the file ([PlateExport.gcodeEntry]), and a printer prints it when it
      * is asked for that entry. Every plate of the project is listed in the file; G-code, checksum, pictures and slice
-     * information are there for the plates written.
+     * information are there for the plates written. For the only plate of a project the file is the one [slice] writes.
      * @param plates 0-based plates; each must have a valid printable slice: [EngineException.NOT_SLICED] if it has no
      * valid result, the code of [ScenePlate.sliceError] if its last slice failed, [EngineException.VALIDATION] if the
      * result must not be printed. null: every plate that has a valid printable slice ([EngineException.NOT_SLICED] if

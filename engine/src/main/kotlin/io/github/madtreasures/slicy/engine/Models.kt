@@ -845,10 +845,12 @@ data class NozzleGrouping(
 
     companion object {
         internal fun parse(o: JsonObject): NozzleGrouping {
-            val byFilament = o.obj("nozzles_by_filament")?.entries?.mapNotNull { (key, value) ->
-                val filament = key.toIntOrNull() ?: return@mapNotNull null
-                filament to ((value as? JsonArray)?.filterIsInstance<JsonObject>()?.map(SliceNozzle::parse) ?: emptyList())
-            }?.sortedBy { it.first }?.toMap() ?: emptyMap()
+            val byFilament = buildList<Pair<Int, List<SliceNozzle>>> {
+                o.obj("nozzles_by_filament")?.forEach { (key, value) ->
+                    val filament = key.toIntOrNull() ?: return@forEach
+                    add(filament to ((value as? JsonArray)?.filterIsInstance<JsonObject>()?.map(SliceNozzle::parse) ?: emptyList()))
+                }
+            }.sortedBy { it.first }.toMap()
             return NozzleGrouping(
                 usedLogicNozzles = o.objects("used_logic_nozzles").map(SliceNozzle::parse),
                 nozzlesByFilament = byFilament,

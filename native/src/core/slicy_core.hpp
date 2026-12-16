@@ -316,7 +316,8 @@ public:
     // Writes one .gcode.3mf with the slices of several plates, each under its own number (Metadata/plate_N.gcode with
     // plate N = index + 1), the way Bambu Studio exports the sliced plates of a project: every plate of the project
     // is listed, slice information, G-code, MD5 and pictures are there for the written plates. A printer prints
-    // plate N of such a file when it is asked for Metadata/plate_N.gcode. Options (JSON object, all optional):
+    // plate N of such a file when it is asked for Metadata/plate_N.gcode. For the only plate of a project the file
+    // is the one that slice() writes. Options (JSON object, all optional):
     //   "plates":     0-based plates to write; each must have a valid printable slice: "not_sliced" if it has no
     //                 valid result, the code of the failed slice ("validation", ...) if its last slice failed,
     //                 "validation" if the result must not be printed. Default: every plate with a valid printable

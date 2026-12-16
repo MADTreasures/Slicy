@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.concurrent.thread
@@ -248,6 +249,13 @@ class PlateSlicingTest {
             // the slice of a plate does not depend on its number: its G-code is still there
             loadPlateToolpaths(0)
             assertEquals(175, toolpaths().layerCount)
+            // two plates now, one of them failing: both results are still valid and are not made again
+            val two = sliceAll()
+            assertEquals(listOf(0, 1), two.plates.map { it.plate })
+            assertEquals(listOf(0), two.printable)
+            assertEquals(plates.plates[0].summary, two.plates[0].summary)
+            assertEquals(plates.plates[1].sliceError, two.plates[1].error)
+            assertNull(two.plates[1].summary)
 
             // a change of the configuration drops every result, also the failed ones
             setSetting(EngineSession.SCOPE_PROCESS, "wall_loops", "3")
@@ -277,18 +285,47 @@ class PlateSlicingTest {
                 assertNull(zip.getEntry("Metadata/plate_2.gcode"))
                 assertEquals("175", zip.gcodeHeader("Metadata/plate_1.gcode")["total layer number"])
             }
-            // without a file name the plate is sliced all the same
+            // the other plate is plate 1 of its own file as well
             selectPlate(0)
-            val unwritten = slice(File(""))
-            assertEquals("", unwritten.output)
+            val first = File(work, "out/first-plate.gcode.3mf")
+            assertTrue(slice(first).printable)
             assertEquals(listOf(true, true), sliced(plates()))
+            assertEquals(0, plates().toolpathsPlate)
+            ZipFile(first).use { zip -> assertEquals("100", zip.gcodeHeader("Metadata/plate_1.gcode")["total layer number"]) }
+        }
+    }
+
+    @Test
+    fun aPlateWhoseHeightRangesAreFittedForTheSliceKeepsItsResult() {
+        // a height range without a layer height of its own gets one for the slice; the object keeps the range as it is
+        val project = File(work, "ranges.3mf")
+        TestProjects.onePlate(
+            project,
+            TestProjects.Printer(H2D, "Bambu Lab H2D", "0.4", 2, "0.20mm Standard @BBL H2D", "0.2", 350.0, 320.0, 325.0),
+            listOf(TestProjects.Filament(PLA, "PLA", "#FF8000", 2)),
+            listOf(TestProjects.Cube("ranged", 20.0, 175.0, 160.0, ranges = listOf(TestProjects.Range(8.0, 12.0, null, options = mapOf("wall_loops" to "4"))))),
+        )
+        engine {
+            openFile(project)
+            importPending()
+            val result = slice(File(work, "out/ranges.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            // the result is valid afterwards: it is written again, its tool paths are read again, it is not made again
+            assertEquals(listOf(true), sliced(plates()))
+            assertEquals(listOf(0), exportPlates(File(work, "out/ranges-export.gcode.3mf")).plates)
+            releaseToolpaths()
+            loadPlateToolpaths(0)
+            assertEquals(result.layers, toolpaths().layerCount)
+            val messages = CopyOnWriteArrayList<String>()
+            assertEquals(listOf(0), sliceAll { _, message -> messages.add(message) }.printable)
+            assertTrue(messages.toString(), messages.none { ": " in it })
         }
     }
 
     @Test
     fun slicingAllPlatesCanBeCanceled() {
         val secondPlate = CountDownLatch(1)
-        val canceledAt = longArrayOf(0)
+        val canceledAt = AtomicLong()
         engine {
             // two plates with an object large enough to take a while
             add("cube20.stl", ImportOptions(scale = 4.0))
@@ -296,9 +333,9 @@ class PlateSlicingTest {
             add("cube20.stl", ImportOptions(scale = 4.0))
             selectPlate(0)
         }
-        val canceller = thread {
+        val canceller = thread(isDaemon = true) {
             if (secondPlate.await(120, TimeUnit.SECONDS)) {
-                canceledAt[0] = System.nanoTime()
+                canceledAt.set(System.nanoTime())
                 SlicerEngine.cancel()
             }
         }
@@ -308,7 +345,8 @@ class PlateSlicingTest {
         } catch (e: EngineException) {
             assertEquals(EngineException.CANCELED, e.code)
         }
-        val stopped = (System.nanoTime() - canceledAt[0]) / 1_000_000
+        val stopped = (System.nanoTime() - canceledAt.get()) / 1_000_000
+        secondPlate.countDown()
         canceller.join()
         println("CANCEL | slicing all plates stopped $stopped ms after cancel()")
         assertTrue("stopped $stopped ms after cancel()", stopped < 1000)
@@ -557,9 +595,16 @@ class PlateSlicingTest {
             // exporting the only plate writes the same
             assertEquals(listOf(0), exportPlates(exported).plates)
         }
-        // numbers (times, weights, ids, coordinates) and dates differ from slice to slice; the rest must not
-        fun normalized(zip: ZipFile, name: String) =
-            zip.text(name).replace(Regex("\\d{4}-\\d{2}-\\d{2}"), "DATE").replace(Regex("-?\\d+(\\.\\d+)?(e-?\\d+)?"), "#")
+        // The G-code (and with it its checksum, times and weights) differs from slice to slice in some digits, and the
+        // model carries the date; everything else must be as 1.0.0 wrote it.
+        fun normalized(zip: ZipFile, name: String): String {
+            val text = zip.text(name)
+            return when (name) {
+                "3D/3dmodel.model" -> text.replace(Regex("\\d{4}-\\d{2}-\\d{2}"), "DATE")
+                "Metadata/slice_info.config", "Metadata/plate_1.json" -> text.replace(Regex("-?\\d+(\\.\\d+)?(e-?\\d+)?"), "#")
+                else -> text
+            }
+        }
         ZipFile(reference).use { ref ->
             for (candidate in listOf(file, exported)) ZipFile(candidate).use { zip ->
                 val expected = ref.entries().toList()

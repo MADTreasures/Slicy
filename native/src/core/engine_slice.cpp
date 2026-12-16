@@ -748,7 +748,9 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
     if (!output_path.empty()) {
         report(ENGINE_PROGRESS_SHARE + 3, translate("Exporting 3mf file"));
         try {
-            d.write_print_file(output_path, {plate}, PrintFileLayout::OnePlate, nullptr);
+            // (the height ranges of the objects are still those that were sliced: the slice is valid, but the
+            // fingerprint of the plate would not say so before they are back)
+            d.write_print_file(output_path, {{plate, result}}, PrintFileLayout::OnePlate, nullptr);
         } catch (const Error &) {
             throw;
         } catch (const std::exception &e) {
@@ -806,12 +808,15 @@ std::string Engine::slice_all(const ProgressFn &progress)
         entry["plate"] = plate;
         // As Bambu Studio does, a plate whose slice is still valid is not sliced again.
         std::shared_ptr<PlateSlice> slice = d.slice_of(plate);
+        json                        error;
         if (!slice) {
             try {
                 d.slice_plate(plate, std::string(), report, plate == d.current_plate);
             } catch (const Error &e) {
                 if (e.code() == "canceled" || e.code() == "memory")
                     throw;
+                // (the reason, also where the plate does not keep it)
+                error = {{"code", e.code()}, {"message", e.what()}};
             }
             slice = d.plates[size_t(plate)].slice;
         }
@@ -819,7 +824,7 @@ std::string Engine::slice_all(const ProgressFn &progress)
         if (slice && !slice->error_code.empty())
             entry["error"] = {{"code", slice->error_code}, {"message", slice->error_message}};
         else
-            entry["error"] = nullptr;
+            entry["error"] = slice && slice->sliced() ? json() : error;
         if (slice && slice->printable())
             printable.push_back(plate);
         entries.push_back(std::move(entry));
