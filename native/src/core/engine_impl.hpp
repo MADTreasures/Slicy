@@ -68,6 +68,7 @@ struct PlateSlice
     // The summary as slice() returns it, without "output" and "size"; null if the plate could not be sliced.
     json summary;
     // Why the plate could not be sliced (code and text of the Error), if it could not.
+    // Only reasons that stay while the plate stays the same are kept (see Engine::Impl::slice_plate()).
     std::string error_code, error_message;
     // The G-code of the plate in the temporary directory; it is removed together with this.
     std::string gcode_path;
@@ -219,6 +220,11 @@ struct Engine::Impl
     std::map<Slic3r::NozzleVolumeType, int> chosen_rack(int extruder /* 0-based */) const;
     // Makes the state of the bundle consistent after printer / filament changes.
     void after_printer_change();
+    // The printer has an area that the clumping detection watches (wrapping_exclude_area): the printers that Bambu
+    // Studio offers the detection on.
+    bool has_clumping_area() const;
+    // Switches the clumping detection off on a printer without it, as Bambu Studio does; true if it was on.
+    bool fit_clumping_check();
     // Selects another printer preset and takes the project (process, filaments, settings, objects) along.
     void change_printer(const std::string &preset_name);
     // The models of the profiles with what an app needs to offer them (see Engine::printer_models_json()).
@@ -331,8 +337,9 @@ struct Engine::Impl
     // The same in two steps, for several plates: the part of the configuration, then that of the plate.
     std::uint64_t config_fingerprint() const;
     std::uint64_t slice_fingerprint(int plate, std::uint64_t config_part) const;
-    // The slice of the plate if it is still valid (nothing that it depends on has changed), else null. A slice that
-    // failed is valid as well, as long as the plate stays the same (see PlateSlice::error_code).
+    // The slice of the plate if it is still valid (nothing that it depends on has changed, and its G-code is still
+    // there), else null. A kept reason why the plate cannot be sliced is valid as well, as long as the plate stays
+    // the same (see PlateSlice::error_code).
     std::shared_ptr<PlateSlice> slice_of(int plate) const;
     std::shared_ptr<PlateSlice> slice_of(int plate, std::uint64_t config_part) const;
     // The names that Bambu Studio's printer descriptions give the two nozzles of the printer, short and in
@@ -347,16 +354,18 @@ struct Engine::Impl
     // Slices a plate and keeps the result with it (PlateSlice); with `keep_toolpaths` its tool paths stay in
     // `toolpaths`. With an output path the print file of the plate is written as by slice() and the summary names it.
     // `progress` gets the progress of this plate (0..100). A plate that cannot be sliced keeps the reason (Error) as
-    // its result, unless the slice was canceled or memory ran out; the Error is thrown in any case. Expects a
-    // cancelable call around it (CancelableCall).
+    // its result if slicing it again would fail the same way while it stays the same (codes "validation",
+    // "outside_plate", "empty_plate"); other errors (a full disk, cancel, memory) are not kept. The Error is thrown in
+    // any case. Once the slice is done it belongs to the plate, also if the print file cannot be written then; that
+    // write cannot be canceled. Expects a cancelable call around it (CancelableCall).
     json slice_plate(int plate, const std::string &output_path, const ProgressFn &progress, bool keep_toolpaths);
     // The tool paths of the slice of the plate become those of `toolpaths`, read anew from its G-code if they are
     // not in memory. Error "not_sliced" if the plate has no valid slice.
     void load_plate_toolpaths(int plate, const ProgressFn &progress);
     // The plate whose slice the tool paths in memory belong to, -1 if none.
     int  toolpaths_plate() const;
-    // Throws Error("canceled") if cancel() was called during the running call.
-    void check_canceled() const;
+    // Throws Error("canceled") if cancel() was called during the running call, with `message` (that of a slice if none).
+    void check_canceled(const char *message = nullptr) const;
     // Marks a call that Engine::cancel() can stop, for as long as it exists. Clears an earlier cancel request.
     class CancelableCall
     {
@@ -388,9 +397,10 @@ struct Engine::Impl
     };
     // Writes a print file with the slices of the given plates (by plate; each a slice that succeeded). The callers
     // check that the slices are valid: slice() writes its file before the objects are back as they were before it
-    // (see slice_plate()). `progress` gets 0..100.
+    // (see slice_plate()). `progress` gets 0..100. With `cancelable`, cancel() stops it between its steps (the G-code
+    // of the plates is compressed in one step).
     void write_print_file(const std::string &output_path, const std::map<int, std::shared_ptr<PlateSlice>> &slices, PrintFileLayout layout,
-                          const ProgressFn &progress);
+                          const ProgressFn &progress, bool cancelable);
 };
 
 // A number as Bambu Studio writes it ("0.4"), whatever the locale of the process. False if the text does not start

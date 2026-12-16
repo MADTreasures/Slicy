@@ -143,7 +143,12 @@ void Engine::Impl::erase_plate(int plate)
     if (current_plate >= plate && !(current_plate == plate && plate == 0))
         --current_plate;
     current_plate = std::clamp(current_plate, 0, plate_count() - 1);
-    // (the slices of the other plates move with them: their G-code does not depend on the number of the plate)
+    // The slices of the other plates move with them: their G-code does not depend on the number of the plate. The
+    // kept reasons why a later plate cannot be sliced go: they may name the plate by its old number ("Plate 3: ..."),
+    // and checking the plate again is quick.
+    for (size_t i = size_t(plate); i < plates.size(); ++i)
+        if (plates[i].slice && !plates[i].slice->error_code.empty())
+            plates[i].slice.reset();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -154,8 +159,9 @@ json Engine::Impl::plates_list() const
 {
     const BedInfo                     b = bed();
     std::optional<DynamicPrintConfig> flat;
-    json                              list        = json::array();
-    const std::uint64_t               config_part = config_fingerprint();
+    json                              list = json::array();
+    // (the part of the configuration, which takes a while, only if there is a result to check)
+    std::optional<std::uint64_t> config_part;
     for (int i = 0; i < plate_count(); ++i) {
         size_t objects = 0, instances = 0;
         bool   all_inside = true;
@@ -180,7 +186,12 @@ json Engine::Impl::plates_list() const
             item["wipe_tower"] = tower_json(b, *tower);
         else
             item["wipe_tower"] = nullptr;
-        const std::shared_ptr<PlateSlice> slice = slice_of(i, config_part);
+        std::shared_ptr<PlateSlice> slice;
+        if (plates[size_t(i)].slice) {
+            if (!config_part)
+                config_part = config_fingerprint();
+            slice = slice_of(i, *config_part);
+        }
         item["sliced"]  = slice != nullptr && slice->sliced();
         item["summary"] = slice != nullptr && slice->sliced() ? slice->summary : json();
         if (slice != nullptr && !slice->error_code.empty())

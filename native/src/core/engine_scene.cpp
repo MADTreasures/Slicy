@@ -508,7 +508,7 @@ std::optional<WipeTowerBox> Engine::Impl::tower_for(const std::vector<const Mode
     // With the clumping detection of a printer that has an area for it, the slicer prints a prime tower whatever
     // the filaments are (Print::has_wipe_tower()).
     const auto *clumping_area  = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area");
-    const bool  clumping_tower = flag("enable_wrapping_detection") && clumping_area != nullptr && clumping_area->values.size() > 2;
+    const bool  clumping_tower = flag("enable_wrapping_detection") && has_clumping_area();
     if (!flag("enable_prime_tower") || (flag("spiral_mode") && !clumping_tower))
         return std::nullopt;
 
@@ -617,14 +617,23 @@ std::optional<WipeTowerBox> Engine::Impl::tower_for(const std::vector<const Mode
 
     if (plate >= 0 && plate < plate_count() && plates[size_t(plate)].tower) {
         // Where the author of the project put it, as far as it stays within reach with its brim (as Bambu Studio
-        // pulls the tower back into the plate), and out of the way of what it must keep clear of (as Bambu Studio's
-        // arrangement pushes it; the slicer refuses a tower there).
+        // pulls the tower back into the plate). Bambu Studio leaves a tower that the user placed where it is; only one
+        // that the slicer would refuse - its outline, with the ring of the side scrape, on what it must keep clear of
+        // (Print::validate()) - is pushed out of the way, as Bambu Studio's arrangement does.
         const Vec2d  pos   = *plates[size_t(plate)].tower;
         const double x_min = lo.x() + box.brim, x_max = std::max(x_min, hi.x() - box.width - box.brim);
         const double y_min = lo.y() + box.brim, y_max = std::max(y_min, hi.y() - box.depth - box.brim);
         box.x = std::clamp(pos.x(), x_min, x_max);
         box.y = std::clamp(pos.y(), y_min, y_max);
-        avoid_tower_obstacles(box.x, box.y, box.width, box.depth, x_min, x_max, y_min, y_max, forbidden, box.brim);
+        double scrape = 0.;
+        if (const auto *opt = cfg.option<ConfigOptionBool>("prime_tower_side_scrape"); opt != nullptr && opt->value)
+            scrape = std::max(0., number("prime_tower_side_scrape_wall_gap", 0.) + number("prime_tower_side_scrape_length", 0.));
+        const bool refused = std::any_of(forbidden.begin(), forbidden.end(), [&box, scrape](const TowerObstacle &o) {
+            return box.x - scrape < o.max.x() - TOWER_OVERLAP_EPS && box.x + box.width + scrape > o.min.x() + TOWER_OVERLAP_EPS &&
+                   box.y - scrape < o.max.y() - TOWER_OVERLAP_EPS && box.y + box.depth + scrape > o.min.y() + TOWER_OVERLAP_EPS;
+        });
+        if (refused)
+            avoid_tower_obstacles(box.x, box.y, box.width, box.depth, x_min, x_max, y_min, y_max, forbidden, box.brim);
         return box;
     }
     // Default position of the printer, kept away from the border and pushed out of what it must keep clear of
@@ -1149,12 +1158,9 @@ void Engine::Impl::apply_project_settings(const DynamicPrintConfig &config)
         }
     }
 
-    // 2. the model related settings that the author changed
-    const auto *clumping_area = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area");
+    // 2. the model related settings that the author changed (the clumping detection stays off on a printer without
+    // it, see set_setting())
     for (const auto &[key, value] : project_settings(config)) {
-        // Bambu Studio switches the clumping detection off on printers that have none.
-        if (key == "enable_wrapping_detection" && (clumping_area == nullptr || clumping_area->values.size() < 3))
-            continue;
         try {
             set_setting("process", key, value);
         } catch (const std::exception &e) {

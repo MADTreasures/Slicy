@@ -352,6 +352,66 @@ class GcodeLoadingTest {
         assertTrue("load peak ${mib(load.peak)}, slice peak ${mib(slicing.peak)}", load.peak < slicing.peak)
         assertTrue("load +${mib(load.peak - load.before)}", load.peak - load.before < 2L * 1024 * 1024 * 1024)
         assertTrue("${load.millis} ms", load.millis < 120_000)
+        // the estimate that an app can check beforehand is not below what the load took
+        val estimate = engine { gcodeLoadMemory(large.gcode) }
+        assertTrue("load +${mib(load.peak - load.before)}, estimate ${mib(estimate)}", load.peak - load.before <= estimate)
+    }
+
+    @Test
+    fun theMemoryThatLoadingNeedsIsKnownBeforehand() {
+        val (_, _, gcode) = slicedGcode("estimate")
+        engine {
+            val needed = gcodeLoadMemory(gcode)
+            assertEquals(gcode.length() * EngineSession.GCODE_LOAD_BYTES_PER_BYTE, needed)
+            // with less memory allowed the file is refused before it is read
+            val progress = CopyOnWriteArrayList<Int>()
+            try {
+                loadGcode(gcode, maxMemory = needed - 1) { percent, _ -> progress.add(percent) }
+                fail("expected the file to be refused")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.MEMORY, e.code)
+            }
+            assertEquals(emptyList<Int>(), progress.toList())
+            assertEquals(175, loadGcode(gcode, maxMemory = needed).summary.layers)
+        }
+    }
+
+    @Test
+    fun aLargeGcodeFileOfAnotherProgramCanBeCanceled() {
+        val large = large()
+        // The same G-code without the name of Bambu Studio: Bambu Studio's processor first reads all of it to find out
+        // which program wrote it. That pass reports no progress and cannot be stopped.
+        val other = output("large-other.gcode")
+        large.gcode.bufferedReader().use { input ->
+            other.bufferedWriter().use { out ->
+                for (line in input.lineSequence()) {
+                    out.write(line.replace("BambuStudio", "OtherSlicer"))
+                    out.write("\n")
+                }
+            }
+        }
+        // cancel() at the first progress, before that pass
+        val canceledAt = AtomicLong()
+        val progress = CopyOnWriteArrayList<Int>()
+        try {
+            engine {
+                loadGcode(other) { percent, _ ->
+                    progress.add(percent)
+                    if (canceledAt.compareAndSet(0, System.nanoTime())) SlicerEngine.cancel()
+                }
+            }
+            fail("expected loading to be canceled")
+        } catch (e: EngineException) {
+            assertEquals(EngineException.CANCELED, e.code)
+        }
+        val stopped = (System.nanoTime() - canceledAt.get()) / 1_000_000
+        println("CANCEL | loading %.1f MB of G-code of another program stopped %d ms after cancel() before its first pass".format(other.length() / 1e6, stopped))
+        assertTrue("stopped $stopped ms after cancel()", stopped < 1000)
+        assertEquals(listOf(0), progress.toList())
+        // read completely it gives the same layers, without a producer
+        val loaded = engine { loadGcode(other) }
+        assertEquals("", loaded.summary.producer)
+        assertEquals(large.slice.layers, loaded.summary.layers)
     }
 
     @Test

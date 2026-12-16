@@ -777,8 +777,29 @@ void Engine::Impl::after_printer_change()
     }
     if (filament_count() > 0)
         recalc_flush_volumes();
+    fit_clumping_check();
     update_volume_state();
     place_wipe_tower();
+}
+
+bool Engine::Impl::has_clumping_area() const
+{
+    const auto *area = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area");
+    return area != nullptr && area->values.size() > 2;
+}
+
+bool Engine::Impl::fit_clumping_check()
+{
+    // Bambu Studio switches the clumping detection off on printers that do not support it (ConfigManipulation::
+    // update_print_fff_config()); the slicer would act on it all the same (a prime tower with its own rules, no
+    // printing by object). Those printers are the ones whose profiles have no area for it.
+    if (has_clumping_area())
+        return false;
+    auto *opt = process_config().option<ConfigOptionBool>("enable_wrapping_detection");
+    if (opt == nullptr || !opt->value)
+        return false;
+    opt->value = false;
+    return true;
 }
 
 void Engine::Impl::ensure_filament_count(size_t count)
@@ -1711,7 +1732,9 @@ void Engine::Impl::set_setting(const std::string &scope_name, const std::string 
         for (size_t i = 0; i < vec->size(); ++i)
             vec->set_at(parsed.get(), i, 0);
     }
-    if (scope.kind == Scope::Process)
+    // (the clumping detection stays off on a printer without it, as in Bambu Studio)
+    const bool clumping_off = (key == "enable_wrapping_detection" || key == "wrapping_exclude_area") && fit_clumping_check();
+    if (scope.kind == Scope::Process || clumping_off)
         place_wipe_tower();
 }
 

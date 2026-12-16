@@ -2,15 +2,24 @@ package io.github.madtreasures.slicy.engine
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -236,26 +245,36 @@ class PlateSlicingTest {
             assertEquals(listOf(true, false, false), sliced(plates()))
             sliceAll()
 
-            // removing a plate takes its result and its tool paths along, the plates after it keep theirs
+            // removing a plate takes its result and its tool paths along, the plates after it keep the results of their
+            // slices; a kept reason why a plate cannot be sliced goes (it may name the plate by its old number)
+            val reason = plates().plates[2].sliceError
+            assertEquals(EngineException.VALIDATION, reason?.code)
             loadPlateToolpaths(0)
             assertEquals(0, plates().toolpathsPlate)
             removePlate(0)
             plates = plates()
             assertEquals(listOf(true, false), sliced(plates))
             assertEquals(175, plates.plates[0].summary!!.layers)
-            assertEquals(EngineException.VALIDATION, plates.plates[1].sliceError?.code)
+            assertNull(plates.plates[1].sliceError)
             assertEquals(-1, plates.toolpathsPlate)
             assertEquals(0, toolpaths().vertexCount)
             // the slice of a plate does not depend on its number: its G-code is still there
             loadPlateToolpaths(0)
             assertEquals(175, toolpaths().layerCount)
-            // two plates now, one of them failing: both results are still valid and are not made again
-            val two = sliceAll()
+            // two plates now: the result of the first one is still valid and is not made again, the other one is
+            // checked again and fails the same way
+            val twoMessages = CopyOnWriteArrayList<String>()
+            val two = sliceAll { _, message -> twoMessages.add(message) }
             assertEquals(listOf(0, 1), two.plates.map { it.plate })
             assertEquals(listOf(0), two.printable)
             assertEquals(plates.plates[0].summary, two.plates[0].summary)
-            assertEquals(plates.plates[1].sliceError, two.plates[1].error)
+            assertTrue(twoMessages.toString(), twoMessages.none { it.startsWith("Slicing Plate 1 (1/2): ") })
+            assertEquals(reason, two.plates[1].error)
             assertNull(two.plates[1].summary)
+            plates = plates()
+            assertEquals(reason, plates.plates[1].sliceError)
+            // now both results are valid: nothing is made again
+            assertEquals(two, sliceAll())
 
             // a change of the configuration drops every result, also the failed ones
             setSetting(EngineSession.SCOPE_PROCESS, "wall_loops", "3")
@@ -284,6 +303,15 @@ class PlateSlicingTest {
                 assertNotNull(zip.getEntry("Metadata/plate_1.gcode"))
                 assertNull(zip.getEntry("Metadata/plate_2.gcode"))
                 assertEquals("175", zip.gcodeHeader("Metadata/plate_1.gcode")["total layer number"])
+                // the file lists that plate only, as plate 1, with its objects and filaments
+                val info = xml(zip.text("Metadata/slice_info.config")).children("plate")
+                assertEquals(listOf("1"), info.map { it.metadata("index") })
+                assertEquals(listOf(listOf("tshape.stl")), info.map { p -> p.children("object").map { it.getAttribute("name") } })
+                assertEquals(listOf(listOf("2")), info.map { p -> p.children("filament").map { it.getAttribute("id") } })
+                val settings = xml(zip.text("Metadata/model_settings.config")).children("plate")
+                assertEquals(listOf("1"), settings.map { it.metadata("plater_id") })
+                assertEquals(listOf("Metadata/plate_1.gcode"), settings.map { it.metadata("gcode_file") })
+                assertTrue(zip.text("Metadata/plate_1.json"), "\"tshape.stl\"" in zip.text("Metadata/plate_1.json"))
             }
             // the other plate is plate 1 of its own file as well
             selectPlate(0)
@@ -595,13 +623,24 @@ class PlateSlicingTest {
             // exporting the only plate writes the same
             assertEquals(listOf(0), exportPlates(exported).plates)
         }
-        // The G-code (and with it its checksum, times and weights) differs from slice to slice in some digits, and the
-        // model carries the date; everything else must be as 1.0.0 wrote it.
+        // The G-code (and with it its checksum, times and weights) differs from slice to slice in some digits, the ids
+        // of the objects are those of the process that wrote the file, and the model carries the date; everything else
+        // must be as 1.0.0 wrote it.
         fun normalized(zip: ZipFile, name: String): String {
             val text = zip.text(name)
             return when (name) {
                 "3D/3dmodel.model" -> text.replace(Regex("\\d{4}-\\d{2}-\\d{2}"), "DATE")
-                "Metadata/slice_info.config", "Metadata/plate_1.json" -> text.replace(Regex("-?\\d+(\\.\\d+)?(e-?\\d+)?"), "#")
+                "Metadata/slice_info.config" -> text
+                    .replace(Regex("(<metadata key=\"(prediction|weight|first_layer_time)\" value=\")[^\"]*\""), "$1#\"")
+                    .replace(Regex("( (identify_id|used_m|used_g|total_load_time|total_unload_time)=\")[^\"]*\""), "$1#\"")
+                "Metadata/plate_1.json" -> {
+                    val json = Json.parseToJsonElement(text).jsonObject
+                    val objects = json.getValue("bbox_objects").jsonArray.map { item ->
+                        val o = item.jsonObject
+                        if (o["name"]?.jsonPrimitive?.content == "wipe_tower") o else JsonObject(o + ("id" to JsonPrimitive(0)))
+                    }
+                    JsonObject(json + mapOf("bbox_objects" to JsonArray(objects), "first_layer_time" to JsonPrimitive(0))).toString()
+                }
                 else -> text
             }
         }
@@ -614,6 +653,206 @@ class PlateSlicingTest {
                 for (entry in expected.map { it.name }.filterNot { it.endsWith(".gcode") || it.endsWith(".png") || it.endsWith(".md5") })
                     assertEquals("${candidate.name}: $entry", normalized(ref, entry), normalized(zip, entry))
                 assertEquals(zip.md5("Metadata/plate_1.gcode"), zip.text("Metadata/plate_1.gcode.md5").trim().uppercase())
+            }
+        }
+    }
+
+    // --- failures ---
+
+    /** The G-code files of the slices in the engine's temporary directory, by their number. */
+    private fun sliceFiles(): Map<Int, File> =
+        File(work, "data/tmp").listFiles()!!.mapNotNull { f ->
+            Regex("slice_(\\d+)\\.gcode").matchEntire(f.name)?.let { it.groupValues[1].toInt() to f }
+        }.toMap()
+
+    @Test
+    fun aSliceThatFailedForAReasonThatMayPassIsMadeAgain() {
+        val tmp = File(work, "data/tmp").toPath()
+        engine {
+            threePlates(tpu = false)
+            sliceAll()
+            val last = sliceFiles().keys.maxOf { it }
+            setSetting(EngineSession.SCOPE_PROCESS, "wall_loops", "3")
+            // The slicer cannot write the G-code of the next slices (as on a full disk): the files that it writes first
+            // are taken by directories. (Only these empty directories are made here, and removed again without
+            // following links.)
+            val blocked = (last + 1..last + 10).map { tmp.resolve("slice_$it.gcode.tmp") }
+            for (dir in blocked) Files.createDirectory(dir)
+            val failed = try {
+                sliceAll()
+            } finally {
+                for (dir in blocked)
+                    if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) Files.delete(dir)
+            }
+            assertEquals(listOf(0, 1), failed.plates.map { it.plate })
+            assertEquals(emptyList<Int>(), failed.printable)
+            for (outcome in failed.plates) {
+                assertEquals(outcome.toString(), EngineException.SLICING, outcome.error?.code)
+                assertTrue(outcome.error!!.message, "Cannot open the file for writing" in outcome.error!!.message)
+            }
+            // the plates do not keep that reason: it may pass
+            var plates = plates()
+            assertEquals(listOf(false, false), sliced(plates))
+            assertEquals(listOf(null, null), plates.plates.map { it.sliceError })
+            // once it has, the next call slices them
+            val again = sliceAll()
+            assertEquals(listOf(0, 1), again.printable)
+            assertEquals(listOf(null, null), again.plates.map { it.error })
+            plates = plates()
+            assertEquals(listOf(true, true), sliced(plates))
+        }
+    }
+
+    @Test
+    fun aSliceWhoseGcodeFileHasGoneIsMadeAgain() {
+        engine {
+            threePlates(tpu = false)
+            sliceAll()
+            // the G-code of plate 0 (100 layers; one of the two newest files) goes, from outside the engine
+            val gcode = sliceFiles().entries.sortedByDescending { it.key }.take(2).map { it.value }
+                .single { f -> f.useLines { lines -> lines.take(40).any { it == "; total layer number: 100" } } }
+                .toPath()
+            assertTrue(Files.isRegularFile(gcode, LinkOption.NOFOLLOW_LINKS))
+            Files.delete(gcode)
+            // the plate has no valid slice anymore: it can be neither written nor shown
+            assertEquals(listOf(false, true), sliced(plates()))
+            for (call in listOf<EngineSession.() -> Unit>({ exportPlates(File(work, "out/gone.gcode.3mf"), plates = listOf(0)) }, { loadPlateToolpaths(0) })) {
+                try {
+                    this.call()
+                    fail("expected an error without the G-code of the slice")
+                } catch (e: EngineException) {
+                    assertEquals(EngineException.NOT_SLICED, e.code)
+                }
+            }
+            // the next call slices that plate again, and only that one
+            val messages = CopyOnWriteArrayList<String>()
+            val again = sliceAll { _, message -> messages.add(message) }
+            assertEquals(listOf(0, 1), again.printable)
+            assertTrue(messages.toString(), messages.any { it.startsWith("Slicing Plate 1 (1/2): ") })
+            assertTrue(messages.toString(), messages.none { it.startsWith("Slicing Plate 2 (2/2): ") })
+            assertEquals(listOf(0, 1), exportPlates(File(work, "out/gone.gcode.3mf")).plates)
+        }
+    }
+
+    @Test
+    fun aSliceStaysWithThePlateWhenItsPrintFileCannotBeWritten() {
+        engine {
+            threePlates(tpu = false)
+            // the path of the print file is that of a directory with something in it
+            val taken = File(work, "out/taken.gcode.3mf")
+            File(taken, "inside").mkdirs()
+            try {
+                slice(taken)
+                fail("expected an error for a print file that cannot be written")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.EXPORT, e.code)
+                // (the reason is that of the failed write)
+                assertFalse(e.message, e.message!!.endsWith("Success"))
+            }
+            // the slice is done and stays with the plate, which is not marked as failed; exportPlates writes it
+            val plates = plates()
+            assertEquals(listOf(true, false), sliced(plates))
+            assertNull(plates.plates[0].sliceError)
+            assertEquals(100, plates.plates[0].summary!!.layers)
+            assertEquals(0, plates.toolpathsPlate)
+            assertEquals(listOf(0), exportPlates(File(work, "out/written-later.gcode.3mf"), plates = listOf(0)).plates)
+            // the same for an export to such a path
+            try {
+                exportPlates(taken, plates = listOf(0))
+                fail("expected an error for a print file that cannot be written")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.EXPORT, e.code)
+                assertFalse(e.message, e.message!!.endsWith("Success"))
+            }
+            assertFalse(File(work, "out/taken.gcode.3mf.part").exists())
+        }
+    }
+
+    @Test
+    fun aSliceIsNotCanceledWhileItWritesItsPrintFile() {
+        engine {
+            add("cube20.stl")
+            val file = File(work, "out/not-canceled.gcode.3mf")
+            val canceled = AtomicBoolean(false)
+            val result = slice(file) { _, message ->
+                if (message == "Exporting 3mf file" && canceled.compareAndSet(false, true)) SlicerEngine.cancel()
+            }
+            // as in version 1.0.0: the slice was done, the file is written
+            assertTrue(canceled.get())
+            assertTrue(result.errors.toString(), result.printable)
+            assertTrue(file.isFile)
+            assertEquals(file.length(), result.size)
+            assertEquals(listOf(true), sliced(plates()))
+            // the next call is not canceled
+            assertEquals(listOf(0), exportPlates(File(work, "out/not-canceled-export.gcode.3mf")).plates)
+        }
+    }
+
+    @Test
+    fun anExportCanBeCanceled() {
+        engine {
+            threePlates(tpu = false)
+            sliceAll()
+            val file = File(work, "out/canceled-export.gcode.3mf")
+            try {
+                exportPlates(file) { percent, _ -> if (percent >= 0) SlicerEngine.cancel() }
+                fail("expected the export to be canceled")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.CANCELED, e.code)
+                assertEquals("Export was canceled.", e.message)
+            }
+            assertFalse(file.exists())
+            assertFalse(File(work, "out/canceled-export.gcode.3mf.part").exists())
+            // the slices stay; the next export is not canceled, and its progress goes through the steps of the writer
+            assertEquals(listOf(true, true), sliced(plates()))
+            val progress = CopyOnWriteArrayList<Int>()
+            assertEquals(listOf(0, 1), exportPlates(file) { percent, _ -> progress.add(percent) }.plates)
+            assertTrue(progress.toString(), progress.containsAll(listOf(0, 80, 85, 95, 100)))
+            assertEquals(progress.sorted(), progress.toList())
+        }
+    }
+
+    @Test
+    fun theReasonWhyAPlateCannotBeSlicedNamesItsCurrentNumberOnce() {
+        engine {
+            // the X1C cannot print PETG on the cool plate: the slicer names the plate in its reason
+            selectPrinter("Bambu Lab X1 Carbon 0.4 nozzle")
+            setFilaments(listOf(FilamentChoice("Bambu PLA Basic @BBL X1C", "#00AE42", 1), FilamentChoice("Bambu PETG HF @BBL X1C", "#FF0000", 1)))
+            setBedType("Cool Plate")
+            add("cube20.stl")
+            addPlate()
+            add("tshape.stl")
+            addPlate()
+            add("cube20.stl")
+            setObjectFilament(2, -1, 2)
+            selectPlate(0)
+            val result = sliceAll()
+            assertEquals(listOf(0, 1), result.printable)
+            val error = result.plates[2].error!!
+            assertEquals(EngineException.VALIDATION, error.code)
+            assertTrue(error.message, error.message.startsWith("Plate 3: "))
+            try {
+                exportPlates(File(work, "out/petg.gcode.3mf"), plates = listOf(2))
+                fail("expected an error for the plate that cannot be sliced")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.VALIDATION, e.code)
+                // (the plate once)
+                assertEquals(error.message.trim(), e.message!!.trim())
+            }
+
+            // after the first plate is removed, it is plate 2
+            removePlate(0)
+            assertNull(plates().plates[1].sliceError)
+            val again = sliceAll()
+            assertEquals(listOf(0), again.printable)
+            assertEquals(error.message.replace("Plate 3: ", "Plate 2: "), again.plates[1].error!!.message)
+            assertEquals(again.plates[1].error, plates().plates[1].sliceError)
+            try {
+                exportPlates(File(work, "out/petg.gcode.3mf"), plates = listOf(1))
+                fail("expected an error for the plate that cannot be sliced")
+            } catch (e: EngineException) {
+                assertEquals(EngineException.VALIDATION, e.code)
+                assertEquals(again.plates[1].error!!.message.trim(), e.message!!.trim())
             }
         }
     }

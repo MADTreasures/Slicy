@@ -1358,11 +1358,20 @@ class PrinterModelsTest {
                 )
             }
             assertFalse(refused.exists())
-            // the A1 has no such place: the cube stays
+            fun checkIsOn() = describeSettings(EngineSession.SCOPE_PROCESS, listOf("enable_wrapping_detection")).single().value == "1"
+            // the A1 has no such place: the cube stays, and the check goes off, as Bambu Studio switches it off there
             selectPrinter("Bambu Lab A1 0.4 nozzle")
             assertNear("cube back on the A1", Point2(185.0, 245.0), scene().objects[0].instances[0].offset)
-            // back on the P2S, with the check still on, the cube is moved off the place
+            assertFalse(checkIsOn())
+            // so back on the P2S the place is free again
             selectPrinter(p2s)
+            assertFalse(checkIsOn())
+            assertNear("cube back on the P2S", Point2(185.0, 245.0), scene().objects[0].instances[0].offset)
+            // with the check on, another printer with that place (the P2S with another nozzle) keeps the check, and
+            // the cube is moved off the place
+            setSetting(EngineSession.SCOPE_PROCESS, "enable_wrapping_detection", "1")
+            selectPrinter("Bambu Lab P2S 0.6 nozzle")
+            assertTrue(checkIsOn())
             val scene = scene()
             assertTrue(scene.allInside)
             val cube = scene.objects[0].instances.single()

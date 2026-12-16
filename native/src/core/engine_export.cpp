@@ -4,6 +4,7 @@
 #include "translations.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <deque>
 #include <map>
@@ -42,6 +43,31 @@ std::string plate_text(const std::string &text, int plate_number)
     } catch (const std::exception &) {
         return text + " " + std::to_string(plate_number);
     }
+}
+
+// The message names the plate already: the slicer starts some of its messages with the plate ("Plate 2: ...", in the
+// language of the app, see Print::validate()).
+bool names_plate(const std::string &message, int plate_number)
+{
+    const size_t colon = message.find(':');
+    if (colon == std::string::npos || colon > 64)
+        return false;
+    std::string head = message.substr(0, colon);
+    if (head.find('\n') != std::string::npos)
+        return false;
+    while (!head.empty() && head.back() == ' ')
+        head.pop_back();
+    const std::string number = std::to_string(plate_number);
+    return head.size() > number.size() && head.compare(head.size() - number.size(), number.size(), number) == 0 &&
+           !std::isdigit(static_cast<unsigned char>(head[head.size() - number.size() - 1]));
+}
+
+// The message of an error of a plate, with the plate in front unless it names it already.
+std::string plate_message(int plate, const std::string &message)
+{
+    if (names_plate(message, plate + 1))
+        return message;
+    return plate_text(translate("Plate %d"), plate + 1) + ": " + message;
 }
 
 // MD5 of an entry of a zip archive, in capitals as Bambu Studio writes it.
@@ -88,8 +114,12 @@ json nozzle_info_json(const MultiNozzleUtils::NozzleInfo &nozzle)
 } // namespace
 
 void Engine::Impl::write_print_file(const std::string &output_path, const std::map<int, std::shared_ptr<PlateSlice>> &slices,
-                                    PrintFileLayout layout, const ProgressFn &progress)
+                                    PrintFileLayout layout, const ProgressFn &progress, bool cancelable)
 {
+    auto check_canceled = [this, cancelable]() {
+        if (cancelable)
+            this->check_canceled("Export was canceled.");
+    };
     if (slices.empty())
         throw Error("No plate to write.", "not_sliced");
     const bool one_plate = layout == PrintFileLayout::OnePlate;
@@ -240,6 +270,25 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
     boost::system::error_code ec;
     fs::remove(tmp_path, ec);
 
+    // The writer reports its steps; the G-code of the plates is compressed in one of them (one task per plate, the
+    // largest part of the time), which nothing can stop or measure: progress says when it starts and when it is done.
+    bool gcode_step = false;
+    int  last_step  = 80;
+    auto writer_step = [&](int step, bool &cancel) {
+        cancel = cancelable && cancel_requested.load();
+        int percent = 82;
+        if (step == EXPORT_STAGE_ADD_GCODE) {
+            gcode_step = true;
+            percent    = 85;
+        } else if (gcode_step) {
+            percent = 95;
+        }
+        if (progress && percent > last_step) {
+            last_step = percent;
+            progress(percent, stage);
+        }
+    };
+
     StoreParams params;
     params.path                    = tmp_path.c_str();
     params.model                   = &model;
@@ -251,7 +300,7 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
     params.top_thumbnail_data      = top;
     params.pick_thumbnail_data     = pick;
     params.id_bboxes               = id_bboxes;
-    params.proFn                   = [this](int, int, int, bool &cancel) { cancel = cancel_requested.load(); };
+    params.proFn                   = [&writer_step](int step, int, int, bool &cancel) { writer_step(step, cancel); };
     switch (layout) {
     case PrintFileLayout::OnePlate:
         // as Bambu Studio writes the file that it sends to a printer
@@ -283,10 +332,12 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
         check_canceled();
         throw Error("Writing the print file failed.", "export");
     }
-    fs::rename(tmp_path, output_path, ec);
-    if (ec) {
+    boost::system::error_code rename_ec;
+    fs::rename(tmp_path, output_path, rename_ec);
+    if (rename_ec) {
+        // (the reason is that of the rename, not that of removing what is left)
         fs::remove(tmp_path, ec);
-        throw Error("Writing the print file failed: " + ec.message(), "export");
+        throw Error("Writing the print file failed: " + rename_ec.message(), "export");
     }
     if (progress)
         progress(100, stage);
@@ -296,6 +347,8 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
 {
     p->require_init();
     Impl &d = *p;
+    // (from the start: a cancel() during the checks below stops the export as well)
+    Impl::CancelableCall call(d);
     json  options;
     try {
         options = options_json.empty() ? json::object() : json::parse(options_json);
@@ -326,14 +379,14 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
             const std::shared_ptr<PlateSlice> slice = d.slice_of(plate, config_part);
             // (a plate whose slice failed says why)
             if (slice && !slice->error_code.empty())
-                throw Error(plate_text(translate("Plate %d"), plate + 1) + ": " + slice->error_message, slice->error_code);
+                throw Error(plate_message(plate, slice->error_message), slice->error_code);
             if (!slice || !slice->sliced())
                 throw Error(plate_text(translate("Plate %d"), plate + 1) + ": not sliced.", "not_sliced");
             if (!slice->printable()) {
                 std::string why;
                 if (const auto errors = slice->summary.find("errors"); errors != slice->summary.end() && errors->is_array() && !errors->empty())
-                    why = ": " + errors->front().get<std::string>();
-                throw Error(plate_text(translate("Plate %d"), plate + 1) + why, "validation");
+                    why = errors->front().get<std::string>();
+                throw Error(why.empty() ? plate_text(translate("Plate %d"), plate + 1) : plate_message(plate, why), "validation");
             }
             slices[plate] = slice;
         }
@@ -349,8 +402,7 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
     }
     const bool with_model = options.value("with_model", false);
 
-    Impl::CancelableCall call(d);
-    d.write_print_file(output_path, slices, with_model ? Impl::PrintFileLayout::PlatesWithModel : Impl::PrintFileLayout::Plates, progress);
+    d.write_print_file(output_path, slices, with_model ? Impl::PrintFileLayout::PlatesWithModel : Impl::PrintFileLayout::Plates, progress, true);
 
     json out;
     out["output"] = output_path;

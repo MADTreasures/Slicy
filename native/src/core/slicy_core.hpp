@@ -168,6 +168,8 @@ public:
     std::string describe_settings(const std::string &scope, const std::vector<std::string> &keys) const;
     // Sets an option. The value uses the engine's text serialisation of a single value
     // (the same strings that appear in Bambu Studio's JSON presets, e.g. "0.2", "1", "15%", "grid").
+    // As in Bambu Studio, the clumping detection (process option "enable_wrapping_detection") stays off on a printer
+    // without it (whose profile has no "wrapping_exclude_area"); selecting such a printer switches it off.
     void set_setting(const std::string &scope, const std::string &key, const std::string &value);
     // Discards all changes of the scope and returns to the selected system preset.
     void reset_settings(const std::string &scope);
@@ -253,11 +255,14 @@ public:
     // the place of the plate's prime tower and the configuration (printer, process, filaments, settings). A change of
     // one plate leaves the results of the other plates valid; a change of the configuration or another printer
     // drops them all. Removing a plate takes its result along (and its tool paths, if toolpaths() holds them); the
-    // plates after it keep theirs.
+    // plates after it keep the results of their slices (a kept reason why one cannot be sliced goes: it may name the
+    // plate by its old number). A slice whose G-code file has gone is not valid anymore.
     // "sliced": the plate has a valid result of a slice that succeeded; "summary" is that summary as slice() returns
     // it, without "output" and "size" (null otherwise). "slice_error": {"code", "message"} if the last slice of the
-    // plate failed and the plate has not changed since (codes as for Error; not for "canceled" and "memory"), else
-    // null. "toolpaths_plate": the plate whose tool paths toolpaths() holds, -1 if none.
+    // plate failed for a reason that stays while the plate does not change ("validation", "outside_plate",
+    // "empty_plate"), else null: other failures (e.g. "slicing" when the G-code cannot be written, "canceled",
+    // "memory") are reported by the call only, and the plate is sliced again.
+    // "toolpaths_plate": the plate whose tool paths toolpaths() holds, -1 if none.
     std::string plates_json() const;
     // Adds an empty plate after the last one and makes it the current plate. Returns its index.
     int add_plate();
@@ -302,11 +307,14 @@ public:
     // The result stays with the plate (see plates_json()), the tool paths in toolpaths().
     // Throws slicy::Error on failure; its code() is "canceled" if cancel()
     // was called, "validation" for what Bambu Studio refuses as well (e.g. a filament that no hotend
-    // of its nozzle can print).
+    // of its nozzle can print). Once the slice is done, writing the file cannot be canceled (as in version 1.0.0); if
+    // the file cannot be written (code "export"), the slice stays with the plate all the same ("sliced", no
+    // "slice_error"), and export_plates() can write it.
     std::string slice(const std::string &output_path, const ProgressFn &progress);
-    // Slices every plate with copies on it whose result is not valid anymore, one after the other (plates whose
-    // result is still valid, also a failed one, are not sliced again, as in Bambu Studio). A plate that cannot be
-    // sliced does not stop the others. `progress` gets the progress of all plates together (0..100) and a text
+    // Slices every plate with copies on it whose result is not valid anymore, one after the other. As in Bambu
+    // Studio, a plate whose slice is still valid is not sliced again. A kept reason why a plate cannot be sliced
+    // ("slice_error" of plates_json()) is reported again without slicing it (Bambu Studio checks such a plate again,
+    // with the same result). A plate that cannot be sliced does not stop the others. `progress` gets the progress of all plates together (0..100) and a text
     // "Slicing Plate 2 (1/3): <stage>". The tool paths that stay in memory are those of the current plate if it was
     // sliced in this call. Returns {"plates": [{"plate": 0-based, "summary": {...} | null, "error": {"code",
     // "message"} | null}], "printable": [0-based plates that can be printed]} for the plates with copies.
@@ -324,7 +332,11 @@ public:
     //                 slice.
     //   "with_model": also write the objects of all plates, so that the file can be opened as a project again
     //                 (import_pending() with "keep_plates" restores plates and places). Default false.
-    // Returns {"output": path, "size": bytes, "plates": [0-based], "with_model": bool}.
+    // Returns {"output": path, "size": bytes, "plates": [0-based], "with_model": bool}. `progress` gets 0..80 while
+    // the pictures are made, 85 when the G-code of the plates is compressed (one step, one task per plate, without
+    // progress) and 95 after it. cancel() takes effect between the steps (error "canceled"): a cancel during the
+    // compression takes effect when it is done (it takes about 4 s for a plate with 107 MB of G-code on a PC, about
+    // 0.04 s per MB).
     std::string export_plates(const std::string &output_path, const std::string &options_json, const ProgressFn &progress);
     // Makes toolpaths() hold the tool paths of the slice of a plate. Those of only one plate are kept in memory: the
     // G-code of the plate is read again (as load_gcode() reads a file) unless they are there already; the tool paths
@@ -338,6 +350,10 @@ public:
     // does not say), "complete": false if a file of Bambu Studio has been cut off (null for other files),
     // "bbox": {"min": [x, y, z], "max": [...]} of the extrusions (mm), "roles": [{"id", "name", "time_s"}]}.
     // Errors: "file" (not a G-code file, no extrusions, cannot be read), "canceled", "memory".
+    // The processor reads a file of another program twice: first in a quick pass to find out which program wrote it
+    // (to its end if none it knows), which reports no progress and cannot be canceled (about 0.09 s for 107 MB on a
+    // PC), then for the moves (progress up to 85, cancel every 10,000 lines). Memory: about 15 bytes per byte of
+    // G-code at the peak on a PC.
     std::string load_gcode(const std::string &path, ToolpathData &out, const ProgressFn &progress);
     // What Bambu Studio's reader of print files (load_gcode_3mf_from_stream()) finds in a .gcode.3mf:
     // {"printer_model", "printer_settings", "plates": [{"plate": 1-based, "gcode": "Metadata/plate_1.gcode" | "",

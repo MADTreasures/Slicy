@@ -26,6 +26,7 @@ class CopiesAndPrimeTowerTest {
 
         private const val H2D = "Bambu Lab H2D 0.4 nozzle"
         private const val A1_MINI = "Bambu Lab A1 mini 0.4 nozzle"
+        private const val X1C = "Bambu Lab X1 Carbon 0.4 nozzle"
 
         fun <T> engine(block: EngineSession.() -> T): T = runBlocking { SlicerEngine.run(block) }
 
@@ -238,12 +239,132 @@ class CopiesAndPrimeTowerTest {
 
             // a printer without that check does not take it over from a project, as Bambu Studio switches it off there
             clearScene()
-            selectPrinter("Bambu Lab X1 Carbon 0.4 nozzle")
+            selectPrinter(X1C)
             resetSettings(EngineSession.SCOPE_PROCESS)
             openFile(clumpingProject(h2d, 1))
             val x1c = importPending(ImportOptions())
             assertFalse(clumpingCheckIsOn())
             assertNull(x1c.wipeTower)
+        }
+    }
+
+    @Test
+    fun theClumpingCheckGoesOffOnAPrinterWithoutIt() {
+        engine {
+            openFile(clumpingProject(h2d, 1))
+            importPending(ImportOptions())
+            assertTrue(clumpingCheckIsOn())
+
+            // another printer without the check: Bambu Studio switches it off there, and it cannot be switched on
+            selectPrinter(X1C)
+            assertFalse(clumpingCheckIsOn())
+            setSetting(EngineSession.SCOPE_PROCESS, "enable_wrapping_detection", "1")
+            assertFalse(clumpingCheckIsOn())
+            val scene = scene()
+            assertNull("one filament without the check needs no prime tower", scene.wipeTower)
+            // the slicer does not refuse to print several objects one by one, which it does with the check
+            setSetting(EngineSession.SCOPE_PROCESS, "print_sequence", "by object")
+            assertTrue(arrange())
+            assertEquals(2, scene().objects.size)
+            val result = slice(File(work, "out/clumping-off-by-object.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            releaseToolpaths()
+
+            // back on a printer with the check, the user can switch it on again (it is not switched on by itself)
+            selectPrinter(H2D)
+            assertFalse(clumpingCheckIsOn())
+            setSetting(EngineSession.SCOPE_PROCESS, "enable_wrapping_detection", "1")
+            assertTrue(clumpingCheckIsOn())
+            // (the printer settings of the H2D have the area: going back to them keeps it on)
+            resetSettings(EngineSession.SCOPE_PRINTER)
+            assertTrue(clumpingCheckIsOn())
+        }
+    }
+
+    private val x1c = TestProjects.Printer(X1C, "Bambu Lab X1 Carbon", "0.4", 1, "0.20mm Standard @BBL X1C", "0.2", 256.0, 256.0, 250.0)
+
+    /** A project for the X1C with two cubes in two filaments and the prime tower where the author put it. */
+    private fun x1cProjectWithTower(name: String, tower: Pair<Double, Double>): File {
+        val file = File(work, "$name.3mf")
+        TestProjects.project(
+            file,
+            x1c,
+            listOf(TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#FF8000"), TestProjects.Filament("Bambu PLA Basic @BBL X1C", "PLA", "#0080FF")),
+            listOf(
+                TestProjects.Cube("left", 20.0, 110.0, 150.0, filament = 1),
+                TestProjects.Cube("right", 20.0, 160.0, 150.0, filament = 2),
+            ),
+            towers = listOf(tower),
+        )
+        return file
+    }
+
+    private fun overlaps(tower: WipeTower, bedMin: Point2, area: Pair<Point2, Point2>, margin: Double = 0.0): Boolean {
+        val x0 = bedMin.x + tower.x - margin
+        val y0 = bedMin.y + tower.y - margin
+        return x0 < area.second.x && x0 + tower.width + 2 * margin > area.first.x && y0 < area.second.y && y0 + tower.depth + 2 * margin > area.first.y
+    }
+
+    @Test
+    fun aPrimeTowerThatTheAuthorPlacedStaysUnlessTheSlicerWouldRefuseIt() {
+        // the area that the X1C keeps free for itself, in its front left corner
+        val excluded = Point2(0.0, 0.0) to Point2(18.0, 28.0)
+        engine {
+            selectPrinter(X1C)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            // beside that area: the tower stays where the author put it, although its brim comes close to the area
+            openFile(x1cProjectWithTower("x1c-tower-beside", 22.0 to 5.0))
+            var scene = importPending(ImportOptions(keepPlates = true))
+            val beside = scene.plates[0].wipeTower!!
+            assertEquals(22.0, beside.x, 1e-6)
+            assertEquals(5.0, beside.y, 1e-6)
+            assertTrue("brim close to the area: $beside", overlaps(beside, scene.bed.min, excluded, 2 * beside.brim + 1.0))
+            val besideResult = slice(File(work, "out/x1c-tower-beside.gcode.3mf"))
+            assertTrue(besideResult.errors.toString(), besideResult.printable)
+            assertTrue(besideResult.wipeTower)
+            val (besideInTower, besideInArea) = towerPoints(besideResult, beside, excluded)
+            assertTrue("points of the prime tower in its place: $besideInTower", besideInTower > 100)
+            assertEquals(0, besideInArea)
+
+            // on that area the slicer would refuse it: it is pushed off, the shortest way, with room for its brim
+            clearScene()
+            openFile(x1cProjectWithTower("x1c-tower-on-area", 5.0 to 5.0))
+            scene = importPending(ImportOptions(keepPlates = true))
+            val pushed = scene.plates[0].wipeTower!!
+            assertFalse("still on the area: $pushed", overlaps(pushed, scene.bed.min, excluded))
+            assertEquals(5.0, pushed.y, 1e-6)
+            assertTrue("$pushed", pushed.x >= excluded.second.x + 2 * pushed.brim + 1.0 - 1e-6)
+            val pushedResult = slice(File(work, "out/x1c-tower-on-area.gcode.3mf"))
+            assertTrue(pushedResult.errors.toString(), pushedResult.printable)
+            val (pushedInTower, pushedInArea) = towerPoints(pushedResult, pushed, excluded)
+            assertTrue("points of the prime tower in its place: $pushedInTower", pushedInTower > 100)
+            assertEquals(0, pushedInArea)
+        }
+
+        // the same for the area of the clumping detection of the H2D
+        engine {
+            clearScene()
+            selectPrinter(H2D)
+            resetSettings(EngineSession.SCOPE_PROCESS)
+            val file = File(work, "h2d-tower-on-clumping-area.3mf")
+            TestProjects.project(
+                file, h2d.printer, listOf(h2d.filament),
+                listOf(TestProjects.Cube("cube", 20.0, 175.0, 160.0, filament = 1)),
+                settings = mapOf("enable_wrapping_detection" to "1"),
+                towers = listOf(180.0 to 300.0),
+            )
+            openFile(file)
+            val scene = importPending(ImportOptions(keepPlates = true))
+            assertTrue(clumpingCheckIsOn())
+            val tower = scene.plates[0].wipeTower!!
+            assertFalse("still on the area: $tower", overlaps(tower, scene.bed.min, h2d.area))
+            // (pushed straight towards the front, out of the area behind it)
+            assertEquals(180.0, tower.x, 1e-6)
+            val result = slice(File(work, "out/h2d-tower-on-clumping-area.gcode.3mf"))
+            assertTrue(result.errors.toString(), result.printable)
+            val (inTower, inArea) = towerPoints(result, tower, h2d.area)
+            assertTrue("points of the prime tower in its place: $inTower", inTower > 100)
+            assertEquals(0, inArea)
         }
     }
 }

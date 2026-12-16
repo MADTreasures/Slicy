@@ -157,8 +157,11 @@ void use_tower_of_plate_at(DynamicPrintConfig &config, int plate)
 {
     const size_t count = size_t(std::max(plate, 0)) + 1;
     for (const char *key : {"wipe_tower_x", "wipe_tower_y"})
-        if (auto *opt = config.option<ConfigOptionFloats>(key); opt != nullptr && !opt->values.empty())
-            opt->values.assign(count, opt->values[std::min(count - 1, opt->values.size() - 1)]);
+        if (auto *opt = config.option<ConfigOptionFloats>(key); opt != nullptr && !opt->values.empty()) {
+            // a copy: assign() must not get a reference into the vector that it fills
+            const double value = opt->values[std::min(count - 1, opt->values.size() - 1)];
+            opt->values.assign(count, value);
+        }
 }
 
 // Triangle meshes of everything that is printed, coloured by filament, for the preview pictures.
@@ -425,10 +428,10 @@ Engine::Impl::CancelableCall::~CancelableCall()
     m_d.cancelable = false;
 }
 
-void Engine::Impl::check_canceled() const
+void Engine::Impl::check_canceled(const char *message) const
 {
     if (cancel_requested.load())
-        throw Error("Slicing was canceled.", "canceled");
+        throw Error(message != nullptr ? message : "Slicing was canceled.", "canceled");
 }
 
 void Engine::Impl::invalidate_slice()
@@ -462,6 +465,11 @@ std::shared_ptr<PlateSlice> Engine::Impl::slice_of(int plate, std::uint64_t conf
     const std::shared_ptr<PlateSlice> &slice = plates[size_t(plate)].slice;
     if (!slice || slice->fingerprint != slice_fingerprint(plate, config_part))
         return nullptr;
+    // A slice whose G-code has gone (removed from outside the engine) can be neither shown nor written: the plate is
+    // sliced again.
+    boost::system::error_code ec;
+    if (slice->sliced() && !fs::is_regular_file(slice->gcode_path, ec))
+        return nullptr;
     return slice;
 }
 
@@ -492,9 +500,12 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
     d.place_wipe_tower();
     const std::uint64_t fingerprint = d.slice_fingerprint(plate);
 
-    // A plate that cannot be sliced keeps the reason while it stays the same: slicing it again would fail the same way.
+    // A plate that cannot be sliced keeps the reason while it stays the same, if slicing it again would fail the same
+    // way: the checks before the slicer runs depend on nothing else. What may pass (a full disk, a file that cannot be
+    // written, cancel, memory) is not kept, so that the plate is sliced again (Bambu Studio checks and slices a plate
+    // whose last slice failed again as well).
     auto failed = [&d, plate, fingerprint](const Error &e) {
-        if (e.code() == "canceled" || e.code() == "memory")
+        if (e.code() != "validation" && e.code() != "outside_plate" && e.code() != "empty_plate")
             return;
         auto result           = std::make_shared<PlateSlice>();
         result->fingerprint   = fingerprint;
@@ -739,7 +750,9 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
         out["nozzle_diameter"] = opt->values.front();
     out["nozzle_grouping"] = nozzle_grouping_json(d.gcode_result);
 
-    // The slice belongs to the plate from now on, also if its print file cannot be written.
+    // The slice belongs to the plate from now on, also if its print file cannot be written: export_plates() can write
+    // it then. So that a slice() that ends as canceled has no result, the file is written without a cancel point, as
+    // the engine has always written it.
     result->summary              = out;
     d.plates[size_t(plate)].slice = result;
     if (keep_toolpaths)
@@ -750,7 +763,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
         try {
             // (the height ranges of the objects are still those that were sliced: the slice is valid, but the
             // fingerprint of the plate would not say so before they are back)
-            d.write_print_file(output_path, {{plate, result}}, PrintFileLayout::OnePlate, nullptr);
+            d.write_print_file(output_path, {{plate, result}}, PrintFileLayout::OnePlate, nullptr, false);
         } catch (const Error &) {
             throw;
         } catch (const std::exception &e) {
@@ -806,7 +819,8 @@ std::string Engine::slice_all(const ProgressFn &progress)
 
         json entry;
         entry["plate"] = plate;
-        // As Bambu Studio does, a plate whose slice is still valid is not sliced again.
+        // As Bambu Studio does, a plate whose slice is still valid is not sliced again. A kept reason why the plate
+        // cannot be sliced is given again without slicing: it is what slicing would give (see slice_plate()).
         std::shared_ptr<PlateSlice> slice = d.slice_of(plate);
         json                        error;
         if (!slice) {

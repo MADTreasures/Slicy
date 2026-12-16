@@ -542,11 +542,18 @@ data class ScenePlate(
      * that the slice depends on has changed since: the copies on the plate (which ones, where, their objects with parts,
      * settings and painting), the place of its prime tower and the configuration (printer, process, filaments,
      * settings). A change of one plate leaves the results of the other plates valid; another configuration drops all.
+     * A slice whose print file could not be written ([EngineException.EXPORT] from [EngineSession.slice]) is kept as
+     * well; one whose G-code file has gone from the engine's temporary directory is not.
      */
     val sliced: Boolean,
     /** what that slice gave, as [EngineSession.slice] returns it but without [SliceResult.output] and [SliceResult.size]; null if not [sliced] */
     val summary: SliceResult? = null,
-    /** why the last slice of the plate failed, if it did and the plate has not changed since; null otherwise */
+    /**
+     * why the plate cannot be sliced, if its last slice failed for a reason that stays while the plate does not change
+     * ([EngineException.VALIDATION], [EngineException.OUTSIDE_PLATE], [EngineException.EMPTY_PLATE]); null otherwise.
+     * Other failures ([EngineException.SLICING], [EngineException.CANCELED], ...) are reported by the call only, and
+     * the plate is sliced again.
+     */
     val sliceError: PlateSliceError? = null,
 ) {
     val isEmpty: Boolean get() = instances == 0

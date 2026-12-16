@@ -114,6 +114,11 @@ class EngineSession internal constructor() {
         return keys.mapNotNull { found[it] }
     }
 
+    /**
+     * Sets an option ([SCOPE_PROCESS], [SCOPE_PRINTER] or [filamentScope]). As in Bambu Studio, the clumping detection
+     * (process option "enable_wrapping_detection") stays off on a printer without it, and selecting such a printer
+     * switches it off.
+     */
     fun setSetting(scope: String, key: String, value: String) = NativeEngine.nativeSetSetting(scope, key, value)
 
     /** Back to the values of the selected preset. */
@@ -261,7 +266,12 @@ class EngineSession internal constructor() {
      *
      * The plate is plate 1 of the file (Metadata/plate_1.gcode), whichever plate of the project it is. The result
      * stays with the plate ([ScenePlate.summary]) until something it depends on changes, the tool paths in memory
-     * ([toolpaths]) are those of the plate; a failed slice leaves its reason with the plate ([ScenePlate.sliceError]).
+     * ([toolpaths]) are those of the plate; a slice that the plate refuses leaves its reason with the plate
+     * ([ScenePlate.sliceError]).
+     *
+     * Once the slice is done, writing the file cannot be canceled (as in version 1.0.0). If the file cannot be written
+     * ([EngineException.EXPORT]), the slice stays with the plate all the same ([ScenePlate.sliced], no
+     * [ScenePlate.sliceError]): [exportPlates] can write it.
      */
     fun slice(output: File, progress: ProgressListener? = null): SliceResult {
         output.parentFile?.mkdirs()
@@ -280,8 +290,11 @@ class EngineSession internal constructor() {
 
     /**
      * Slices every plate with copies on it whose result is not valid anymore ([ScenePlate.sliced]), one after the
-     * other; a plate whose result is still valid (also that of a failed slice) is not sliced again, as in Bambu Studio.
-     * A plate that cannot be sliced does not stop the others: its [PlateSliceOutcome.error] says why. [progress] gets
+     * other. As in Bambu Studio, a plate whose slice is still valid is not sliced again. A kept reason why a plate
+     * cannot be sliced ([ScenePlate.sliceError]) is given again without slicing it (Bambu Studio checks such a plate
+     * again, with the same result). A failure that may pass (e.g. [EngineException.SLICING] when the G-code cannot be
+     * written for lack of space) is not kept: the next call slices the plate again. A plate that cannot be sliced does
+     * not stop the others: its [PlateSliceOutcome.error] says why. [progress] gets
      * the progress of all plates together and texts like "Slicing Plate 2 (1/3): Generating walls". The results stay
      * with the plates ([ScenePlate.summary], [ScenePlate.sliceError]) until something that they depend on changes; the
      * tool paths in memory ([toolpaths]) are those of the current plate if it was sliced in this call. No file is
@@ -301,6 +314,10 @@ class EngineSession internal constructor() {
      * none has).
      * @param withModel also write the objects of all plates, so that the file opens as a project again ([importPending]
      * with [ImportOptions.keepPlates] restores plates and places)
+     * @param progress 0..80 while the pictures are made, 85 when the G-code of the plates is compressed (one step
+     * without progress) and 95 after it. [SlicerEngine.cancel] takes effect between the steps ([EngineException.CANCELED]);
+     * during the compression it takes effect when that is done (about 4 s for a plate with 107 MB of G-code on a PC,
+     * about 0.04 s per MB).
      */
     fun exportPlates(output: File, plates: List<Int>? = null, withModel: Boolean = false, progress: ProgressListener? = null): PlateExport {
         output.parentFile?.mkdirs()
@@ -324,11 +341,33 @@ class EngineSession internal constructor() {
      * of slices, a pending import, [toolpaths]). Runs on the engine thread like every call here: other calls wait until
      * it is done; [SlicerEngine.cancel] stops it. Throws [EngineException] with [EngineException.FILE] (not a G-code
      * file, no extrusions in it), [EngineException.CANCELED], [EngineException.MEMORY].
+     *
+     * A file of another program is read twice: first in a quick pass to find out which program wrote it (to its end if
+     * none that the processor knows), which reports no progress and cannot be canceled (about 0.09 s for 107 MB on a
+     * PC), then for its moves (progress, cancel within a fraction of a second).
+     * @param maxMemory if given: [EngineException.MEMORY] before reading if [gcodeLoadMemory] of the file is more,
+     * e.g. what ActivityManager.MemoryInfo.availMem leaves after a reserve. Without a limit, a file that needs more
+     * memory than the device has may end the app instead of throwing.
      */
-    fun loadGcode(file: File, progress: ProgressListener? = null): LoadedGcode {
+    fun loadGcode(file: File, maxMemory: Long? = null, progress: ProgressListener? = null): LoadedGcode {
+        if (maxMemory != null) {
+            val needed = gcodeLoadMemory(file)
+            if (needed > maxMemory)
+                throw EngineException(
+                    EngineException.MEMORY,
+                    "Loading ${file.name} needs about ${needed shr 20} MiB of memory, more than the ${maxMemory shr 20} MiB allowed.",
+                )
+        }
         val result = NativeEngine.nativeLoadGcode(file.absolutePath, progress?.let(::safe))
         return LoadedGcode(GcodeSummary.parse(result[0] as String), result[1] as ToolpathData)
     }
+
+    /**
+     * About how much memory (bytes) [loadGcode] takes for [file] at its peak, on top of what the engine holds already:
+     * [GCODE_LOAD_BYTES_PER_BYTE] per byte of the file. Measured on a PC (107 MB of G-code: 1.5 GiB more at the peak,
+     * 60 MB: 0.85 GiB more); not measured on a phone, whose allocator may need more.
+     */
+    fun gcodeLoadMemory(file: File): Long = file.length() * GCODE_LOAD_BYTES_PER_BYTE
 
     /**
      * What Bambu Studio's reader of print files finds in a .gcode.3mf: its plates with their G-code entries, whether
@@ -364,6 +403,12 @@ class EngineSession internal constructor() {
 
         /** Scope of the settings of a project filament (0-based). */
         fun filamentScope(index: Int) = "filament:$index"
+
+        /**
+         * Memory that [loadGcode] takes per byte of G-code at its peak: 15.3 measured on a PC (Bambu Studio's G-code
+         * processor keeps every move until the tool paths are made), rounded up.
+         */
+        const val GCODE_LOAD_BYTES_PER_BYTE = 16L
     }
 }
 
