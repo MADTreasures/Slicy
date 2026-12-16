@@ -58,6 +58,30 @@ struct WipeTowerBox
     double height = 0.;    // height of the tallest object
 };
 
+// What slicing a plate gave (Engine::slice(), Engine::slice_all()). It belongs to the plate for as long as nothing that
+// the slice depends on changes (Engine::Impl::slice_fingerprint()); a plate that is removed takes it along.
+struct PlateSlice
+{
+    std::uint64_t fingerprint = 0;
+    // The summary as slice() returns it, without "output" and "size"; null if the plate could not be sliced.
+    json summary;
+    // Why the plate could not be sliced (code and text of the Error), if it could not.
+    std::string error_code, error_message;
+    // The G-code of the plate in the temporary directory; it is removed together with this.
+    std::string gcode_path;
+    // What a print file records about the slice: Bambu Studio keeps it with the G-code result and the Print of the
+    // plate, which the engine does not keep for every plate.
+    std::unique_ptr<Slic3r::PlateData> record;
+    Slic3r::PlateBBoxData              first_layer;
+
+    PlateSlice() = default;
+    PlateSlice(const PlateSlice &)            = delete;
+    PlateSlice &operator=(const PlateSlice &) = delete;
+    ~PlateSlice();
+    bool sliced() const { return !summary.is_null(); }
+    bool printable() const { return sliced() && summary.value("printable", false); }
+};
+
 // A build plate of the project. Bambu Studio keeps its plates in the user interface (PartPlate); the engine keeps
 // what matters without one: the name and the place of the prime tower. Which copies lie on a plate is kept per copy
 // (Engine::Impl::instance_plates).
@@ -67,6 +91,8 @@ struct PlateInfo
     // Where the author of a project put the prime tower of the plate (lower left corner, relative to the plate
     // origin, as Bambu Studio keeps wipe_tower_x / wipe_tower_y). Without one it stands where the printer puts it.
     std::optional<Slic3r::Vec2d> tower;
+    // The last slice of the plate, if any; whether it is still valid says Engine::Impl::slice_of().
+    std::shared_ptr<PlateSlice> slice;
 };
 
 // A height range of an object whose layer height the nozzles that print it cannot print: the slice prints it with
@@ -145,17 +171,20 @@ struct Engine::Impl
     std::vector<PlateInfo> plates = std::vector<PlateInfo>(1);
     int                    current_plate = 0;
     std::map<size_t, int>  instance_plates;
-    // Plate that the result of the last slice belongs to (-1: none), and what that slice was made from.
-    int           sliced_plate       = -1;
-    std::uint64_t sliced_fingerprint = 0;
 
     // slicing
     std::mutex                           print_mutex; // guards `print` against cancel() from other threads
     std::unique_ptr<Slic3r::Print>       print;
     bool                                 slicing = false; // guarded by print_mutex
+    // A call that cancel() can stop is running (slicing, loading G-code, writing a print file); guarded by print_mutex.
+    bool                                 cancelable = false;
     std::atomic<bool>                    cancel_requested{false};
     Slic3r::GCodeProcessorResult         gcode_result;
     ToolpathData                         toolpaths;
+    // The slice whose tool paths `toolpaths` holds (none after release_toolpaths()).
+    std::shared_ptr<const PlateSlice>    toolpaths_of;
+    // Numbers the G-code files of the plates in the temporary directory.
+    std::uint64_t                        gcode_serial = 0;
 
     // --- presets ---
     Slic3r::DynamicPrintConfig       &printer_config() { return bundle->printers.get_edited_preset().config; }
@@ -177,7 +206,7 @@ struct Engine::Impl
     std::vector<int> filament_volume_types() const;
     // Throws Error("validation") if a filament on the plate goes to a nozzle that cannot print it, as Bambu Studio
     // refuses to slice then.
-    void check_filament_nozzles() const;
+    void check_filament_nozzles(int plate = CURRENT_PLATE) const;
     // Gives the hotends of a printer with a nozzle rack the nozzle size of the selected printer preset and the
     // number and kinds that the user chose (see RackChoice), and the single nozzles of such a printer the kind that
     // the user chose for that size.
@@ -297,6 +326,13 @@ struct Engine::Impl
     json plates_list() const;
     // What the slice of a plate is made from: the copies on it with their objects and the configuration.
     std::uint64_t slice_fingerprint(int plate) const;
+    // The same in two steps, for several plates: the part of the configuration, then that of the plate.
+    std::uint64_t config_fingerprint() const;
+    std::uint64_t slice_fingerprint(int plate, std::uint64_t config_part) const;
+    // The slice of the plate if it is still valid (nothing that it depends on has changed), else null. A slice that
+    // failed is valid as well, as long as the plate stays the same (see PlateSlice::error_code).
+    std::shared_ptr<PlateSlice> slice_of(int plate) const;
+    std::shared_ptr<PlateSlice> slice_of(int plate, std::uint64_t config_part) const;
     // The names that Bambu Studio's printer descriptions give the two nozzles of the printer, short and in
     // lower case: first extruder, second extruder ("left", "right" or "main", "auxiliary").
     std::array<std::string, 2> nozzle_names() const;
@@ -304,12 +340,65 @@ struct Engine::Impl
     std::vector<uint8_t> plate_picture(int plate, int width, int height, int view) const;
 
     // --- slicing ---
-    // The result of the last slice does not belong to the project anymore.
+    // The results of the slices do not belong to the project anymore: those of all plates are dropped.
     void invalidate_slice();
-    void build_toolpaths();
-    // Writes the .gcode.3mf and returns the filament usage that is recorded in it.
-    json export_3mf(const std::string &output_path);
+    // Slices a plate and keeps the result with it (PlateSlice); with `keep_toolpaths` its tool paths stay in
+    // `toolpaths`. With an output path the print file of the plate is written as by slice() and the summary names it.
+    // `progress` gets the progress of this plate (0..100). A plate that cannot be sliced keeps the reason (Error) as
+    // its result, unless the slice was canceled or memory ran out; the Error is thrown in any case. Expects a
+    // cancelable call around it (CancelableCall).
+    json slice_plate(int plate, const std::string &output_path, const ProgressFn &progress, bool keep_toolpaths);
+    // The tool paths of the slice of the plate become those of `toolpaths`, read anew from its G-code if they are
+    // not in memory. Error "not_sliced" if the plate has no valid slice.
+    void load_plate_toolpaths(int plate, const ProgressFn &progress);
+    // The plate whose slice the tool paths in memory belong to, -1 if none.
+    int  toolpaths_plate() const;
+    // Throws Error("canceled") if cancel() was called during the running call.
+    void check_canceled() const;
+    // Marks a call that Engine::cancel() can stop, for as long as it exists. Clears an earlier cancel request.
+    class CancelableCall
+    {
+    public:
+        explicit CancelableCall(Impl &d);
+        ~CancelableCall();
+        CancelableCall(const CancelableCall &)            = delete;
+        CancelableCall &operator=(const CancelableCall &) = delete;
+
+    private:
+        Impl &m_d;
+    };
+
+    // --- print files (.gcode.3mf) ---
+    // The configuration that a print file stores (project_settings.config), with the prime towers of all plates.
+    Slic3r::DynamicPrintConfig print_file_config() const;
+    // The pictures of a plate that a print file holds, as Bambu Studio renders them for it.
+    void print_file_pictures(int plate, const std::vector<std::string> &colors, Slic3r::ThumbnailData &iso, Slic3r::ThumbnailData &no_light,
+                             Slic3r::ThumbnailData &top, Slic3r::ThumbnailData &pick) const;
+    enum class PrintFileLayout
+    {
+        // One plate as plate 1 of the file, the way slice() has always written it.
+        OnePlate,
+        // The plates under their own numbers (Metadata/plate_N.gcode), as Bambu Studio exports the sliced plates of a
+        // project: every plate of the project is listed, the given ones with their slice; no geometry.
+        Plates,
+        // The same with the objects of all plates, so that the file can be opened as a project again.
+        PlatesWithModel,
+    };
+    // Writes a print file with the valid slices of the given plates (ascending, each sliced and printable).
+    // `progress` gets 0..100.
+    void write_print_file(const std::string &output_path, const std::vector<int> &plates, PrintFileLayout layout, const ProgressFn &progress);
 };
+
+// Tool paths for the layer preview from the moves that Bambu Studio's G-code processor found. `check_cancel` is
+// called now and then and may throw.
+void build_toolpaths(const std::vector<Slic3r::GCodeProcessorResult::MoveVertex> &moves, ToolpathData &out,
+                     const std::function<void()> &check_cancel = nullptr);
+// Reads a G-code file with Bambu Studio's G-code processor into tool paths and returns what the file tells about the
+// print. Uses nothing of the engine but `cancel_requested` (Error "canceled").
+json read_gcode_file(const std::string &path, ToolpathData &out, const std::atomic<bool> &cancel_requested, const ProgressFn &progress);
+// The nozzle grouping of a slice as Bambu Studio's request for a nozzle mapping takes it (DevSliceContext): null if the
+// G-code result has none.
+json nozzle_grouping_json(const Slic3r::GCodeProcessorResult &result);
 
 // helpers shared by the implementation files
 std::array<uint8_t, 3> parse_color(const std::string &color);
@@ -321,5 +410,8 @@ std::string            strip_vendor_suffix(const std::string &name);
 bool                   bed_type_supported(const Slic3r::VendorProfile::PrinterModel *model, const std::string &bed_type_key);
 // The names of the two nozzles of a printer model (by its model id), as Engine::Impl::nozzle_names() gives them.
 std::array<std::string, 2> nozzle_names_of(const std::string &model_id);
+// Where Bambu Studio puts plate `plate` of a project with `plate_count` plates of the size `size` (mm): the plates lie
+// side by side in rows, the first one at the origin (PartPlateList::compute_origin()).
+Slic3r::Vec2d studio_plate_origin(int plate, int plate_count, const Slic3r::Vec2d &size);
 
 } // namespace slicy

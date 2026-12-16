@@ -31,6 +31,7 @@ namespace slicy {
 //   "file"          a model file could not be read
 //   "too_many_plates" the project would get more plates than Bambu Studio allows (36)
 //   "last_plate"    the only plate of the project cannot be removed
+//   "not_sliced"    a plate has no valid slice (export_plates(), load_plate_toolpaths())
 class Error : public std::runtime_error
 {
 public:
@@ -243,11 +244,20 @@ public:
     // Plates count from 0 here (the plates of a project file in open_file() / import_pending() count from 1).
     // Every copy of an object lies on one plate; the functions above act on the current plate, except where they say
     // otherwise (what belongs to an object itself: its filament and its orientation).
-    // {"current_plate": 0, "max_plates": 36, "plates": [{"index": 0, "name": "", "objects": 2, "instances": 3,
-    //  "filaments": [1, 2], "all_inside": true, "wipe_tower": {...} | null, "sliced": false, "summary": null}]}
-    // "objects" counts the objects with a copy on the plate, "instances" the copies. "sliced" is true for the plate
-    // that the last successful slice() was for, as long as nothing that the slice depends on has changed;
-    // "summary" is always null for now.
+    // {"current_plate": 0, "max_plates": 36, "toolpaths_plate": -1, "plates": [{"index": 0, "name": "", "objects": 2,
+    //  "instances": 3, "filaments": [1, 2], "all_inside": true, "wipe_tower": {...} | null, "sliced": false,
+    //  "summary": null, "slice_error": null}]}
+    // "objects" counts the objects with a copy on the plate, "instances" the copies.
+    // Every plate keeps the result of its last slice (slice(), slice_all()) for as long as nothing that the slice
+    // depends on changes: the copies on the plate (which ones, where, their objects with parts, settings, painting),
+    // the place of the plate's prime tower and the configuration (printer, process, filaments, settings). A change of
+    // one plate leaves the results of the other plates valid; a change of the configuration or another printer
+    // drops them all. Removing a plate takes its result along (and its tool paths, if toolpaths() holds them); the
+    // plates after it keep theirs.
+    // "sliced": the plate has a valid result of a slice that succeeded; "summary" is that summary as slice() returns
+    // it, without "output" and "size" (null otherwise). "slice_error": {"code", "message"} if the last slice of the
+    // plate failed and the plate has not changed since (codes as for Error; not for "canceled" and "memory"), else
+    // null. "toolpaths_plate": the plate whose tool paths toolpaths() holds, -1 if none.
     std::string plates_json() const;
     // Adds an empty plate after the last one and makes it the current plate. Returns its index.
     int add_plate();
@@ -278,17 +288,68 @@ public:
     std::vector<uint8_t> plate_thumbnail(int plate, int width, int height, int view) const;
 
     // --- slicing -------------------------------------------------------------------------
-    // Slices the current plate and writes a printer-ready .gcode.3mf to output_path.
+    // Slices the current plate and writes a printer-ready .gcode.3mf to output_path: the plate is plate 1 of that
+    // file (Metadata/plate_1.gcode), whichever plate of the project it is. An empty output_path writes no file.
     // Returns a JSON summary (time, filament usage, warnings, errors ...). "printable" is false
     // if the result must not be sent to the printer ("errors" says why). "warning_details" holds the
     // warnings again as {"text", "key", "code"} with the slicer's key and the error code of the print
-    // file where there is one. Throws slicy::Error on failure; its code() is "canceled" if cancel()
+    // file where there is one. "nozzle_grouping" (null where the slicer makes none) is what Bambu Studio asks a
+    // printer to map the filaments of a printer with several hotends with (DevSliceContext::CreateFromNormal()):
+    // {"used_logic_nozzles": [{"diameter": "0.4", "volume_type": 0 (NozzleVolumeType: 0 Standard, 1 High Flow,
+    //  2 Hybrid, 3 TPU High Flow, ...), "extruder_id": 0 (0 left / first, 1 right), "group_id": 0}],
+    //  "nozzles_by_filament": {"0": [nozzle, ...]} (by 0-based filament), "filament_change_sequence": [0, 1, 0]
+    //  (0-based filaments in the order the G-code loads them), "support_dynamic_nozzle_map": bool}.
+    // The result stays with the plate (see plates_json()), the tool paths in toolpaths().
+    // Throws slicy::Error on failure; its code() is "canceled" if cancel()
     // was called, "validation" for what Bambu Studio refuses as well (e.g. a filament that no hotend
     // of its nozzle can print).
     std::string slice(const std::string &output_path, const ProgressFn &progress);
-    // May be called from any thread while slice() is running.
+    // Slices every plate with copies on it whose result is not valid anymore, one after the other (plates whose
+    // result is still valid, also a failed one, are not sliced again, as in Bambu Studio). A plate that cannot be
+    // sliced does not stop the others. `progress` gets the progress of all plates together (0..100) and a text
+    // "Slicing Plate 2 (1/3): <stage>". The tool paths that stay in memory are those of the current plate if it was
+    // sliced in this call. Returns {"plates": [{"plate": 0-based, "summary": {...} | null, "error": {"code",
+    // "message"} | null}], "printable": [0-based plates that can be printed]} for the plates with copies.
+    // Errors: "empty_plate" if no plate has copies; "canceled" (the plates done so far keep their results);
+    // "memory".
+    std::string slice_all(const ProgressFn &progress);
+    // Writes one .gcode.3mf with the slices of several plates, each under its own number (Metadata/plate_N.gcode with
+    // plate N = index + 1), the way Bambu Studio exports the sliced plates of a project: every plate of the project
+    // is listed, slice information, G-code, MD5 and pictures are there for the written plates. A printer prints
+    // plate N of such a file when it is asked for Metadata/plate_N.gcode. Options (JSON object, all optional):
+    //   "plates":     0-based plates to write; each must have a valid printable slice: "not_sliced" if it has no
+    //                 valid result, the code of the failed slice ("validation", ...) if its last slice failed,
+    //                 "validation" if the result must not be printed. Default: every plate with a valid printable
+    //                 slice.
+    //   "with_model": also write the objects of all plates, so that the file can be opened as a project again
+    //                 (import_pending() with "keep_plates" restores plates and places). Default false.
+    // Returns {"output": path, "size": bytes, "plates": [0-based], "with_model": bool}.
+    std::string export_plates(const std::string &output_path, const std::string &options_json, const ProgressFn &progress);
+    // Makes toolpaths() hold the tool paths of the slice of a plate. Those of only one plate are kept in memory: the
+    // G-code of the plate is read again (as load_gcode() reads a file) unless they are there already; the tool paths
+    // of another plate are dropped first. Error "not_sliced" if the plate has no valid result of a successful slice.
+    void load_plate_toolpaths(int plate, const ProgressFn &progress);
+    // Reads a plain G-code file with Bambu Studio's G-code processor into `out`, in the same form as the tool paths
+    // of a slice. Nothing of the project is used or changed (objects, plates, results of slices, pending import,
+    // toolpaths()). Returns {"layers", "height" (mm), "time_s", "prepare_time_s" (estimate of the processor),
+    // "filaments": [{"index": 0-based, "used_m", "used_g", "type", "color"}], "length_m", "weight_g",
+    // "producer", "printer_model", "printer", "nozzle_diameter": [mm] (from the header of the file, empty if it
+    // does not say), "complete": false if a file of Bambu Studio has been cut off (null for other files),
+    // "bbox": {"min": [x, y, z], "max": [...]} of the extrusions (mm), "roles": [{"id", "name", "time_s"}]}.
+    // Errors: "file" (not a G-code file, no extrusions, cannot be read), "canceled", "memory".
+    std::string load_gcode(const std::string &path, ToolpathData &out, const ProgressFn &progress);
+    // What Bambu Studio's reader of print files (load_gcode_3mf_from_stream()) finds in a .gcode.3mf:
+    // {"printer_model", "printer_settings", "plates": [{"plate": 1-based, "gcode": "Metadata/plate_1.gcode" | "",
+    //  "has_gcode": the entry is in the file, "md5_matches": bool | null (no checksum entry), "prediction_s",
+    //  "weight_g", "printer_model_id", "filaments": [{"index": 0-based, "type", "color", "used_g", "used_m",
+    //  "group_id": [...], "nozzle_diameter"}], "nozzles": [{"diameter", "volume_type", "extruder_id", "group_id"}],
+    //  "filament_change_sequence": [0-based], "thumbnail"}]}. Error "file" if it is not a print file.
+    std::string read_print_file(const std::string &path) const;
+    // May be called from any thread while slice(), slice_all(), export_plates(), load_plate_toolpaths() or
+    // load_gcode() is running.
     void cancel();
-    // Tool paths of the last successful slice.
+    // Tool paths of one plate (plates_json() "toolpaths_plate"): of the last slice() or of the plate that
+    // load_plate_toolpaths() was given.
     const ToolpathData &toolpaths() const;
     // Drops the tool path data to free memory.
     void release_toolpaths();

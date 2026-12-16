@@ -529,6 +529,70 @@ jbyteArray n_plate_thumbnail(JNIEnv *env, jclass, jint plate, jint width, jint h
     });
 }
 
+// --- all plates, print files of several plates, G-code files --------------------------------
+
+// A Java ToolpathData with a copy of the data (null with a pending OutOfMemoryError).
+jobject toolpath_object(JNIEnv *env, const slicy::ToolpathData &data)
+{
+    check_size(data.positions.size());
+    check_size(data.indices.size());
+    jfloatArray positions = to_array(env, data.positions);
+    jbyteArray  roles     = to_array(env, data.roles);
+    jbyteArray  filaments = to_array(env, data.filaments);
+    jintArray   indices   = to_array(env, data.indices);
+    jintArray   layer_end = to_array(env, data.layer_index_end);
+    jfloatArray layer_z   = to_array(env, data.layer_z);
+    if (positions == nullptr || roles == nullptr || filaments == nullptr || indices == nullptr || layer_end == nullptr || layer_z == nullptr)
+        return nullptr;
+    return env->NewObject(g_toolpath_class, g_toolpath_ctor, positions, roles, filaments, indices, layer_end, layer_z);
+}
+
+jstring n_slice_all(JNIEnv *env, jclass, jobject listener)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().slice_all(make_progress(env, listener))); });
+}
+
+jstring n_export_plates(JNIEnv *env, jclass, jstring output_path, jstring options, jobject listener)
+{
+    return guarded(env, [&] {
+        return to_jstring(env, engine().export_plates(to_utf8(env, output_path), to_utf8(env, options), make_progress(env, listener)));
+    });
+}
+
+void n_load_plate_toolpaths(JNIEnv *env, jclass, jint plate, jobject listener)
+{
+    guarded(env, [&] { engine().load_plate_toolpaths(plate, make_progress(env, listener)); });
+}
+
+// Returns {summary JSON, ToolpathData}.
+jobjectArray n_load_gcode(JNIEnv *env, jclass, jstring path, jobject listener)
+{
+    return guarded(env, [&]() -> jobjectArray {
+        slicy::ToolpathData data;
+        const std::string   summary = engine().load_gcode(to_utf8(env, path), data, make_progress(env, listener));
+        jclass              object_class = env->FindClass("java/lang/Object");
+        if (object_class == nullptr)
+            return nullptr;
+        jobjectArray out = env->NewObjectArray(2, object_class, nullptr);
+        if (out == nullptr)
+            return nullptr;
+        jstring text = to_jstring(env, summary);
+        if (text == nullptr)
+            return nullptr;
+        env->SetObjectArrayElement(out, 0, text);
+        jobject toolpaths = toolpath_object(env, data);
+        if (toolpaths == nullptr)
+            return nullptr;
+        env->SetObjectArrayElement(out, 1, toolpaths);
+        return out;
+    });
+}
+
+jstring n_read_print_file(JNIEnv *env, jclass, jstring path)
+{
+    return guarded(env, [&] { return to_jstring(env, engine().read_print_file(to_utf8(env, path))); });
+}
+
 #define SLICY_STR "Ljava/lang/String;"
 #define SLICY_LISTENER "Lio/github/madtreasures/slicy/engine/ProgressListener;"
 
@@ -580,6 +644,12 @@ const JNINativeMethod kMethods[] = {
     SLICY_NATIVE("nativeArrangeAll", "()Z", n_arrange_all),
     SLICY_NATIVE("nativeMoveOutsideToNewPlates", "()I", n_move_outside_to_new_plates),
     SLICY_NATIVE("nativePlateThumbnail", "(IIII)[B", n_plate_thumbnail),
+    // all plates, print files of several plates, G-code files
+    SLICY_NATIVE("nativeSliceAll", "(" SLICY_LISTENER ")" SLICY_STR, n_slice_all),
+    SLICY_NATIVE("nativeExportPlates", "(" SLICY_STR SLICY_STR SLICY_LISTENER ")" SLICY_STR, n_export_plates),
+    SLICY_NATIVE("nativeLoadPlateToolpaths", "(I" SLICY_LISTENER ")V", n_load_plate_toolpaths),
+    SLICY_NATIVE("nativeLoadGcode", "(" SLICY_STR SLICY_LISTENER ")[Ljava/lang/Object;", n_load_gcode),
+    SLICY_NATIVE("nativeReadPrintFile", "(" SLICY_STR ")" SLICY_STR, n_read_print_file),
 };
 
 jclass global_class(JNIEnv *env, const char *name)

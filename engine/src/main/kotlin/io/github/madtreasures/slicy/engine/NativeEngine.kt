@@ -57,6 +57,14 @@ internal object NativeEngine {
     @JvmStatic external fun nativeArrangeAll(): Boolean
     @JvmStatic external fun nativeMoveOutsideToNewPlates(): Int
     @JvmStatic external fun nativePlateThumbnail(plate: Int, width: Int, height: Int, view: Int): ByteArray
+
+    // all plates, print files of several plates, G-code files
+    @JvmStatic external fun nativeSliceAll(listener: ProgressListener?): String
+    @JvmStatic external fun nativeExportPlates(outputPath: String, optionsJson: String, listener: ProgressListener?): String
+    @JvmStatic external fun nativeLoadPlateToolpaths(plate: Int, listener: ProgressListener?)
+    /** Returns the summary (JSON) and the [ToolpathData] of the file. */
+    @JvmStatic external fun nativeLoadGcode(path: String, listener: ProgressListener?): Array<Any?>
+    @JvmStatic external fun nativeReadPrintFile(path: String): String
 }
 
 /**
@@ -82,6 +90,9 @@ class EngineException(val code: String, message: String) : RuntimeException(mess
 
         /** the only plate of the project cannot be removed */
         const val LAST_PLATE = "last_plate"
+
+        /** a plate has no valid result of a slice that succeeded */
+        const val NOT_SLICED = "not_sliced"
     }
 }
 

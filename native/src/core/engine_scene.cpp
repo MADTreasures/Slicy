@@ -33,8 +33,60 @@ const double WIPE_TOWER_BORDER = 15.;
 // Bambu Studio lays the plates of a project out in a grid with this gap (relative to the plate size).
 const double PLATE_GAP = 1. / 5.;
 
+// A rectangle of the plate that the prime tower has to keep clear of.
+struct TowerObstacle
+{
+    Vec2d min, max;
+};
+
+// Gap that the prime tower keeps from what it has to keep clear of, and the overlap that does not count (Bambu
+// Studio: WIPE_TOWER_ARRANGE_GAP, WIPE_TOWER_OVERLAP_EPS).
+const double TOWER_OBSTACLE_GAP = 1.;
+const double TOWER_OVERLAP_EPS  = 1e-3;
+
+// Port of Bambu Studio's avoid_wipe_tower_with_brim_footprint() / avoid_forbidden_regions_for_wipe_tower(): the
+// tower (corner x, y, size w x h) with its brim footprint (twice the brim) is moved out of the first rectangle it
+// overlaps, by the shortest of the four straight pushes that keeps the corner within [x_min, x_max] x [y_min, y_max]
+// and leaves it clear of every rectangle. If none does, it stays where it is (the slicer then refuses it).
+void avoid_tower_obstacles(double &x, double &y, double w, double h, double x_min, double x_max, double y_min, double y_max,
+                           const std::vector<TowerObstacle> &obstacles, double brim)
+{
+    if (obstacles.empty())
+        return;
+    const double expand = 2. * std::max(0., brim);
+    const double ax = x - expand, ay = y - expand, aw = w + 2. * expand, ah = h + 2. * expand;
+    const double lo_x = x_min - expand, hi_x = std::max(lo_x, x_max - expand);
+    const double lo_y = y_min - expand, hi_y = std::max(lo_y, y_max - expand);
+    auto overlaps = [aw, ah](double cx, double cy, const TowerObstacle &o) {
+        return cx < o.max.x() + TOWER_OBSTACLE_GAP - TOWER_OVERLAP_EPS && cx + aw > o.min.x() - TOWER_OBSTACLE_GAP + TOWER_OVERLAP_EPS &&
+               cy < o.max.y() + TOWER_OBSTACLE_GAP - TOWER_OVERLAP_EPS && cy + ah > o.min.y() - TOWER_OBSTACLE_GAP + TOWER_OVERLAP_EPS;
+    };
+    for (const TowerObstacle &anchor : obstacles) {
+        if (!overlaps(ax, ay, anchor))
+            continue;
+        // +x, -x, +y, -y: how far the corner may go, and how far it has to go to clear this rectangle
+        const double reach[4] = {hi_x - ax, ax - lo_x, hi_y - ay, ay - lo_y};
+        const double need[4]  = {anchor.max.x() + TOWER_OBSTACLE_GAP - ax, ax + aw - (anchor.min.x() - TOWER_OBSTACLE_GAP),
+                                 anchor.max.y() + TOWER_OBSTACLE_GAP - ay, ay + ah - (anchor.min.y() - TOWER_OBSTACLE_GAP)};
+        int order[4] = {0, 1, 2, 3};
+        std::stable_sort(order, order + 4, [&need](int a, int b) { return need[a] < need[b]; });
+        for (const int d : order) {
+            if (need[d] <= 1e-9 || need[d] > reach[d] + 1e-9)
+                continue;
+            const double cx = ax + (d == 0 ? need[d] : d == 1 ? -need[d] : 0.);
+            const double cy = ay + (d == 2 ? need[d] : d == 3 ? -need[d] : 0.);
+            if (std::none_of(obstacles.begin(), obstacles.end(), [&](const TowerObstacle &o) { return overlaps(cx, cy, o); })) {
+                x = cx + expand;
+                y = cy + expand;
+                return;
+            }
+        }
+    }
+}
+
 // Process settings that describe how a model should be printed rather than how a specific
-// machine prints. Only these are taken over from a project file.
+// machine prints, and the clumping detection that the author chose for the print. Only these are
+// taken over from a project file.
 const char *const PROJECT_SETTING_KEYS[] = {
     "enable_support", "support_type", "support_style", "support_threshold_angle", "support_on_build_plate_only",
     "support_critical_regions_only", "support_remove_small_overhang", "raft_layers",
@@ -43,7 +95,7 @@ const char *const PROJECT_SETTING_KEYS[] = {
     "sparse_infill_density", "sparse_infill_pattern", "seam_position", "ironing_type", "spiral_mode",
     "print_sequence", "xy_hole_compensation", "xy_contour_compensation", "elefant_foot_compensation",
     "enable_prime_tower", "fuzzy_skin", "fuzzy_skin_thickness", "fuzzy_skin_point_distance", "detect_thin_wall",
-    "only_one_wall_top", "wall_generator", "interface_shells", "infill_direction",
+    "only_one_wall_top", "wall_generator", "interface_shells", "infill_direction", "enable_wrapping_detection",
 };
 
 int plate_columns(int plate_count)
@@ -309,6 +361,12 @@ bool move_to_nearest_free_place(ArrangePolygon &item, const std::vector<Occupied
 
 } // namespace
 
+Vec2d studio_plate_origin(int plate, int plate_count, const Vec2d &size)
+{
+    const int cols = plate_columns(std::max(plate_count, 1));
+    return Vec2d((plate % cols) * size.x() * (1. + PLATE_GAP), -(plate / cols) * size.y() * (1. + PLATE_GAP));
+}
+
 // ---------------------------------------------------------------------------------------
 // plate geometry
 // ---------------------------------------------------------------------------------------
@@ -447,7 +505,11 @@ std::optional<WipeTowerBox> Engine::Impl::tower_for(const std::vector<const Mode
         const auto *opt = process.option<ConfigOptionBool>(key);
         return opt != nullptr && opt->value;
     };
-    if (!flag("enable_prime_tower") || flag("spiral_mode"))
+    // With the clumping detection of a printer that has an area for it, the slicer prints a prime tower whatever
+    // the filaments are (Print::has_wipe_tower()).
+    const auto *clumping_area  = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area");
+    const bool  clumping_tower = flag("enable_wrapping_detection") && clumping_area != nullptr && clumping_area->values.size() > 2;
+    if (!flag("enable_prime_tower") || (flag("spiral_mode") && !clumping_tower))
         return std::nullopt;
 
     bool smooth_timelapse = false;
@@ -455,7 +517,7 @@ std::optional<WipeTowerBox> Engine::Impl::tower_for(const std::vector<const Mode
         smooth_timelapse = opt->value == TimelapseType::tlSmooth;
     const std::set<int> used  = used_filaments_of(copies);
     const int           count = int(used.size());
-    if (count == 0 || (count < 2 && !smooth_timelapse))
+    if (count == 0 || (count < 2 && !smooth_timelapse && !clumping_tower))
         return std::nullopt;
 
     if (!flat)
@@ -540,25 +602,42 @@ std::optional<WipeTowerBox> Engine::Impl::tower_for(const std::vector<const Mode
     }
     lo -= b.bbox.min;
     hi -= b.bbox.min;
+
+    // What the tower has to keep clear of: the areas that the printer needs for itself and, with the clumping
+    // detection, its area (rectangles relative to the plate origin, as Bambu Studio takes their bounding boxes).
+    std::vector<TowerObstacle> forbidden;
+    for (size_t i = 0; i + 3 < b.exclude.size(); i += 4) {
+        const BoundingBoxf area(Pointfs(b.exclude.begin() + long(i), b.exclude.begin() + long(i) + 4));
+        forbidden.push_back({area.min - b.bbox.min, area.max - b.bbox.min});
+    }
+    if (wrapping && clumping_area != nullptr && !clumping_area->values.empty()) {
+        const BoundingBoxf area(clumping_area->values);
+        forbidden.push_back({area.min - b.bbox.min, area.max - b.bbox.min});
+    }
+
     if (plate >= 0 && plate < plate_count() && plates[size_t(plate)].tower) {
         // Where the author of the project put it, as far as it stays within reach with its brim (as Bambu Studio
-        // pulls the tower back into the plate).
+        // pulls the tower back into the plate), and out of the way of what it must keep clear of (as Bambu Studio's
+        // arrangement pushes it; the slicer refuses a tower there).
         const Vec2d  pos   = *plates[size_t(plate)].tower;
-        const double x_min = lo.x() + box.brim, x_max = hi.x() - box.width - box.brim;
-        const double y_min = lo.y() + box.brim, y_max = hi.y() - box.depth - box.brim;
-        box.x = std::clamp(pos.x(), x_min, std::max(x_min, x_max));
-        box.y = std::clamp(pos.y(), y_min, std::max(y_min, y_max));
+        const double x_min = lo.x() + box.brim, x_max = std::max(x_min, hi.x() - box.width - box.brim);
+        const double y_min = lo.y() + box.brim, y_max = std::max(y_min, hi.y() - box.depth - box.brim);
+        box.x = std::clamp(pos.x(), x_min, x_max);
+        box.y = std::clamp(pos.y(), y_min, y_max);
+        avoid_tower_obstacles(box.x, box.y, box.width, box.depth, x_min, x_max, y_min, y_max, forbidden, box.brim);
         return box;
     }
-    // Default position of the printer, kept away from the border.
+    // Default position of the printer, kept away from the border and pushed out of what it must keep clear of
+    // (PartPlateList::set_default_wipe_tower_pos_for_plate() with wipe_tower_pullback_then_avoid()).
     Vec2d pos(0.644, 0.977);
     if (const auto *opt = cfg.option<ConfigOptionPoint>("default_wipe_tower_pos"))
         pos = opt->value;
     const Vec2d  size  = b.bbox.size();
-    const double x_min = lo.x() + WIPE_TOWER_BORDER, x_max = hi.x() - box.width - WIPE_TOWER_BORDER;
-    const double y_min = lo.y() + WIPE_TOWER_BORDER, y_max = hi.y() - box.depth - WIPE_TOWER_BORDER;
-    box.x = std::clamp(std::clamp(pos.x(), 0., 1.) * size.x(), x_min, std::max(x_min, x_max));
-    box.y = std::clamp(std::clamp(pos.y(), 0., 1.) * size.y(), y_min, std::max(y_min, y_max));
+    const double x_min = lo.x() + WIPE_TOWER_BORDER, x_max = std::max(x_min, hi.x() - box.width - WIPE_TOWER_BORDER);
+    const double y_min = lo.y() + WIPE_TOWER_BORDER, y_max = std::max(y_min, hi.y() - box.depth - WIPE_TOWER_BORDER);
+    box.x = std::clamp(std::clamp(pos.x(), 0., 1.) * size.x(), x_min, x_max);
+    box.y = std::clamp(std::clamp(pos.y(), 0., 1.) * size.y(), y_min, y_max);
+    avoid_tower_obstacles(box.x, box.y, box.width, box.depth, x_min, x_max, y_min, y_max, forbidden, box.brim);
     return box;
 }
 
@@ -1071,7 +1150,11 @@ void Engine::Impl::apply_project_settings(const DynamicPrintConfig &config)
     }
 
     // 2. the model related settings that the author changed
+    const auto *clumping_area = printer_config().option<ConfigOptionPoints>("wrapping_exclude_area");
     for (const auto &[key, value] : project_settings(config)) {
+        // Bambu Studio switches the clumping detection off on printers that have none.
+        if (key == "enable_wrapping_detection" && (clumping_area == nullptr || clumping_area->values.size() < 3))
+            continue;
         try {
             set_setting("process", key, value);
         } catch (const std::exception &e) {
@@ -1475,9 +1558,10 @@ std::string Engine::import_pending(const std::string &options_json)
                 placed.emplace_back(obj->instances[i], std::max(on, 0));
             }
         if (scene_was_empty) {
+            // (the slices go with the plates)
             p->plates.clear();
             p->instance_plates.clear();
-            p->sliced_plate = -1;
+            p->toolpaths_of.reset();
         }
         // On a plate of the same size the copies keep their places, and so does the prime tower (Bambu Studio keeps
         // its place per plate in wipe_tower_x / wipe_tower_y, padded with the first one); else the layout of each
@@ -1586,7 +1670,7 @@ void Engine::clear_scene()
     p->plates.assign(1, PlateInfo());
     p->current_plate = 0;
     p->instance_plates.clear();
-    p->sliced_plate = -1;
+    p->toolpaths_of.reset();
     p->place_wipe_tower();
 }
 

@@ -122,6 +122,11 @@ void Engine::Impl::drop_copies_to_bed(ModelObject &object, int plate)
 
 void Engine::Impl::erase_plate(int plate)
 {
+    // The tool paths of the plate go with its slice.
+    if (toolpaths_of && toolpaths_of == plates[size_t(plate)].slice) {
+        toolpaths.clear();
+        toolpaths_of.reset();
+    }
     plates.erase(plates.begin() + plate);
     for (auto it = instance_plates.begin(); it != instance_plates.end();) {
         if (it->second == plate) {
@@ -138,10 +143,7 @@ void Engine::Impl::erase_plate(int plate)
     if (current_plate >= plate && !(current_plate == plate && plate == 0))
         --current_plate;
     current_plate = std::clamp(current_plate, 0, plate_count() - 1);
-    if (sliced_plate == plate)
-        sliced_plate = -1;
-    else if (sliced_plate > plate)
-        --sliced_plate;
+    // (the slices of the other plates move with them: their G-code does not depend on the number of the plate)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -152,7 +154,8 @@ json Engine::Impl::plates_list() const
 {
     const BedInfo                     b = bed();
     std::optional<DynamicPrintConfig> flat;
-    json                              list = json::array();
+    json                              list        = json::array();
+    const std::uint64_t               config_part = config_fingerprint();
     for (int i = 0; i < plate_count(); ++i) {
         size_t objects = 0, instances = 0;
         bool   all_inside = true;
@@ -177,43 +180,72 @@ json Engine::Impl::plates_list() const
             item["wipe_tower"] = tower_json(b, *tower);
         else
             item["wipe_tower"] = nullptr;
-        item["sliced"]  = i == sliced_plate && slice_fingerprint(i) == sliced_fingerprint;
-        item["summary"] = nullptr;
+        const std::shared_ptr<PlateSlice> slice = slice_of(i, config_part);
+        item["sliced"]  = slice != nullptr && slice->sliced();
+        item["summary"] = slice != nullptr && slice->sliced() ? slice->summary : json();
+        if (slice != nullptr && !slice->error_code.empty())
+            item["slice_error"] = {{"code", slice->error_code}, {"message", slice->error_message}};
+        else
+            item["slice_error"] = nullptr;
         list.push_back(std::move(item));
     }
     return list;
 }
 
-std::uint64_t Engine::Impl::slice_fingerprint(int plate) const
+namespace {
+
+// FNV-1a, in steps
+struct Fingerprint
 {
-    // FNV-1a over everything that the slice of the plate is made from
-    std::uint64_t hash      = 14695981039346656037ull;
-    auto          add_bytes = [&hash](const void *data, size_t size) {
+    std::uint64_t hash = 14695981039346656037ull;
+
+    void add_bytes(const void *data, size_t size)
+    {
         const auto *bytes = static_cast<const unsigned char *>(data);
         for (size_t i = 0; i < size; ++i) {
             hash ^= bytes[i];
             hash *= 1099511628211ull;
         }
-    };
-    auto add      = [&add_bytes](const auto &value) { add_bytes(&value, sizeof(value)); };
-    auto add_text = [&](const std::string &text) {
+    }
+    template<class T> void add(const T &value) { add_bytes(&value, sizeof(value)); }
+    void add_text(const std::string &text)
+    {
         add(text.size());
         add_bytes(text.data(), text.size());
-    };
+    }
+};
+
+} // namespace
+
+std::uint64_t Engine::Impl::config_fingerprint() const
+{
+    // The configuration, without the positions of the prime towers of the plates: each plate adds its own.
+    Fingerprint        fp;
+    DynamicPrintConfig config = build_print_config();
+    config.erase("wipe_tower_x");
+    config.erase("wipe_tower_y");
+    for (const std::string &key : config.keys()) {
+        fp.add_text(key);
+        fp.add_text(config.opt_serialize(key));
+    }
+    return fp.hash;
+}
+
+std::uint64_t Engine::Impl::slice_fingerprint(int plate) const { return slice_fingerprint(plate, config_fingerprint()); }
+
+std::uint64_t Engine::Impl::slice_fingerprint(int plate, std::uint64_t config_part) const
+{
+    // FNV-1a over everything that the slice of the plate is made from, continued from that of the configuration
+    Fingerprint fp;
+    fp.hash         = config_part;
+    auto add        = [&fp](const auto &value) { fp.add(value); };
     auto add_matrix = [&add](const Transform3d &m) {
         for (int r = 0; r < 4; ++r)
             for (int c = 0; c < 4; ++c)
                 add(m(r, c));
     };
 
-    // The configuration, with the position of the prime tower of this plate instead of that of all plates.
-    DynamicPrintConfig config = build_print_config();
-    config.erase("wipe_tower_x");
-    config.erase("wipe_tower_y");
-    for (const std::string &key : config.keys()) {
-        add_text(key);
-        add_text(config.opt_serialize(key));
-    }
+    // The position of the prime tower of this plate.
     for (const char *key : {"wipe_tower_x", "wipe_tower_y"})
         if (const auto *opt = project_config().option<ConfigOptionFloats>(key); opt != nullptr && size_t(plate) < opt->values.size())
             add(opt->values[size_t(plate)]);
@@ -252,7 +284,7 @@ std::uint64_t Engine::Impl::slice_fingerprint(int plate) const
             add(int(inst->print_volume_state));
         }
     }
-    return hash;
+    return fp.hash;
 }
 
 std::array<std::string, 2> nozzle_names_of(const std::string &model_id)
@@ -281,6 +313,7 @@ std::string Engine::plates_json() const
     out["current_plate"] = p->current_plate;
     out["max_plates"]    = MAX_PLATES;
     out["plates"]        = p->plates_list();
+    out["toolpaths_plate"] = p->toolpaths_plate();
     return out.dump();
 }
 

@@ -1,4 +1,4 @@
-// Engine: slicing, the tool path data for the layer preview and the export of the print file.
+// Engine: slicing the plates, what a print file records about a slice, and the pictures of the plates.
 #include "engine_impl.hpp"
 #include "thumbnail.hpp"
 #include "translations.hpp"
@@ -26,9 +26,6 @@ namespace {
 
 // Size of the preview pictures inside the print file (the size Bambu Studio uses).
 const unsigned PREVIEW_SIZE = 512;
-// Tool path points that are closer together than this are merged for the preview (mm).
-const float TOOLPATH_MIN_STEP = 0.05f;
-const uint32_t STRIP_RESTART = 0xFFFFFFFFu;
 
 // Share of the progress bar that belongs to the engine; the rest is the export of the print file.
 const int ENGINE_PROGRESS_SHARE = 94;
@@ -153,12 +150,15 @@ void collect_result_messages(const GCodeProcessorResult &result, int extruder_co
     }
 }
 
-// Gives the configuration of a slice the position of the prime tower of one plate (as the only one).
-void use_tower_of_plate(DynamicPrintConfig &config, int plate)
+// The slicer reads the prime tower of the plate that it slices from its entry in wipe_tower_x / wipe_tower_y
+// (Print::set_plate_index()). The lists get that position for every plate up to this one: what the other plates
+// have does not belong to this slice.
+void use_tower_of_plate_at(DynamicPrintConfig &config, int plate)
 {
+    const size_t count = size_t(std::max(plate, 0)) + 1;
     for (const char *key : {"wipe_tower_x", "wipe_tower_y"})
         if (auto *opt = config.option<ConfigOptionFloats>(key); opt != nullptr && !opt->values.empty())
-            opt->values = {opt->values[std::min(size_t(std::max(plate, 0)), opt->values.size() - 1)]};
+            opt->values.assign(count, opt->values[std::min(count - 1, opt->values.size() - 1)]);
 }
 
 // Triangle meshes of everything that is printed, coloured by filament, for the preview pictures.
@@ -251,210 +251,70 @@ PlateBBoxData first_layer_boxes(Print &print, const GCodeProcessorResult &result
 } // namespace
 
 // ---------------------------------------------------------------------------------------
-// tool paths for the layer preview
+// what a print file records about a slice
 // ---------------------------------------------------------------------------------------
 
-void Engine::Impl::build_toolpaths()
+DynamicPrintConfig Engine::Impl::print_file_config() const
 {
-    toolpaths.clear();
-    const std::vector<GCodeProcessorResult::MoveVertex> &moves = gcode_result.moves;
-    if (moves.size() < 2)
-        return;
-
-    size_t extrusions = 0;
-    for (const GCodeProcessorResult::MoveVertex &move : moves)
-        if (move.type == EMoveType::Extrude)
-            ++extrusions;
-    ToolpathData &tp = toolpaths;
-    tp.positions.reserve((extrusions + extrusions / 4) * 3);
-    tp.roles.reserve(extrusions + extrusions / 4);
-    tp.filaments.reserve(extrusions + extrusions / 4);
-    tp.indices.reserve(extrusions + extrusions / 2);
-
-    const float min_step2      = TOOLPATH_MIN_STEP * TOOLPATH_MIN_STEP;
-    bool        strip_open     = false;
-    uint8_t     strip_role     = 0;
-    uint8_t     strip_filament = 0;
-    Vec3f       last_vertex    = Vec3f::Zero();
-    bool        have_layer     = false;
-    float       layer_z        = 0.f;
-
-    auto add_vertex = [&](const Vec3f &pos, uint8_t role, uint8_t filament) {
-        tp.indices.push_back(uint32_t(tp.positions.size() / 3));
-        tp.positions.push_back(pos.x());
-        tp.positions.push_back(pos.y());
-        tp.positions.push_back(pos.z());
-        tp.roles.push_back(role);
-        tp.filaments.push_back(filament);
-        last_vertex = pos;
-    };
-    auto end_strip = [&]() {
-        if (strip_open) {
-            tp.indices.push_back(STRIP_RESTART);
-            strip_open = false;
-        }
-    };
-
-    for (size_t i = 1; i < moves.size(); ++i) {
-        const GCodeProcessorResult::MoveVertex &curr = moves[i];
-        if (curr.type != EMoveType::Extrude) {
-            end_strip();
-            continue;
-        }
-        // A new layer starts whenever the nominal print height changes. Extrusions of the start
-        // sequence (before the first layer) are shown together with the first layer.
-        if (curr.print_z > 0.f && (!have_layer || std::abs(curr.print_z - layer_z) > 1e-4f)) {
-            end_strip();
-            if (have_layer)
-                tp.layer_index_end.push_back(int32_t(tp.indices.size()));
-            tp.layer_z.push_back(curr.print_z);
-            layer_z    = curr.print_z;
-            have_layer = true;
-        }
-        const uint8_t role     = uint8_t(curr.extrusion_role);
-        const uint8_t filament = curr.extruder_id;
-        if (!strip_open || role != strip_role || filament != strip_filament) {
-            end_strip();
-            add_vertex(moves[i - 1].position, role, filament);
-            strip_open     = true;
-            strip_role     = role;
-            strip_filament = filament;
-        }
-        auto add_point = [&](const Vec3f &pos) {
-            if ((pos - last_vertex).squaredNorm() >= min_step2)
-                add_vertex(pos, role, filament);
-        };
-        if (curr.is_arc_move_with_interpolation_points())
-            for (const Vec3f &pos : curr.interpolation_points)
-                add_point(pos);
-        add_point(curr.position);
-    }
-    end_strip();
-    if (!tp.indices.empty()) {
-        if (!have_layer)
-            tp.layer_z.push_back(0.f);
-        tp.layer_index_end.push_back(int32_t(tp.indices.size()));
-    } else {
-        tp.layer_z.clear();
-        tp.layer_index_end.clear();
-    }
-    tp.positions.shrink_to_fit();
-    tp.roles.shrink_to_fit();
-    tp.filaments.shrink_to_fit();
-    tp.indices.shrink_to_fit();
-}
-
-// ---------------------------------------------------------------------------------------
-// print file (.gcode.3mf)
-// ---------------------------------------------------------------------------------------
-
-// Writes the sliced plate in the container format that Bambu printers accept, the same way Bambu
-// Studio does for "send": G-code, slicing information, used settings and preview pictures.
-// The geometry itself is not stored. Returns the filament usage as it is recorded in the file.
-json Engine::Impl::export_3mf(const std::string &output_path)
-{
-    Print        &pr = *print;
-    const BedInfo b  = bed();
-
-    // --- configuration that is stored in the file ---
     DynamicPrintConfig cfg = bundle->full_config_for_3mf();
     apply_filament_overrides(cfg);
-    use_tower_of_plate(cfg, current_plate);
-    {
-        // In single diameter mode every filament prints with the printer's nozzle diameter.
-        auto *diameter_map = cfg.option<ConfigOptionStrings>("filament_diameter_map", true);
-        if (multi_nozzle_diameter_mode_enabled(project_config())) {
-            if (const auto *selected = project_config().option<ConfigOptionStrings>("filament_diameter_map"))
-                diameter_map->values = selected->values;
-        } else {
-            const double primary = primary_nozzle_diameter(cfg);
-            if (primary > 0.)
-                diameter_map->values.assign(diameter_map->values.size(), format_diameter_to_str(primary));
-        }
+    // In single diameter mode every filament prints with the printer's nozzle diameter.
+    auto *diameter_map = cfg.option<ConfigOptionStrings>("filament_diameter_map", true);
+    if (multi_nozzle_diameter_mode_enabled(project_config())) {
+        if (const auto *selected = project_config().option<ConfigOptionStrings>("filament_diameter_map"))
+            diameter_map->values = selected->values;
+    } else {
+        const double primary = primary_nozzle_diameter(cfg);
+        if (primary > 0.)
+            diameter_map->values.assign(diameter_map->values.size(), format_diameter_to_str(primary));
     }
+    return cfg;
+}
 
-    // --- preview pictures ---
-    std::vector<std::string> colors;
-    if (const auto *opt = cfg.option<ConfigOptionStrings>("filament_colour"))
-        colors = opt->values;
-    PreviewScene scene;
-    build_preview_scene(model, colors, [](const ModelInstance &instance) { return instance.is_printable(); }, scene);
-    ThumbnailData       thumb, thumb_no_light, thumb_top, thumb_pick;
-    const BoundingBoxf3 plate_box = b.volume_box();
-    render_thumbnail(thumb, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Iso, RasterMode::Lit);
-    render_thumbnail(thumb_no_light, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Iso, RasterMode::NoLight);
-    render_thumbnail(thumb_top, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Top, RasterMode::Lit);
-    render_thumbnail(thumb_pick, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Top, RasterMode::Pick);
-    scene = PreviewScene();
+namespace {
 
-    // --- first layer information ---
-    PlateBBoxData boxes = first_layer_boxes(pr, gcode_result);
-
-    // --- description of the plate ---
-    PlateDataPtrs plates;
-    struct Release
-    {
-        PlateDataPtrs &list;
-        ~Release() { release_PlateData_list(list); }
-    } release{plates};
-    PlateData *plate = new PlateData();
-    plates.push_back(plate);
-
-    plate->plate_index   = 0;
-    plate->filament_maps = filament_map();
-    if (extruder_count() > 1 || has_nozzle_rack()) {
-        // The nozzle of every filament is fixed by the app (see build_print_config()).
-        plate->config.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmManual));
-        plate->config.set_key_value("filament_map", new ConfigOptionInts(plate->filament_maps));
-    }
-    if (boxes.is_valid())
-        plate->pattern_bbox_file = "valid_pattern_bbox";
-    plate->plate_thumbnail.load_from(thumb);
-    plate->no_light_thumbnail_file = "valid_no_light";
-    plate->top_file                = "valid_top";
-    plate->pick_file               = "valid_pick";
-    for (size_t o = 0; o < model.objects.size(); ++o)
-        for (size_t i = 0; i < model.objects[o]->instances.size(); ++i)
-            if (model.objects[o]->instances[i]->is_printable())
-                plate->objects_and_instances.emplace_back(int(o), int(i));
-
-    const PrintEstimatedStatistics::Mode &normal = gcode_result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
-    plate->gcode_file               = gcode_result.filename;
+// What a print file records about the slice that `print` and `result` hold, as Bambu Studio collects it for a sliced
+// plate (PartPlateList::store_to_3mf_structure(), Plater::export_3mf()). The filaments get their material, id and
+// colour from `cfg`. What depends on the plate's place in the file is filled in when the file is written.
+std::unique_ptr<PlateData> plate_record(Print &print, GCodeProcessorResult &result, const PlateBBoxData &boxes, DynamicPrintConfig &cfg)
+{
+    auto plate = std::make_unique<PlateData>();
+    const PrintEstimatedStatistics::Mode &normal = result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
     plate->is_sliced_valid          = true;
     plate->gcode_prediction         = std::to_string(int(normal.time));
-    plate->toolpath_outside         = gcode_result.toolpath_outside;
-    plate->timelapse_warning_code   = gcode_result.timelapse_warning_code;
-    plate->is_label_object_enabled  = gcode_result.label_object_enabled;
-    plate->limit_filament_maps      = gcode_result.limit_filament_maps;
-    plate->layer_filaments          = gcode_result.layer_filaments;
-    plate->filament_change_sequence = gcode_result.filament_change_sequence;
-    plate->nozzle_change_sequence   = gcode_result.nozzle_change_sequence;
-    plate->optimal_assignment       = gcode_result.optimal_assignment;
-    plate->pause_printing           = gcode_result.pause_printing;
+    plate->toolpath_outside         = result.toolpath_outside;
+    plate->timelapse_warning_code   = result.timelapse_warning_code;
+    plate->is_label_object_enabled  = result.label_object_enabled;
+    plate->limit_filament_maps      = result.limit_filament_maps;
+    plate->layer_filaments          = result.layer_filaments;
+    plate->filament_change_sequence = result.filament_change_sequence;
+    plate->nozzle_change_sequence   = result.nozzle_change_sequence;
+    plate->optimal_assignment       = result.optimal_assignment;
+    plate->pause_printing           = result.pause_printing;
     plate->first_layer_time         = std::to_string(boxes.first_layer_time);
-    const PrintStatistics &ps = pr.print_statistics();
+    const PrintStatistics &ps = print.print_statistics();
     if (ps.total_weight != 0.)
         plate->gcode_weight = (boost::format("%.2f") % ps.total_weight).str();
-    plate->is_support_used                = pr.is_support_used();
-    plate->support_material_on_wipe_tower = pr.support_material_on_wipe_tower();
-    plate->parse_filament_info(&gcode_result);
-
-    plate->printer_model_id = bundle->printers.get_edited_preset().get_printer_type(bundle.get());
-    if (const auto *opt = dynamic_cast<const ConfigOptionFloatsNullable *>(cfg.option("nozzle_diameter")))
-        plate->nozzle_diameters = opt->serialize();
+    plate->is_support_used                = print.is_support_used();
+    plate->support_material_on_wipe_tower = print.support_material_on_wipe_tower();
+    plate->parse_filament_info(&result);
 
     const auto *filament_colors = dynamic_cast<const ConfigOptionStrings *>(cfg.option("filament_colour"));
     const auto *filament_ids    = dynamic_cast<const ConfigOptionStrings *>(cfg.option("filament_ids"));
-    const std::vector<int> maps = filament_map();
-    json filaments = json::array();
     for (FilamentInfo &info : plate->slice_filaments_info) {
         std::string display_type;
         info.type        = cfg.get_filament_type(display_type, info.id);
         info.filament_id = filament_ids != nullptr ? filament_ids->get_at(size_t(info.id)) : std::string();
         info.color       = filament_colors != nullptr ? filament_colors->get_at(size_t(info.id)) : std::string("#FFFFFF");
-        boxes.filament_ids.push_back(info.id);
-        boxes.filament_colors.push_back(info.color);
+    }
+    return plate;
+}
 
+// The filament usage of the summary, as the print file records it.
+json filaments_json(const PlateData &record, const std::vector<std::string> &presets, const std::vector<int> &maps)
+{
+    json filaments = json::array();
+    for (const FilamentInfo &info : record.slice_filaments_info) {
         json jf;
         jf["index"]       = info.id;
         jf["type"]        = info.type;
@@ -464,46 +324,42 @@ json Engine::Impl::export_3mf(const std::string &output_path)
         jf["used_m"]      = info.used_m;
         jf["for_object"]  = info.used_for_object;
         jf["for_support"] = info.used_for_support;
-        jf["preset"]      = size_t(info.id) < bundle->filament_presets.size() ? bundle->filament_presets[size_t(info.id)] : std::string();
+        jf["preset"]      = size_t(info.id) < presets.size() ? presets[size_t(info.id)] : std::string();
         jf["extruder"]    = size_t(info.id) < maps.size() ? maps[size_t(info.id)] : 1;
         filaments.push_back(std::move(jf));
     }
-
-    // --- write the container ---
-    const std::string tmp_path = output_path + ".part";
-    boost::system::error_code ec;
-    fs::remove(tmp_path, ec);
-
-    StoreParams params;
-    params.path                    = tmp_path.c_str();
-    params.model                   = &model;
-    params.plate_data_list         = plates;
-    params.export_plate_idx        = 0;
-    params.config                  = &cfg;
-    params.thumbnail_data          = {&thumb};
-    params.no_light_thumbnail_data = {&thumb_no_light};
-    params.top_thumbnail_data      = {&thumb_top};
-    params.pick_thumbnail_data     = {&thumb_pick};
-    params.id_bboxes               = {&boxes};
-    params.strategy = SaveStrategy::Silence | SaveStrategy::SkipModel | SaveStrategy::WithGcode | SaveStrategy::SkipAuxiliary | SaveStrategy::Zip64;
-
-    bool stored = false;
-    try {
-        stored = store_bbs_3mf(params);
-    } catch (const std::exception &e) {
-        fs::remove(tmp_path, ec);
-        throw Error(std::string("Writing the print file failed: ") + e.what(), "export");
-    }
-    if (!stored) {
-        fs::remove(tmp_path, ec);
-        throw Error("Writing the print file failed.", "export");
-    }
-    fs::rename(tmp_path, output_path, ec);
-    if (ec) {
-        fs::remove(tmp_path, ec);
-        throw Error("Writing the print file failed: " + ec.message(), "export");
-    }
     return filaments;
+}
+
+json nozzle_json(const MultiNozzleUtils::NozzleInfo &nozzle)
+{
+    return {{"diameter", nozzle.diameter}, {"volume_type", int(nozzle.volume_type)}, {"extruder_id", nozzle.extruder_id}, {"group_id", nozzle.group_id}};
+}
+
+} // namespace
+
+json nozzle_grouping_json(const GCodeProcessorResult &result)
+{
+    // DevSliceContext::CreateFromNormal() takes these from the G-code result of the plate.
+    const std::shared_ptr<MultiNozzleUtils::NozzleGroupResultBase> &group = result.nozzle_group_result;
+    if (!group)
+        return nullptr;
+    json used = json::array();
+    for (const MultiNozzleUtils::NozzleInfo &nozzle : group->get_used_nozzles_in_extruder())
+        used.push_back(nozzle_json(nozzle));
+    json by_filament = json::object();
+    for (unsigned int filament : group->get_used_filaments()) {
+        json nozzles = json::array();
+        for (const MultiNozzleUtils::NozzleInfo &nozzle : group->get_nozzles_for_filament(int(filament)))
+            nozzles.push_back(nozzle_json(nozzle));
+        by_filament[std::to_string(filament)] = std::move(nozzles);
+    }
+    json out;
+    out["used_logic_nozzles"]         = std::move(used);
+    out["nozzles_by_filament"]        = std::move(by_filament);
+    out["filament_change_sequence"]   = result.filament_change_sequence;
+    out["support_dynamic_nozzle_map"] = group->is_support_dynamic_nozzle_map();
+    return out;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -530,43 +386,130 @@ std::vector<uint8_t> Engine::Impl::plate_picture(int plate, int width, int heigh
     return out;
 }
 
+void Engine::Impl::print_file_pictures(int plate, const std::vector<std::string> &colors, ThumbnailData &iso, ThumbnailData &no_light,
+                                       ThumbnailData &top, ThumbnailData &pick) const
+{
+    PreviewScene scene;
+    build_preview_scene(model, colors, [this, plate](const ModelInstance &instance) {
+        return lies_on(&instance, plate) && instance.is_printable();
+    }, scene);
+    const BoundingBoxf3 plate_box = bed().volume_box();
+    render_thumbnail(iso, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Iso, RasterMode::Lit);
+    render_thumbnail(no_light, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Iso, RasterMode::NoLight);
+    render_thumbnail(top, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Top, RasterMode::Lit);
+    render_thumbnail(pick, PREVIEW_SIZE, PREVIEW_SIZE, scene.meshes, plate_box, RasterView::Top, RasterMode::Pick);
+}
+
 // ---------------------------------------------------------------------------------------
 // slicing
 // ---------------------------------------------------------------------------------------
 
+PlateSlice::~PlateSlice()
+{
+    if (!gcode_path.empty()) {
+        boost::system::error_code ec;
+        fs::remove(fs::path(gcode_path), ec);
+    }
+}
+
+Engine::Impl::CancelableCall::CancelableCall(Impl &d) : m_d(d)
+{
+    std::lock_guard<std::mutex> lock(d.print_mutex);
+    d.cancelable       = true;
+    d.cancel_requested = false;
+}
+
+Engine::Impl::CancelableCall::~CancelableCall()
+{
+    std::lock_guard<std::mutex> lock(m_d.print_mutex);
+    m_d.cancelable = false;
+}
+
+void Engine::Impl::check_canceled() const
+{
+    if (cancel_requested.load())
+        throw Error("Slicing was canceled.", "canceled");
+}
+
 void Engine::Impl::invalidate_slice()
 {
-    sliced_plate = -1;
+    for (PlateInfo &info : plates)
+        info.slice.reset();
     toolpaths.clear();
+    toolpaths_of.reset();
     gcode_result.reset();
     {
         // The slicer starts anew as well: nothing of what it has kept fits another printer.
         std::lock_guard<std::mutex> lock(print_mutex);
         print.reset();
     }
+    // (the name that the G-code of a slice had before the plates kept their slices)
     boost::system::error_code ec;
     fs::remove(fs::path(tmp_dir) / "plate_1.gcode", ec);
 }
 
-std::string Engine::slice(const std::string &output_path, const ProgressFn &progress)
+std::shared_ptr<PlateSlice> Engine::Impl::slice_of(int plate) const
 {
-    p->require_init();
-    Impl &d = *p;
+    if (plate < 0 || plate >= plate_count() || !plates[size_t(plate)].slice)
+        return nullptr;
+    return slice_of(plate, config_fingerprint());
+}
 
-    if (d.instances_on(d.current_plate).empty())
+std::shared_ptr<PlateSlice> Engine::Impl::slice_of(int plate, std::uint64_t config_part) const
+{
+    if (plate < 0 || plate >= plate_count())
+        return nullptr;
+    const std::shared_ptr<PlateSlice> &slice = plates[size_t(plate)].slice;
+    if (!slice || slice->fingerprint != slice_fingerprint(plate, config_part))
+        return nullptr;
+    return slice;
+}
+
+int Engine::Impl::toolpaths_plate() const
+{
+    if (!toolpaths_of)
+        return -1;
+    for (int i = 0; i < plate_count(); ++i)
+        if (plates[size_t(i)].slice == toolpaths_of)
+            return i;
+    return -1;
+}
+
+json Engine::Impl::slice_plate(int plate, const std::string &output_path, const ProgressFn &progress, bool keep_toolpaths)
+{
+    Impl &d = *this;
+    // Tool paths in memory that belong to the plate's last slice are of no use anymore.
+    if (keep_toolpaths || (d.toolpaths_of && d.toolpaths_of == d.plates[size_t(plate)].slice)) {
+        d.toolpaths.clear();
+        d.toolpaths_of.reset();
+    }
+    d.plates[size_t(plate)].slice.reset();
+    if (d.instances_on(plate).empty())
         throw Error("The plate is empty.", "empty_plate");
-    d.sliced_plate = -1;
 
-    d.toolpaths.clear();
     d.clamp_object_filaments();
     d.update_volume_state();
-    {
+    d.place_wipe_tower();
+    const std::uint64_t fingerprint = d.slice_fingerprint(plate);
+
+    // A plate that cannot be sliced keeps the reason while it stays the same: slicing it again would fail the same way.
+    auto failed = [&d, plate, fingerprint](const Error &e) {
+        if (e.code() == "canceled" || e.code() == "memory")
+            return;
+        auto result           = std::make_shared<PlateSlice>();
+        result->fingerprint   = fingerprint;
+        result->error_code    = e.code();
+        result->error_message = e.what();
+        d.plates[size_t(plate)].slice = std::move(result);
+    };
+
+    try {
         std::string outside;
         size_t      printable = 0;
         for (const ModelObject *object : d.model.objects) {
             bool object_outside = false;
             for (const ModelInstance *instance : object->instances) {
-                if (!d.lies_on(instance, d.current_plate))
+                if (!d.lies_on(instance, plate))
                     continue;
                 if (instance->print_volume_state != ModelInstancePVS_Inside)
                     object_outside = true;
@@ -580,15 +523,15 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
             throw Error(translate("An object is layed over the boundary of plate.") + " (" + outside + ")", "outside_plate");
         if (printable == 0)
             throw Error("The plate is empty.", "empty_plate");
+        d.check_filament_nozzles(plate);
+    } catch (const Error &e) {
+        failed(e);
+        throw;
     }
-    d.check_filament_nozzles();
 
-    d.place_wipe_tower();
     DynamicPrintConfig config = d.build_print_config();
-    // The slicer reads the position of the prime tower of plate 0: that of the current plate goes there.
-    use_tower_of_plate(config, d.current_plate);
-    const DynamicPrintConfig flat        = d.build_flat_config();
-    const std::uint64_t      fingerprint = d.slice_fingerprint(d.current_plate);
+    use_tower_of_plate_at(config, plate);
+    const DynamicPrintConfig flat = d.build_flat_config();
 
     // The copies on the other plates are not part of this slice: the slicer leaves out what is not printable.
     struct OtherPlates
@@ -602,7 +545,7 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     } other_plates;
     for (ModelObject *object : d.model.objects)
         for (ModelInstance *instance : object->instances)
-            if (instance->printable && !d.lies_on(instance, d.current_plate)) {
+            if (instance->printable && !d.lies_on(instance, plate)) {
                 instance->printable = false;
                 other_plates.hidden.push_back(instance);
             }
@@ -634,8 +577,7 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
         if (!d.print)
             d.print = std::make_unique<Print>();
         d.print->restart();
-        d.cancel_requested = false;
-        d.slicing          = true;
+        d.slicing = true;
     }
     struct Busy
     {
@@ -652,11 +594,6 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     } busy{d};
     Print &print = *d.print;
 
-    auto check_canceled = [&d]() {
-        if (d.cancel_requested.load())
-            throw Error("Slicing was canceled.", "canceled");
-    };
-
     std::mutex progress_mutex; // the engine reports its status from worker threads, too
     auto       report = [&](int percent, const std::string &text) {
         if (!progress)
@@ -672,44 +609,56 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     });
 
     std::vector<std::string> warnings;
-    const std::string        gcode_path = (fs::path(d.tmp_dir) / "plate_1.gcode").string();
+    // Every slice writes its own file: a plate keeps its G-code while its slice is valid.
+    const std::string gcode_path = (fs::path(d.tmp_dir) / ("slice_" + std::to_string(++d.gcode_serial) + ".gcode")).string();
+    auto              result     = std::make_shared<PlateSlice>();
+    result->fingerprint          = fingerprint;
+    result->gcode_path           = gcode_path;
     try {
-        print.set_plate_index(0);
-        print.set_plate_origin(Vec3d::Zero());
-        print.apply(d.model, config);
-        // The G-code is always written anew, so that statistics and preview belong to this run.
-        print.set_gcode_file_invalidated();
-        Model::setExtruderParams(flat, int(d.filament_count()));
-        Model::setPrintSpeedTable(flat, print.config());
-        print.set_BBL_Printer(d.bundle->printers.get_edited_preset().is_bbl_vendor_preset(d.bundle.get()));
+        try {
+            // (the copies stand on their plate at its own coordinates, so its origin is that of the bed)
+            print.set_plate_index(plate);
+            print.set_plate_origin(Vec3d::Zero());
+            print.apply(d.model, config);
+            // The G-code is always written anew, so that statistics and preview belong to this run.
+            print.set_gcode_file_invalidated();
+            Model::setExtruderParams(flat, int(d.filament_count()));
+            Model::setPrintSpeedTable(flat, print.config());
+            print.set_BBL_Printer(d.bundle->printers.get_edited_preset().is_bbl_vendor_preset(d.bundle.get()));
 
-        if (print.empty())
-            throw Error("The plate is empty.", "empty_plate");
+            if (print.empty())
+                throw Error("The plate is empty.", "empty_plate");
 
-        std::vector<StringObjectException>     validation_warnings;
-        Polygons                               collision_polygons;
-        std::vector<std::pair<Polygon, float>> height_polygons;
-        const StringObjectException            problem = print.validate(&validation_warnings, &collision_polygons, &height_polygons);
-        if (!problem.string.empty())
-            throw Error(problem.string, "validation");
-        for (const StringObjectException &warning : validation_warnings)
-            add_unique(warnings, warning.string);
+            std::vector<StringObjectException>     validation_warnings;
+            Polygons                               collision_polygons;
+            std::vector<std::pair<Polygon, float>> height_polygons;
+            const StringObjectException            problem = print.validate(&validation_warnings, &collision_polygons, &height_polygons);
+            if (!problem.string.empty())
+                throw Error(problem.string, "validation");
+            for (const StringObjectException &warning : validation_warnings)
+                add_unique(warnings, warning.string);
 
-        check_canceled();
-        d.gcode_result.reset();
-        print.process();
-        check_canceled();
-        print.export_gcode(gcode_path, &d.gcode_result, nullptr);
-    } catch (const Error &) {
-        throw;
-    } catch (const CanceledException &) {
-        throw Error("Slicing was canceled.", "canceled");
-    } catch (const std::exception &e) {
-        if (print.canceled() || d.cancel_requested.load())
+            d.check_canceled();
+            d.gcode_result.reset();
+            print.process();
+            d.check_canceled();
+            print.export_gcode(gcode_path, &d.gcode_result, nullptr);
+        } catch (const Error &) {
+            throw;
+        } catch (const CanceledException &) {
             throw Error("Slicing was canceled.", "canceled");
-        throw Error(e.what(), "slicing");
+        } catch (const std::bad_alloc &) {
+            throw Error("Out of memory", "memory");
+        } catch (const std::exception &e) {
+            if (print.canceled() || d.cancel_requested.load())
+                throw Error("Slicing was canceled.", "canceled");
+            throw Error(e.what(), "slicing");
+        }
+        d.check_canceled();
+    } catch (const Error &e) {
+        failed(e);
+        throw;
     }
-    check_canceled();
 
     // --- results ---
     report(ENGINE_PROGRESS_SHARE + 1, translate("Generating G-code"));
@@ -718,46 +667,39 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     std::map<std::string, std::pair<std::string, std::string>> warning_codes;
     collect_result_messages(d.gcode_result, d.extruder_count(), d.nozzle_names(), errors, warnings, warning_codes);
 
-    d.build_toolpaths();
+    // What a print file records about the slice, while the slicer still has it.
+    DynamicPrintConfig file_config = d.print_file_config();
+    result->first_layer = first_layer_boxes(print, d.gcode_result);
+    result->record      = plate_record(print, d.gcode_result, result->first_layer, file_config);
+
+    ToolpathData  scratch;
+    ToolpathData &tp = keep_toolpaths ? d.toolpaths : scratch;
+    slicy::build_toolpaths(d.gcode_result.moves, tp);
     // The raw move list is by far the largest part of the result; only the compact copy is kept.
     std::vector<GCodeProcessorResult::MoveVertex>().swap(d.gcode_result.moves);
     std::vector<size_t>().swap(d.gcode_result.lines_ends);
-    check_canceled();
-
-    report(ENGINE_PROGRESS_SHARE + 3, translate("Exporting 3mf file"));
-    json filaments;
-    try {
-        filaments = d.export_3mf(output_path);
-    } catch (const Error &) {
-        throw;
-    } catch (const std::exception &e) {
-        throw Error(std::string("Writing the print file failed: ") + e.what(), "export");
-    }
+    d.check_canceled();
 
     const PrintEstimatedStatistics       &estimate = d.gcode_result.print_statistics;
     const PrintEstimatedStatistics::Mode &normal   = estimate.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
     const PrintStatistics                &ps       = print.print_statistics();
 
     json out;
-    out["output"]             = output_path;
-    boost::system::error_code ec;
-    const auto                size = fs::file_size(output_path, ec);
-    out["size"]               = ec ? 0 : uint64_t(size);
     out["time_s"]             = int(std::lround(normal.time));
     out["prepare_time_s"]     = int(std::lround(normal.prepare_time));
     out["first_layer_time_s"] = int(std::lround(d.gcode_result.initial_layer_time));
-    out["layers"]             = d.toolpaths.layer_z.size();
-    out["height"]             = d.toolpaths.layer_z.empty() ? 0.f : *std::max_element(d.toolpaths.layer_z.begin(), d.toolpaths.layer_z.end());
+    out["layers"]             = tp.layer_z.size();
+    out["height"]             = tp.layer_z.empty() ? 0.f : *std::max_element(tp.layer_z.begin(), tp.layer_z.end());
     out["weight_g"]           = ps.total_weight;
     out["length_m"]           = ps.total_used_filament / 1000.;
     out["cost"]               = ps.total_cost;
     out["filament_changes"]   = estimate.total_filament_changes;
-    out["filaments"]          = std::move(filaments);
+    out["filaments"]          = filaments_json(*result->record, d.bundle->filament_presets, d.filament_map());
 
     // Kinds of extrusions that occur, for the legend of the layer preview.
     {
         bool present[256] = {false};
-        for (uint8_t role : d.toolpaths.roles)
+        for (uint8_t role : tp.roles)
             present[role] = true;
         json roles = json::array();
         for (int role = 0; role < int(erCount); ++role) {
@@ -795,24 +737,117 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     out["filament_map"]     = d.filament_map();
     if (const auto *opt = d.printer_config().option<ConfigOptionFloatsNullable>("nozzle_diameter"); opt != nullptr && !opt->values.empty())
         out["nozzle_diameter"] = opt->values.front();
+    out["nozzle_grouping"] = nozzle_grouping_json(d.gcode_result);
 
-    d.sliced_plate       = d.current_plate;
-    d.sliced_fingerprint = fingerprint;
+    // The slice belongs to the plate from now on, also if its print file cannot be written.
+    result->summary              = out;
+    d.plates[size_t(plate)].slice = result;
+    if (keep_toolpaths)
+        d.toolpaths_of = result;
+
+    if (!output_path.empty()) {
+        report(ENGINE_PROGRESS_SHARE + 3, translate("Exporting 3mf file"));
+        try {
+            d.write_print_file(output_path, {plate}, PrintFileLayout::OnePlate, nullptr);
+        } catch (const Error &) {
+            throw;
+        } catch (const std::exception &e) {
+            throw Error(std::string("Writing the print file failed: ") + e.what(), "export");
+        }
+        boost::system::error_code ec;
+        const auto                size = fs::file_size(output_path, ec);
+        out["output"]                  = output_path;
+        out["size"]                    = ec ? 0 : uint64_t(size);
+    }
     report(100, "");
+    return out;
+}
+
+std::string Engine::slice(const std::string &output_path, const ProgressFn &progress)
+{
+    p->require_init();
+    Impl::CancelableCall call(*p);
+    return p->slice_plate(p->current_plate, output_path, progress, true).dump();
+}
+
+std::string Engine::slice_all(const ProgressFn &progress)
+{
+    p->require_init();
+    Impl          &d = *p;
+    Impl::CancelableCall call(d);
+
+    std::vector<int> todo;
+    for (int i = 0; i < d.plate_count(); ++i)
+        if (!d.instances_on(i).empty())
+            todo.push_back(i);
+    if (todo.empty())
+        throw Error("The plate is empty.", "empty_plate");
+
+    const int n       = int(todo.size());
+    json      entries = json::array();
+    json      printable = json::array();
+    for (int k = 0; k < n; ++k) {
+        const int   plate = todo[size_t(k)];
+        std::string title = translate("Slicing Plate %d");
+        try {
+            title = (boost::format(title) % (plate + 1)).str();
+        } catch (const std::exception &) {
+            title = "Slicing Plate " + std::to_string(plate + 1);
+        }
+        title += " (" + std::to_string(k + 1) + "/" + std::to_string(n) + ")";
+        auto report = [&progress, &title, k, n](int percent, const std::string &text) {
+            if (progress)
+                progress(percent < 0 ? -1 : (k * 100 + std::clamp(percent, 0, 100)) / n, text.empty() ? title : title + ": " + text);
+        };
+        d.check_canceled();
+        report(0, std::string());
+
+        json entry;
+        entry["plate"] = plate;
+        // As Bambu Studio does, a plate whose slice is still valid is not sliced again.
+        std::shared_ptr<PlateSlice> slice = d.slice_of(plate);
+        if (!slice) {
+            try {
+                d.slice_plate(plate, std::string(), report, plate == d.current_plate);
+            } catch (const Error &e) {
+                if (e.code() == "canceled" || e.code() == "memory")
+                    throw;
+            }
+            slice = d.plates[size_t(plate)].slice;
+        }
+        entry["summary"] = slice && slice->sliced() ? slice->summary : json();
+        if (slice && !slice->error_code.empty())
+            entry["error"] = {{"code", slice->error_code}, {"message", slice->error_message}};
+        else
+            entry["error"] = nullptr;
+        if (slice && slice->printable())
+            printable.push_back(plate);
+        entries.push_back(std::move(entry));
+        report(100, std::string());
+    }
+
+    json out;
+    out["plates"]    = std::move(entries);
+    out["printable"] = std::move(printable);
     return out.dump();
 }
 
 void Engine::cancel()
 {
     std::lock_guard<std::mutex> lock(p->print_mutex);
-    if (p->slicing && p->print) {
+    if (p->cancelable) {
         p->cancel_requested = true;
-        p->print->cancel();
+        if (p->slicing && p->print)
+            p->print->cancel();
     }
 }
 
 const ToolpathData &Engine::toolpaths() const { return p->toolpaths; }
 
-void Engine::release_toolpaths() { p->toolpaths.clear(); }
+void Engine::release_toolpaths()
+{
+    p->toolpaths.clear();
+    p->toolpaths_of.reset();
+}
 
 } // namespace slicy

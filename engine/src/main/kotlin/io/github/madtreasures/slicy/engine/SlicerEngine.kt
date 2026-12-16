@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -207,7 +208,8 @@ class EngineSession internal constructor() {
     /**
      * Removes a plate together with the copies on it; an object without copies left is removed. The plates after it
      * move up. The last plate cannot be removed ([EngineException.LAST_PLATE]). The current plate stays the same plate;
-     * if that is the removed one, the plate before it (or the new first plate) becomes the current one.
+     * if that is the removed one, the plate before it (or the new first plate) becomes the current one. The result of
+     * the plate's last slice goes with it (and its tool paths, if [toolpaths] holds them); the other plates keep theirs.
      */
     fun removePlate(plate: Int) = NativeEngine.nativeRemovePlate(plate)
 
@@ -256,16 +258,83 @@ class EngineSession internal constructor() {
      * [EngineException.CANCELED] if [SlicerEngine.cancel] was called meanwhile, and with
      * [EngineException.VALIDATION] for what Bambu Studio refuses as well, e.g. a filament that no hotend of its
      * nozzle can print ("The right nozzle can not print Bambu TPU 85A.").
+     *
+     * The plate is plate 1 of the file (Metadata/plate_1.gcode), whichever plate of the project it is. The result
+     * stays with the plate ([ScenePlate.summary]) until something it depends on changes, the tool paths in memory
+     * ([toolpaths]) are those of the plate; a failed slice leaves its reason with the plate ([ScenePlate.sliceError]).
      */
     fun slice(output: File, progress: ProgressListener? = null): SliceResult {
         output.parentFile?.mkdirs()
         return SliceResult.parse(NativeEngine.nativeSlice(output.absolutePath, progress?.let(::safe)))
     }
 
-    /** Tool paths of the last successful slice. Large: fetch once and call [releaseToolpaths] afterwards. */
+    /**
+     * Tool paths of the last successful slice, or of the plate given to [loadPlateToolpaths]: those of one plate
+     * ([PlateList.toolpathsPlate]). Large: fetch once and call [releaseToolpaths] afterwards.
+     */
     fun toolpaths(): ToolpathData = NativeEngine.nativeToolpaths()
 
     fun releaseToolpaths() = NativeEngine.nativeReleaseToolpaths()
+
+    // --- several plates, print files, G-code files ---
+
+    /**
+     * Slices every plate with copies on it whose result is not valid anymore ([ScenePlate.sliced]), one after the
+     * other; a plate whose result is still valid (also that of a failed slice) is not sliced again, as in Bambu Studio.
+     * A plate that cannot be sliced does not stop the others: its [PlateSliceOutcome.error] says why. [progress] gets
+     * the progress of all plates together and texts like "Slicing Plate 2 (1/3): Generating walls". The results stay
+     * with the plates ([ScenePlate.summary], [ScenePlate.sliceError]) until something that they depend on changes; the
+     * tool paths in memory ([toolpaths]) are those of the current plate if it was sliced in this call. No file is
+     * written: see [exportPlates]. Throws [EngineException] with [EngineException.EMPTY_PLATE] if no plate has copies
+     * and with [EngineException.CANCELED] if [SlicerEngine.cancel] was called (the plates done so far keep their results).
+     */
+    fun sliceAll(progress: ProgressListener? = null): SliceAllResult = SliceAllResult.parse(NativeEngine.nativeSliceAll(progress?.let(::safe)))
+
+    /**
+     * Writes one print file (.gcode.3mf) with the slices of several plates, the way Bambu Studio exports the sliced
+     * plates of a project: plate p is plate p + 1 of the file ([PlateExport.gcodeEntry]), and a printer prints it when it
+     * is asked for that entry. Every plate of the project is listed in the file; G-code, checksum, pictures and slice
+     * information are there for the plates written.
+     * @param plates 0-based plates; each must have a valid printable slice: [EngineException.NOT_SLICED] if it has no
+     * valid result, the code of [ScenePlate.sliceError] if its last slice failed, [EngineException.VALIDATION] if the
+     * result must not be printed. null: every plate that has a valid printable slice ([EngineException.NOT_SLICED] if
+     * none has).
+     * @param withModel also write the objects of all plates, so that the file opens as a project again ([importPending]
+     * with [ImportOptions.keepPlates] restores plates and places)
+     */
+    fun exportPlates(output: File, plates: List<Int>? = null, withModel: Boolean = false, progress: ProgressListener? = null): PlateExport {
+        output.parentFile?.mkdirs()
+        val options = buildMap<String, JsonElement> {
+            if (plates != null) put("plates", JsonArray(plates.map { JsonPrimitive(it) }))
+            put("with_model", JsonPrimitive(withModel))
+        }
+        return PlateExport.parse(NativeEngine.nativeExportPlates(output.absolutePath, JsonObject(options).toString(), progress?.let(::safe)))
+    }
+
+    /**
+     * Makes [toolpaths] return the tool paths of a sliced plate. Those of only one plate are kept in memory: the G-code
+     * of the plate is read again unless they are there already, and those of another plate are dropped first.
+     * [EngineException.NOT_SLICED] if the plate has no valid result of a slice that succeeded.
+     */
+    fun loadPlateToolpaths(plate: Int, progress: ProgressListener? = null) = NativeEngine.nativeLoadPlateToolpaths(plate, progress?.let(::safe))
+
+    /**
+     * Reads a plain G-code file (such as Metadata/plate_N.gcode of a print file) with Bambu Studio's G-code processor
+     * into tool paths of the form that a slice gives. The project is neither used nor changed (objects, plates, results
+     * of slices, a pending import, [toolpaths]). Runs on the engine thread like every call here: other calls wait until
+     * it is done; [SlicerEngine.cancel] stops it. Throws [EngineException] with [EngineException.FILE] (not a G-code
+     * file, no extrusions in it), [EngineException.CANCELED], [EngineException.MEMORY].
+     */
+    fun loadGcode(file: File, progress: ProgressListener? = null): LoadedGcode {
+        val result = NativeEngine.nativeLoadGcode(file.absolutePath, progress?.let(::safe))
+        return LoadedGcode(GcodeSummary.parse(result[0] as String), result[1] as ToolpathData)
+    }
+
+    /**
+     * What Bambu Studio's reader of print files finds in a .gcode.3mf: its plates with their G-code entries, whether
+     * those are there and match their checksums, filaments and hotends. [EngineException.FILE] if it is not a print file.
+     */
+    fun readPrintFile(file: File): PrintFileInfo = PrintFileInfo.parse(NativeEngine.nativeReadPrintFile(file.absolutePath))
 
     val engineVersion: String get() = NativeEngine.nativeEngineVersion()
 
@@ -322,7 +391,10 @@ object SlicerEngine {
         session.block()
     }
 
-    /** Stops a running [EngineSession.slice] as soon as possible. May be called from any thread. */
+    /**
+     * Stops a running [EngineSession.slice], [EngineSession.sliceAll], [EngineSession.exportPlates],
+     * [EngineSession.loadPlateToolpaths] or [EngineSession.loadGcode] as soon as possible. May be called from any thread.
+     */
     fun cancel() {
         // without the library there is nothing that could be running
         if (loaded.get()) NativeEngine.nativeCancel()

@@ -598,9 +598,9 @@ std::vector<int> Engine::Impl::filament_volume_types() const
     return out;
 }
 
-void Engine::Impl::check_filament_nozzles() const
+void Engine::Impl::check_filament_nozzles(int plate) const
 {
-    const std::set<int> used = used_filaments();
+    const std::set<int> used = used_filaments(plate);
     if (used.empty())
         return;
     const std::vector<int> maps      = filament_map();

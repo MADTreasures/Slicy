@@ -537,10 +537,17 @@ data class ScenePlate(
     val allInside: Boolean,
     /** the place of the prime tower of the plate, if it needs one */
     val wipeTower: WipeTower?,
-    /** the result of the last slice is that of this plate, and nothing it depends on has changed since */
+    /**
+     * the plate has the result of a slice that succeeded ([EngineSession.slice], [EngineSession.sliceAll]), and nothing
+     * that the slice depends on has changed since: the copies on the plate (which ones, where, their objects with parts,
+     * settings and painting), the place of its prime tower and the configuration (printer, process, filaments,
+     * settings). A change of one plate leaves the results of the other plates valid; another configuration drops all.
+     */
     val sliced: Boolean,
-    /** what the slice of the plate gave, as [EngineSession.slice] returns it; the engine does not fill it in yet */
+    /** what that slice gave, as [EngineSession.slice] returns it but without [SliceResult.output] and [SliceResult.size]; null if not [sliced] */
     val summary: SliceResult? = null,
+    /** why the last slice of the plate failed, if it did and the plate has not changed since; null otherwise */
+    val sliceError: PlateSliceError? = null,
 ) {
     val isEmpty: Boolean get() = instances == 0
 
@@ -555,18 +562,40 @@ data class ScenePlate(
             wipeTower = o.obj("wipe_tower")?.let(::parseWipeTower),
             sliced = o.bool("sliced"),
             summary = o.obj("summary")?.let { SliceResult.parse(it) },
+            sliceError = o.obj("slice_error")?.let(PlateSliceError::parse),
         )
     }
 }
 
-/** The plates of the project and which of them is the current one. */
-data class PlateList(val currentPlate: Int, val maxPlates: Int, val plates: List<ScenePlate>) {
+/**
+ * Why the slice of a plate failed.
+ * @param code as [EngineException.code] ([EngineException.VALIDATION], [EngineException.OUTSIDE_PLATE], ...)
+ * @param message the engine's text in the selected language
+ */
+data class PlateSliceError(val code: String, val message: String) {
+    companion object {
+        internal fun parse(o: JsonObject) = PlateSliceError(o.str("code", EngineException.ERROR), o.str("message"))
+    }
+}
+
+/**
+ * The plates of the project and which of them is the current one.
+ * @param toolpathsPlate the plate whose tool paths [EngineSession.toolpaths] returns (those of the last
+ * [EngineSession.slice], or of the plate given to [EngineSession.loadPlateToolpaths]), -1 if none. They can be those of
+ * a result that is not valid anymore ([ScenePlate.sliced]).
+ */
+data class PlateList(val currentPlate: Int, val maxPlates: Int, val plates: List<ScenePlate>, val toolpathsPlate: Int = -1) {
     val current: ScenePlate? get() = plates.getOrNull(currentPlate)
 
     companion object {
         fun parse(text: String): PlateList {
             val o = parseObject(text)
-            return PlateList(o.int("current_plate"), o.int("max_plates", 36), o.objects("plates").map(ScenePlate::parse))
+            return PlateList(
+                o.int("current_plate"),
+                o.int("max_plates", 36),
+                o.objects("plates").map(ScenePlate::parse),
+                o.int("toolpaths_plate", -1),
+            )
         }
     }
 }
@@ -724,6 +753,8 @@ data class SliceResult(
     val printerModel: String = "",
     /** [warnings] with what identifies them, in the same order */
     val warningDetails: List<SliceWarning> = warnings.map { SliceWarning(it) },
+    /** how the slice spreads the filaments over the hotends; null where the slicer makes no such grouping */
+    val nozzleGrouping: NozzleGrouping? = null,
 ) {
     fun roleName(id: Int): String = roles.firstOrNull { it.id == id }?.name ?: ""
 
@@ -774,6 +805,245 @@ data class SliceResult(
                 warningDetails = o.objects("warning_details")
                     .map { SliceWarning(it.str("text"), it.str("key"), it.str("code")) }
                     .ifEmpty { o.strings("warnings").map { SliceWarning(it) } },
+                nozzleGrouping = o.obj("nozzle_grouping")?.let(NozzleGrouping::parse),
+            )
+        }
+    }
+}
+
+/**
+ * A hotend as the slicer's grouping of filaments onto nozzles sees it (a logical nozzle).
+ * @param diameter as the slicer writes it ("0.4")
+ * @param volumeType kind of hotend: 0 Standard, 1 High Flow, 2 Hybrid, 3 TPU High Flow, 4 TPU 285, 5 E3D High Flow
+ * @param extruderId the slicer's logical extruder: 0 = left (or the only one), 1 = right
+ * @param groupId the number of the logical nozzle that filaments are grouped onto
+ */
+data class SliceNozzle(val diameter: String, val volumeType: Int, val extruderId: Int, val groupId: Int) {
+    companion object {
+        internal fun parse(o: JsonObject) = SliceNozzle(o.str("diameter"), o.int("volume_type"), o.int("extruder_id", -1), o.int("group_id", -1))
+    }
+}
+
+/**
+ * How the slice of a plate spreads its filaments over the hotends. This is what Bambu Studio sends a printer with a
+ * rack of hotends before a job, to have the filaments mapped onto its hotends; the fields have the names and the
+ * meaning of Bambu Studio's (DevSliceContext: used_logic_nozzles, nozzles_by_filament, filament_change_sequence,
+ * support_dynamic_nozzle_map).
+ */
+data class NozzleGrouping(
+    /** the hotends that the slice uses */
+    val usedLogicNozzles: List<SliceNozzle>,
+    /** per used filament (0-based index of the project filament): the hotends that print it */
+    val nozzlesByFilament: Map<Int, List<SliceNozzle>>,
+    /** 0-based filaments in the order in which the G-code loads them */
+    val filamentChangeSequence: List<Int>,
+    /** a filament can print with more than one hotend: the printer may switch between them (dynamic nozzle map) */
+    val supportDynamicNozzleMap: Boolean,
+) {
+    /** as Bambu Studio's DevSliceContext::Valid(): there is something to map */
+    val isValid: Boolean get() = usedLogicNozzles.isNotEmpty() || nozzlesByFilament.isNotEmpty()
+
+    companion object {
+        internal fun parse(o: JsonObject): NozzleGrouping {
+            val byFilament = o.obj("nozzles_by_filament")?.entries?.mapNotNull { (key, value) ->
+                val filament = key.toIntOrNull() ?: return@mapNotNull null
+                filament to ((value as? JsonArray)?.filterIsInstance<JsonObject>()?.map(SliceNozzle::parse) ?: emptyList())
+            }?.sortedBy { it.first }?.toMap() ?: emptyMap()
+            return NozzleGrouping(
+                usedLogicNozzles = o.objects("used_logic_nozzles").map(SliceNozzle::parse),
+                nozzlesByFilament = byFilament,
+                filamentChangeSequence = o.ints("filament_change_sequence"),
+                supportDynamicNozzleMap = o.bool("support_dynamic_nozzle_map"),
+            )
+        }
+    }
+}
+
+// --- several plates -----------------------------------------------------------------------------
+
+/**
+ * What [EngineSession.sliceAll] did with a plate.
+ * @param plate 0-based
+ * @param summary the summary of the plate's slice (also when that was still valid and not made again), null if it failed
+ * @param error why the slice failed, null if it succeeded
+ */
+data class PlateSliceOutcome(val plate: Int, val summary: SliceResult?, val error: PlateSliceError?) {
+    val printable: Boolean get() = summary?.printable == true
+}
+
+/**
+ * The result of [EngineSession.sliceAll].
+ * @param plates the plates with copies on them, in their order
+ * @param printable the 0-based plates whose slice can be printed
+ */
+data class SliceAllResult(val plates: List<PlateSliceOutcome>, val printable: List<Int>) {
+    companion object {
+        fun parse(text: String): SliceAllResult {
+            val o = parseObject(text)
+            return SliceAllResult(
+                plates = o.objects("plates").map {
+                    PlateSliceOutcome(it.int("plate"), it.obj("summary")?.let { s -> SliceResult.parse(s) }, it.obj("error")?.let(PlateSliceError::parse))
+                },
+                printable = o.ints("printable"),
+            )
+        }
+    }
+}
+
+/**
+ * The result of [EngineSession.exportPlates].
+ * @param plates the 0-based plates that the file holds; plate p is plate p + 1 of the file (Metadata/plate_(p+1).gcode)
+ * @param withModel the file holds the objects of all plates as well
+ */
+data class PlateExport(val output: String, val size: Long, val plates: List<Int>, val withModel: Boolean) {
+    /** The entry of the G-code of a plate (0-based) in the file, what a printer is asked to print. */
+    fun gcodeEntry(plate: Int): String = "Metadata/plate_${plate + 1}.gcode"
+
+    companion object {
+        fun parse(text: String): PlateExport {
+            val o = parseObject(text)
+            return PlateExport(o.str("output"), o.long("size"), o.ints("plates"), o.bool("with_model"))
+        }
+    }
+}
+
+// --- G-code files -------------------------------------------------------------------------------
+
+/**
+ * The use of a filament by a G-code file, from the extruded volume.
+ * @param index 0-based filament of the file
+ * @param type material and [color] as the header of the file says, "" if it does not
+ */
+data class GcodeFilament(val index: Int, val usedMeters: Double, val usedGrams: Double, val type: String, val color: String)
+
+/** What a G-code file read by [EngineSession.loadGcode] contains, as far as the file tells. */
+data class GcodeSummary(
+    val layers: Int,
+    /** mm */
+    val height: Double,
+    /** the estimate of Bambu Studio's G-code processor (normal mode) */
+    val timeSeconds: Long,
+    val prepareTimeSeconds: Long,
+    val filaments: List<GcodeFilament>,
+    val lengthMeters: Double,
+    /** 0 where the file does not give the density of its filaments */
+    val weightGrams: Double,
+    /** the program that wrote the file as its header says ("BambuStudio 02.09.02.65"), "" if unknown */
+    val producer: String,
+    /** printer model from the header of the file ("Bambu Lab H2D"), "" if it does not say */
+    val printerModel: String,
+    /** printer preset from the header of the file, "" if it does not say */
+    val printer: String,
+    /** nozzle diameters (mm) from the header of the file, empty if it does not say */
+    val nozzleDiameters: List<Double>,
+    /** false if a file of Bambu Studio lacks its last lines (cut off), null for files of other programs */
+    val complete: Boolean?,
+    /** what the extrusions cover (mm, plate coordinates) */
+    val min: Vec3,
+    val max: Vec3,
+    /** kinds of lines that occur, for the legend of the layer preview */
+    val roles: List<SliceRole>,
+) {
+    fun roleName(id: Int): String = roles.firstOrNull { it.id == id }?.name ?: ""
+
+    companion object {
+        fun parse(text: String): GcodeSummary {
+            val o = parseObject(text)
+            val bbox = o.obj("bbox")
+            return GcodeSummary(
+                layers = o.int("layers"),
+                height = o.double("height"),
+                timeSeconds = o.long("time_s"),
+                prepareTimeSeconds = o.long("prepare_time_s"),
+                filaments = o.objects("filaments").map {
+                    GcodeFilament(it.int("index"), it.double("used_m"), it.double("used_g"), it.str("type"), it.str("color"))
+                },
+                lengthMeters = o.double("length_m"),
+                weightGrams = o.double("weight_g"),
+                producer = o.str("producer"),
+                printerModel = o.str("printer_model"),
+                printer = o.str("printer"),
+                nozzleDiameters = o["nozzle_diameter"].doubles(),
+                complete = (o["complete"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.booleanOrNull,
+                min = bbox?.get("min").vec3(),
+                max = bbox?.get("max").vec3(),
+                roles = o.objects("roles").map { SliceRole(it.int("id"), it.str("name"), it.double("time_s")) },
+            )
+        }
+    }
+}
+
+/** A G-code file read by [EngineSession.loadGcode]: its tool paths in the form of a slice's, and what it tells. */
+class LoadedGcode(val summary: GcodeSummary, val toolpaths: ToolpathData)
+
+// --- print files --------------------------------------------------------------------------------
+
+/**
+ * A filament of a plate of a print file.
+ * @param index 0-based filament of the file
+ * @param groupIds the hotends ([SliceNozzle.groupId]) that print it
+ * @param nozzleDiameter mm, 0 if the file does not say
+ */
+data class PrintFileFilament(
+    val index: Int,
+    val type: String,
+    val color: String,
+    val usedGrams: Double,
+    val usedMeters: Double,
+    val groupIds: List<Int>,
+    val nozzleDiameter: Double,
+)
+
+/**
+ * A plate of a print file as Bambu Studio's reader of print files sees it.
+ * @param plate 1-based, as in the file
+ * @param gcode the entry with the G-code of the plate ("Metadata/plate_1.gcode"), "" if the plate has none
+ * @param hasGcode that entry is in the file
+ * @param md5Matches the G-code matches its checksum entry; null if there is no checksum entry
+ * @param thumbnail the entry of the picture of the plate
+ */
+data class PrintFilePlate(
+    val plate: Int,
+    val gcode: String,
+    val hasGcode: Boolean,
+    val md5Matches: Boolean?,
+    val predictionSeconds: Long?,
+    val weightGrams: Double?,
+    val printerModelId: String,
+    val filaments: List<PrintFileFilament>,
+    val nozzles: List<SliceNozzle>,
+    val filamentChangeSequence: List<Int>,
+    val thumbnail: String,
+)
+
+/** What [EngineSession.readPrintFile] finds in a .gcode.3mf. */
+data class PrintFileInfo(val printerModel: String, val printerSettings: String, val plates: List<PrintFilePlate>) {
+    companion object {
+        fun parse(text: String): PrintFileInfo {
+            val o = parseObject(text)
+            return PrintFileInfo(
+                printerModel = o.str("printer_model"),
+                printerSettings = o.str("printer_settings"),
+                plates = o.objects("plates").map { p ->
+                    PrintFilePlate(
+                        plate = p.int("plate"),
+                        gcode = p.str("gcode"),
+                        hasGcode = p.bool("has_gcode"),
+                        md5Matches = (p["md5_matches"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.booleanOrNull,
+                        predictionSeconds = p.doubleOrNull("prediction_s")?.toLong(),
+                        weightGrams = p.doubleOrNull("weight_g"),
+                        printerModelId = p.str("printer_model_id"),
+                        filaments = p.objects("filaments").map {
+                            PrintFileFilament(
+                                it.int("index"), it.str("type"), it.str("color"), it.double("used_g"), it.double("used_m"),
+                                it.ints("group_id"), it.double("nozzle_diameter"),
+                            )
+                        },
+                        nozzles = p.objects("nozzles").map(SliceNozzle::parse),
+                        filamentChangeSequence = p.ints("filament_change_sequence"),
+                        thumbnail = p.str("thumbnail"),
+                    )
+                },
             )
         }
     }

@@ -15,8 +15,10 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -64,8 +66,14 @@ void usage()
         "  plates-outside                   move the copies beside the current plate onto new plates\n"
         "  thumbnail <plate> <w> <h> <view> picture of a plate (view 0: iso, 1: top): size, covered pixels\n"
         "  slice <out.gcode.3mf>            slice the current plate, write the print file, print the summary\n"
-        "  toolpaths                        statistics of the preview data of the last slice\n"
-        "  cancel-after <percent>           cancel the next slice once it reaches the percentage\n");
+        "  slice-all                        slice every plate with objects whose result is not valid anymore\n"
+        "  export-plates <out> [<json>]     print file with the slices of several plates ({\"plates\":[..],\"with_model\":..})\n"
+        "  plate-toolpaths <plate>          make the tool paths those of the slice of a plate\n"
+        "  toolpaths                        statistics of the preview data (plates: toolpaths_plate)\n"
+        "  load-gcode <file>                read a G-code file, print its summary and the statistics of its tool paths\n"
+        "  read-3mf <file>                  what Bambu Studio's reader finds in a print file (JSON)\n"
+        "  cancel-after <percent>           cancel the next long call once it reaches the percentage\n"
+        "  cancel-in <milliseconds>         cancel the next long call from another thread after the time\n");
 }
 
 struct Args
@@ -104,6 +112,44 @@ bool find_array3(const std::string &json, size_t from, const char *key, double o
     if (at == std::string::npos)
         return false;
     return std::sscanf(json.c_str() + at + needle.size(), "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
+}
+
+// Statistics of tool paths as JSON (without the closing brace, so that callers can add to it).
+void print_toolpath_stats(const slicy::ToolpathData &tp)
+{
+    size_t strips = 0;
+    for (uint32_t index : tp.indices)
+        if (index == 0xFFFFFFFFu)
+            ++strips;
+    double min_v[3] = {1e30, 1e30, 1e30}, max_v[3] = {-1e30, -1e30, -1e30};
+    for (size_t i = 0; i + 2 < tp.positions.size(); i += 3)
+        for (int k = 0; k < 3; ++k) {
+            min_v[k] = std::min(min_v[k], double(tp.positions[i + k]));
+            max_v[k] = std::max(max_v[k], double(tp.positions[i + k]));
+        }
+    std::printf("{\"vertices\":%zu,\"indices\":%zu,\"strips\":%zu,\"layers\":%zu,\"first_z\":%.3f,\"last_z\":%.3f,"
+                "\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f],\"bytes\":%zu,\"roles\":[",
+                tp.positions.size() / 3, tp.indices.size(), strips, tp.layer_z.size(), tp.layer_z.empty() ? 0. : double(tp.layer_z.front()),
+                tp.layer_z.empty() ? 0. : double(tp.layer_z.back()), min_v[0], min_v[1], min_v[2], max_v[0], max_v[1], max_v[2],
+                tp.positions.size() * 4 + tp.roles.size() + tp.filaments.size() + tp.indices.size() * 4);
+    // the extent of every kind of extrusion (the ids are those of "roles" in the slice summary)
+    std::map<int, std::pair<std::array<double, 3>, std::array<double, 3>>> extents;
+    for (size_t v = 0; v < tp.roles.size() && 3 * v + 2 < tp.positions.size(); ++v) {
+        auto it = extents.find(tp.roles[v]);
+        if (it == extents.end())
+            it = extents.emplace(int(tp.roles[v]), std::make_pair(std::array<double, 3>{{1e30, 1e30, 1e30}}, std::array<double, 3>{{-1e30, -1e30, -1e30}})).first;
+        for (size_t k = 0; k < 3; ++k) {
+            it->second.first[k]  = std::min(it->second.first[k], double(tp.positions[3 * v + k]));
+            it->second.second[k] = std::max(it->second.second[k], double(tp.positions[3 * v + k]));
+        }
+    }
+    bool first_role = true;
+    for (const auto &[role, extent] : extents) {
+        std::printf("%s{\"id\":%d,\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f]}", first_role ? "" : ",", role, extent.first[0],
+                    extent.first[1], extent.first[2], extent.second[0], extent.second[1], extent.second[2]);
+        first_role = false;
+    }
+    std::printf("]");
 }
 
 } // namespace
@@ -164,10 +210,18 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "[init %.2fs]\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 
         int  last_percent = -2;
+        // when cancel() was called during the running command (to measure how long it takes to stop)
+        std::chrono::steady_clock::time_point canceled_at{};
+        std::mutex                            canceled_mutex;
+        int                                   cancel_in_ms = -1;
         auto progress     = [&](int percent, const std::string &message) {
             if (cancel_after >= 0 && percent >= cancel_after) {
                 cancel_after = -1;
                 std::fprintf(stderr, "[cancel requested at %d%%]\n", percent);
+                {
+                    std::lock_guard<std::mutex> lock(canceled_mutex);
+                    canceled_at = std::chrono::steady_clock::now();
+                }
                 engine.cancel();
             }
             if (quiet || percent == last_percent)
@@ -179,6 +233,29 @@ int main(int argc, char **argv)
         while (args.has()) {
             const std::string cmd   = args.next("command");
             const auto        start = std::chrono::steady_clock::now();
+            // cancel-in: another thread cancels the command after the given time
+            std::thread canceller;
+            if (cancel_in_ms >= 0 && cmd != "cancel-in" && cmd != "cancel-after") {
+                const int delay = cancel_in_ms;
+                cancel_in_ms    = -1;
+                canceller       = std::thread([&engine, &canceled_at, &canceled_mutex, delay]() {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                    {
+                        std::lock_guard<std::mutex> lock(canceled_mutex);
+                        canceled_at = std::chrono::steady_clock::now();
+                    }
+                    engine.cancel();
+                });
+            }
+            struct Join
+            {
+                std::thread &thread;
+                ~Join()
+                {
+                    if (thread.joinable())
+                        thread.join();
+                }
+            } join{canceller};
             try {
             if (cmd == "version") {
                 std::printf("%s\n", slicy::Engine::engine_version());
@@ -302,52 +379,64 @@ int main(int argc, char **argv)
                 std::printf("{\"width\":%d,\"height\":%d,\"bytes\":%zu,\"covered\":%zu}\n", width, height, rgba.size(), covered);
             } else if (cmd == "cancel-after") {
                 cancel_after = args.next_int("percent");
+            } else if (cmd == "cancel-in") {
+                cancel_in_ms = args.next_int("milliseconds");
             } else if (cmd == "slice") {
                 last_percent = -2;
                 std::printf("%s\n", engine.slice(args.next("output file"), progress).c_str());
+            } else if (cmd == "slice-all") {
+                last_percent = -2;
+                std::printf("%s\n", engine.slice_all(progress).c_str());
+            } else if (cmd == "export-plates") {
+                last_percent = -2;
+                const std::string output = args.next("output file");
+                std::string       opts   = "{}";
+                if (args.has() && !args.items[args.pos].empty() && args.items[args.pos][0] == '{')
+                    opts = args.next("options");
+                std::printf("%s\n", engine.export_plates(output, opts, progress).c_str());
+            } else if (cmd == "plate-toolpaths") {
+                last_percent = -2;
+                engine.load_plate_toolpaths(args.next_int("plate"), progress);
+            } else if (cmd == "load-gcode") {
+                last_percent = -2;
+                slicy::ToolpathData tp;
+                const std::string   summary = engine.load_gcode(args.next("file"), tp, progress);
+                std::printf("%s\n", summary.c_str());
+                print_toolpath_stats(tp);
+                std::printf("}\n");
+            } else if (cmd == "read-3mf") {
+                std::printf("%s\n", engine.read_print_file(args.next("file")).c_str());
             } else if (cmd == "toolpaths") {
-                const slicy::ToolpathData &tp = engine.toolpaths();
-                size_t                     strips = 0;
-                for (uint32_t index : tp.indices)
-                    if (index == 0xFFFFFFFFu)
-                        ++strips;
-                double min_v[3] = {1e30, 1e30, 1e30}, max_v[3] = {-1e30, -1e30, -1e30};
-                for (size_t i = 0; i + 2 < tp.positions.size(); i += 3)
-                    for (int k = 0; k < 3; ++k) {
-                        min_v[k] = std::min(min_v[k], double(tp.positions[i + k]));
-                        max_v[k] = std::max(max_v[k], double(tp.positions[i + k]));
-                    }
-                std::printf("{\"vertices\":%zu,\"indices\":%zu,\"strips\":%zu,\"layers\":%zu,\"first_z\":%.3f,\"last_z\":%.3f,"
-                            "\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f],\"bytes\":%zu,\"roles\":[",
-                            tp.positions.size() / 3, tp.indices.size(), strips, tp.layer_z.size(), tp.layer_z.empty() ? 0. : double(tp.layer_z.front()),
-                            tp.layer_z.empty() ? 0. : double(tp.layer_z.back()), min_v[0], min_v[1], min_v[2], max_v[0], max_v[1], max_v[2],
-                            tp.positions.size() * 4 + tp.roles.size() + tp.filaments.size() + tp.indices.size() * 4);
-                // the extent of every kind of extrusion (the ids are those of "roles" in the slice summary)
-                std::map<int, std::pair<std::array<double, 3>, std::array<double, 3>>> extents;
-                for (size_t v = 0; v < tp.roles.size() && 3 * v + 2 < tp.positions.size(); ++v) {
-                    auto it = extents.find(tp.roles[v]);
-                    if (it == extents.end())
-                        it = extents.emplace(int(tp.roles[v]), std::make_pair(std::array<double, 3>{{1e30, 1e30, 1e30}}, std::array<double, 3>{{-1e30, -1e30, -1e30}})).first;
-                    for (size_t k = 0; k < 3; ++k) {
-                        it->second.first[k]  = std::min(it->second.first[k], double(tp.positions[3 * v + k]));
-                        it->second.second[k] = std::max(it->second.second[k], double(tp.positions[3 * v + k]));
-                    }
-                }
-                bool first_role = true;
-                for (const auto &[role, extent] : extents) {
-                    std::printf("%s{\"id\":%d,\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f]}", first_role ? "" : ",", role, extent.first[0],
-                                extent.first[1], extent.first[2], extent.second[0], extent.second[1], extent.second[2]);
-                    first_role = false;
-                }
-                std::printf("]}\n");
+                print_toolpath_stats(engine.toolpaths());
+                std::printf("}\n");
             } else {
                 throw slicy::Error("unknown command: " + cmd, "usage");
             }
             } catch (const slicy::Error &e) {
+                if (join.thread.joinable())
+                    join.thread.join();
+                {
+                    std::lock_guard<std::mutex> lock(canceled_mutex);
+                    if (canceled_at != std::chrono::steady_clock::time_point{}) {
+                        std::fprintf(stderr, "[stopped %.3fs after cancel()]\n",
+                                     std::chrono::duration<double>(std::chrono::steady_clock::now() - canceled_at).count());
+                        canceled_at = {};
+                    }
+                }
                 if (!keep_going || e.code() == "usage")
                     throw;
                 std::fprintf(stderr, "error [%s]: %s\n", e.code().c_str(), e.what());
                 std::printf("{\"error\":\"%s\"}\n", e.code().c_str());
+            }
+            if (join.thread.joinable())
+                join.thread.join();
+            {
+                std::lock_guard<std::mutex> lock(canceled_mutex);
+                if (canceled_at != std::chrono::steady_clock::time_point{}) {
+                    std::fprintf(stderr, "[finished %.3fs after cancel()]\n",
+                                 std::chrono::duration<double>(std::chrono::steady_clock::now() - canceled_at).count());
+                    canceled_at = {};
+                }
             }
             if (!quiet)
                 std::fprintf(stderr, "[%s %.2fs]\n", cmd.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
