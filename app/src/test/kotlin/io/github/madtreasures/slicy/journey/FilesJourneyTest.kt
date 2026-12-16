@@ -2,6 +2,8 @@ package io.github.madtreasures.slicy.journey
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Format
 import java.io.File
@@ -20,7 +22,7 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "de-rDE-w411dp-h891dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-class FilesJourneyTest : Journey() {
+open class FilesJourneyTest : Journey() {
     private fun share(file: File): Intent =
         Intent(Intent.ACTION_SEND).setClass(activity, activity.javaClass).setType("application/octet-stream")
             .putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
@@ -34,6 +36,8 @@ class FilesJourneyTest : Journey() {
         val part = File(folder.root, "Teil.3mf").also { TestModels.cube3mf(it, 30f) }
         launchWith(part)
         waitFor("the model of the 3MF file", 60) { settled(1) }
+        // a file that the app is opened with leads to the part of the app with the plate
+        assertTab(R.string.tab_files)
         assertEquals("Teil", engine.projectName)
         val size = engine.scene.objects[0].size
         assertTrue("$size", abs(size.x - 30.0) < 0.01 && abs(size.y - 30.0) < 0.01 && abs(size.z - 30.0) < 0.01)
@@ -56,11 +60,24 @@ class FilesJourneyTest : Journey() {
         waitFor("the question about the unit", 60) { engine.pendingImport != null }
         assertShown(text(R.string.import_unit_meters))
         shot("unit-question")
+        readInfo(text(R.string.import_unit_meters), text(R.string.import_unit_meters_info))
         pressInDialog(R.string.action_add)
         waitFor("the converted model", 60) { settled(3) }
         val converted = engine.scene.objects[2].size
         assertTrue("$converted", abs(converted.x - 40.0) < 0.01 && abs(converted.z - 40.0) < 0.01)
         assertTrue(engine.scene.allInside)
+
+        // one that was exported in inches – small, but not as tiny as one in metres: the same offer;
+        // cancelled, the plate stays as it was
+        val small = File(folder.root, "in Zoll.stl").also { TestModels.cube(it, 1.5f) }
+        deliver(view(small))
+        waitFor("the question about inches", 60) { engine.pendingImport != null }
+        assertShown(text(R.string.import_unit_inches))
+        assertShown(text(R.string.import_convert_inches))
+        shot("unit-question-inches")
+        readInfo(text(R.string.import_unit_inches), text(R.string.import_unit_inches_info))
+        pressInDialog(R.string.action_cancel)
+        waitFor("the plate as it was", 30) { settled(3) }
 
         // something that is no model, under the name of one
         val notes = File(folder.root, "notizen.stl").also { it.writeText("Das ist keine Geometrie.\n") }
@@ -81,14 +98,35 @@ class FilesJourneyTest : Journey() {
         press(R.string.action_slice)
         waitFor("the sliced plate", 900) { engine.slice != null && engine.busy == null }
         assertTrue(engine.slice!!.result.printable)
+        // the result below the preview, or beside it on a phone held sideways: the preview keeps its
+        // room, the slider of the layers is long enough to be moved, and both ways on are in view
+        assertShown(text(R.string.preview_title))
+        assertThePlateHasRoom()
+        if (engine.slice!!.toolpaths != null) {
+            val slider = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).fetchSemanticsNodes().single()
+            val density = activity.resources.displayMetrics.density
+            assertTrue("the slider of the layers is ${slider.size.width / density} dp long", slider.size.width / density >= 160f)
+        }
+        assertWhole(text(R.string.action_save_file))
+        assertWhole(text(R.string.action_send))
+        shot("preview")
         val printFile = File(folder.root, "fertig.gcode.3mf")
         assertTrue(runBlocking { app.engine.exportTo(Uri.fromFile(printFile)) })
         deliver(view(printFile))
         assertShown(text(R.string.error_file))
         assertShown(text(R.string.error_file_sliced))
         shot("print-file")
+        readInfo(text(R.string.error_file_sliced), text(R.string.error_file_sliced_info))
         pressInDialog(R.string.action_ok)
         waitFor("the plate as it was", 30) { settled(3) }
         assertNotNull("the result of slicing is still there", engine.slice)
     }
 }
+
+/** The same on a large phone held sideways (891 × 411 dp): the panel stands beside the plate and the preview. */
+@Config(sdk = [36], qualifiers = "de-rDE-w891dp-h411dp-land-xhdpi")
+class SidewaysFilesJourneyTest : FilesJourneyTest()
+
+/** On a small phone held sideways (640 × 360 dp), with the font 1.3 times as large. */
+@Config(sdk = [36], qualifiers = "de-rDE-w640dp-h360dp-land-xhdpi", fontScale = 1.3f)
+class SmallSidewaysLargeFontFilesJourneyTest : FilesJourneyTest()

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_background">#FFF7F9F7</color>
+    <!-- The app is dark, whatever the system is set to: the colours of ui/Theme.kt. -->
+    <color name="window_background">#FF05070D</color>
+    <!-- the app's icon keeps the look that it has had since the first version -->
     <color name="icon_background">#FF10261C</color>
 </resources>

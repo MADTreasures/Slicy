@@ -60,9 +60,15 @@ sealed interface Notice {
     /** A short remark. */
     class Message(val textRes: Int, val args: List<Any> = emptyList()) : Notice
 
-    /** Something went wrong and the user should read why. */
-    class Failure(val titleRes: Int, val detail: String) : Notice
+    /**
+     * Something went wrong and the user should read why.
+     * @param infoRes a text that explains [detail] and waits behind its info symbol, or 0
+     */
+    class Failure(val titleRes: Int, val detail: String, val infoRes: Int = 0) : Notice
 }
+
+/** A file that has been sliced already was opened: it holds no model. */
+private class PrintFileException : IOException("a print file holds no model")
 
 data class EngineState(
     val status: EngineStatus = EngineStatus.STARTING,
@@ -312,6 +318,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 else -> R.string.error_generic
             }
             notify(Notice.Failure(title, describe(e)))
+        } else if (e is PrintFileException) {
+            notify(Notice.Failure(R.string.error_file, app.getString(R.string.error_file_sliced), R.string.error_file_sliced_info))
         } else if (e is UnsupportedFileException) {
             notify(Notice.Failure(R.string.error_file_type, e.displayName))
         } else if (e is OutOfMemoryError) {
@@ -362,7 +370,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
             val printFile = e is EngineException && ImportFiles.isPrintFile(imported.file)
             imported.delete()
             // the engine only finds that there is nothing in the file; the user should learn why
-            if (printFile) throw EngineException(EngineException.FILE, app.getString(R.string.error_file_sliced))
+            if (printFile) throw PrintFileException()
             throw e
         }
     }

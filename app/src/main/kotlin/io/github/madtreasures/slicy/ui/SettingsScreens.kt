@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,33 +12,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Tab as PageTab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,9 +45,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -92,12 +85,20 @@ private fun SettingsTabs(
     }
     val selected = tab.coerceIn(0, pages.size - 1)
     Column(modifier) {
-        PrimaryScrollableTabRow(selectedTabIndex = selected, edgePadding = 8.dp) {
+        PrimaryScrollableTabRow(
+            selectedTabIndex = selected,
+            edgePadding = 8.dp,
+            containerColor = Color.Transparent,
+            contentColor = SlicyColors.Cyan,
+            divider = { Hairline() },
+        ) {
             pages.forEachIndexed { index, page ->
-                Tab(
+                PageTab(
                     selected = index == selected,
                     onClick = { tab = index },
-                    text = { Text(titles[page.title] ?: page.title, maxLines = 1) },
+                    selectedContentColor = SlicyColors.Cyan,
+                    unselectedContentColor = SlicyColors.TextSecondary,
+                    text = { Text(titles[page.title] ?: page.title, style = MaterialTheme.typography.labelLarge, maxLines = 1) },
                 )
             }
         }
@@ -106,7 +107,6 @@ private fun SettingsTabs(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
                     .padding(bottom = 24.dp),
             ) {
                 SettingsGroups(
@@ -148,11 +148,11 @@ fun ProcessScreen(state: EngineState, engine: EngineRepository, onBack: () -> Un
     ) {
         ValueRow(
             label = stringResource(R.string.process_profile),
-            value = (catalog.currentProcess?.label ?: catalog.process) +
-                if (catalog.processModified) " · " + stringResource(R.string.settings_modified) else "",
+            value = processSummary(catalog),
+            chevron = true,
             onClick = { choosing = true },
         )
-        HorizontalDivider()
+        Hairline()
         SettingsTabs(engine, EngineSession.SCOPE_PROCESS, pages, state.settingsVersion, snackbar, Modifier.weight(1f))
     }
 
@@ -161,7 +161,8 @@ fun ProcessScreen(state: EngineState, engine: EngineRepository, onBack: () -> Un
             title = stringResource(R.string.process_profile),
             choices = catalog.processes.map { Choice(it.name, it.label, stringResource(R.string.process_layer_height, trimNumber(it.layerHeight))) },
             selected = catalog.process,
-            explanation = if (catalog.processModified) stringResource(R.string.process_change_warning) else "",
+            // what choosing costs has to be seen before it is done
+            warning = if (catalog.processModified) stringResource(R.string.process_change_warning) else "",
             onDismiss = { choosing = false },
             onSelect = { name ->
                 choosing = false
@@ -172,7 +173,7 @@ fun ProcessScreen(state: EngineState, engine: EngineRepository, onBack: () -> Un
     if (confirmReset) {
         ConfirmDialog(
             title = stringResource(R.string.reset_title),
-            text = stringResource(R.string.reset_process_text),
+            info = stringResource(R.string.reset_process_info),
             confirmLabel = stringResource(R.string.action_reset),
             onDismiss = { confirmReset = false },
             onConfirm = { engine.resetSettings(EngineSession.SCOPE_PROCESS) },
@@ -199,10 +200,11 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
             val text = setup.description.entries.map { (extruder, text) ->
                 if (catalog.extruders.size > 1) "${nozzleName(extruder)}: $text" else text
             }.joinToString("\n")
-            Hint(
-                stringResource(R.string.machine_printer_differs, text),
-                Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp),
-                HintKind.WARNING,
+            StatusLine(
+                stringResource(R.string.machine_printer_differs),
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                StatusKind.WARNING,
+                detail = text,
             ) {
                 TextButton(onClick = { engine.applyPrinterSetup(setup.printerPreset, setup.nozzleTypes, null) }) {
                     Text(stringResource(R.string.action_take_over))
@@ -210,7 +212,7 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
             }
         }
 
-        SectionTitle(stringResource(R.string.machine_nozzle_diameter))
+        SectionTitle(stringResource(R.string.machine_nozzle_diameter), info = stringResource(R.string.machine_nozzle_info))
         for (printer in catalog.printers) {
             RadioRow(
                 selected = printer.name == catalog.printer,
@@ -218,12 +220,6 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
                 onClick = { if (printer.name != catalog.printer) engine.selectPrinter(printer.name) },
             )
         }
-        Text(
-            stringResource(R.string.machine_nozzle_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
 
         if (catalog.extruders.any { it.nozzleTypes.size > 1 }) {
             SectionTitle(stringResource(R.string.machine_nozzle_kind))
@@ -236,7 +232,7 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
             }
         }
 
-        SectionTitle(stringResource(R.string.machine_plate))
+        SectionTitle(stringResource(R.string.machine_plate), info = stringResource(R.string.machine_plate_info))
         for (bed in catalog.bedTypes) {
             RadioRow(
                 selected = bed.key == catalog.bedType,
@@ -244,14 +240,6 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
                 onClick = { if (bed.key != catalog.bedType) engine.setBedType(bed.key) },
             )
         }
-        Text(
-            stringResource(R.string.machine_plate_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 4.dp)
-                .navigationBarsPadding(),
-        )
         Spacer(Modifier.height(24.dp))
     }
 
@@ -269,24 +257,6 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
     }
 }
 
-@Composable
-fun RadioRow(selected: Boolean, label: String, modifier: Modifier = Modifier, detail: String = "", enabled: Boolean = true, onClick: () -> Unit) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Spacer(Modifier.width(16.dp))
-        Column {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
 // --- filaments ----------------------------------------------------------------------------------
 
 private val FILAMENT_COLORS = listOf(
@@ -295,6 +265,7 @@ private val FILAMENT_COLORS = listOf(
     "#9D432C", "#E4BD68", "#A6A9AA", "#8E9089", "#545454", "#000000",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: EngineRepository, onBack: () -> Unit, onOpen: (Screen) -> Unit) {
     val catalog = state.catalog
@@ -304,13 +275,7 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
     var confirmSync by remember { mutableStateOf<List<FilamentChoice>?>(null) }
     val dual = catalog.extruders.size > 1
 
-    SubScreen(title = stringResource(R.string.filaments_title), onBack = onBack) {
-        Text(
-            stringResource(R.string.filaments_intro),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+    SubScreen(title = stringResource(R.string.filaments_title), onBack = onBack, info = stringResource(R.string.filaments_info)) {
         filaments.forEachIndexed { index, filament ->
             ValueRow(
                 label = "${index + 1} · ${filament.label}",
@@ -321,52 +286,50 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
                 ).joinToString(" · "),
                 leading = { ColorDot(Format.parseColor(filament.color), size = 32.dp) },
                 trailing = {
-                    IconButton(onClick = { onOpen(Screen.FilamentSettings(index)) }) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.filament_settings))
-                    }
+                    IconAction(SlicyIcons.Sliders, stringResource(R.string.filament_settings), onClick = { onOpen(Screen.FilamentSettings(index)) })
                 },
                 onClick = { editing = index },
             )
         }
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(
-                enabled = filaments.size < EngineRepository.MAX_FILAMENTS && filaments.isNotEmpty(),
+        // on a narrow screen the second button goes below the first instead of breaking its label
+        FlowRow(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            PillButton(
+                stringResource(R.string.filament_add),
                 onClick = {
                     val template = choices.last()
                     val used = choices.map { it.color.uppercase() }.toSet()
                     val color = FILAMENT_COLORS.firstOrNull { it !in used } ?: "#FFFFFF"
                     engine.setFilaments(choices + template.copy(color = color))
                 },
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.filament_add))
-            }
+                style = PillStyle.SECONDARY,
+                enabled = filaments.size < EngineRepository.MAX_FILAMENTS && filaments.isNotEmpty(),
+                icon = SlicyIcons.Add,
+            )
             if (filaments.size > 1) {
-                TextButton(onClick = { engine.setFilaments(choices.dropLast(1)) }) { Text(stringResource(R.string.filament_remove_last)) }
+                TextButton(onClick = { engine.setFilaments(choices.dropLast(1)) }) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
             }
         }
 
         if (printerState.isOnline) {
             val fromPrinter = remember(printerState.status, catalog) { PrinterSync.filaments(printerState.status, catalog) }
             if (fromPrinter.isNotEmpty()) {
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Hairline(Modifier.padding(vertical = 8.dp))
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.filament_in_printer), style = MaterialTheme.typography.bodyLarge)
+                        Text(stringResource(R.string.filament_in_printer), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text)
                         Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (choice in fromPrinter.take(12)) ColorDot(Format.parseColor(choice.color), size = 18.dp)
                         }
                     }
-                    OutlinedButton(onClick = { confirmSync = fromPrinter }) { Text(stringResource(R.string.action_take_over)) }
+                    PillButton(stringResource(R.string.action_take_over), onClick = { confirmSync = fromPrinter }, style = PillStyle.SECONDARY)
                 }
             }
         }
-        Spacer(
-            Modifier
-                .height(24.dp)
-                .navigationBarsPadding(),
-        )
+        Spacer(Modifier.height(24.dp))
     }
 
     choices.getOrNull(editing)?.let { current ->
@@ -385,12 +348,18 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
     confirmSync?.let { list ->
         ConfirmDialog(
             title = stringResource(R.string.filament_sync_title),
-            text = stringResource(R.string.filament_sync_text),
+            info = stringResource(R.string.filament_sync_info),
             confirmLabel = stringResource(R.string.action_take_over),
             onDismiss = { confirmSync = null },
             onConfirm = { engine.setFilaments(list) },
         )
     }
+}
+
+/** The name of a part of a dialog. */
+@Composable
+private fun FieldLabel(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.labelMedium, color = SlicyColors.TextSecondary, modifier = modifier)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -403,68 +372,74 @@ private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalo
     var picking by remember { mutableStateOf(false) }
     val dual = catalog.extruders.size > 1
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.filament_number, number)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(stringResource(R.string.filament_material), style = MaterialTheme.typography.labelLarge)
-                OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(catalog.filamentPreset(preset)?.label ?: preset, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(stringResource(R.string.filament_color), style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    Modifier.padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (candidate in FILAMENT_COLORS) {
-                        Box(
-                            Modifier.clickable {
+    SlicyDialog(
+        title = stringResource(R.string.filament_number, number),
+        onDismiss = onDismiss,
+        buttons = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            TextButton(onClick = { onConfirm(FilamentChoice(preset, color, extruder)) }) { Text(stringResource(R.string.action_ok)) }
+        },
+    ) {
+        Column {
+            FieldLabel(stringResource(R.string.filament_material))
+            Spacer(Modifier.height(6.dp))
+            PillButton(
+                catalog.filamentPreset(preset)?.label ?: preset,
+                onClick = { picking = true },
+                modifier = Modifier.fillMaxWidth(),
+                style = PillStyle.SECONDARY,
+            )
+            Spacer(Modifier.height(14.dp))
+            FieldLabel(stringResource(R.string.filament_color))
+            FlowRow(
+                Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (candidate in FILAMENT_COLORS) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable {
                                 color = candidate
                                 hex = candidate.removePrefix("#")
                             },
-                        ) {
-                            ColorDot(Format.parseColor(candidate), size = 34.dp, selected = candidate == color)
-                        }
+                    ) {
+                        ColorDot(Format.parseColor(candidate), size = 34.dp, selected = candidate == color)
                     }
-                }
-                Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ColorDot(Format.parseColor(color), size = 34.dp)
-                    Spacer(Modifier.width(12.dp))
-                    OutlinedTextField(
-                        value = hex,
-                        onValueChange = { input ->
-                            val cleaned = input.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
-                            hex = cleaned
-                            if (cleaned.length == 6) color = "#$cleaned"
-                        },
-                        label = { Text(stringResource(R.string.filament_color_code)) },
-                        prefix = { Text("#") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (dual) {
-                    Spacer(Modifier.height(14.dp))
-                    Text(stringResource(R.string.filament_nozzle), style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (e in catalog.extruders) {
-                            FilterChip(selected = extruder == e.index, onClick = { extruder = e.index }, label = { Text(nozzleName(e.index)) })
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.filament_nozzle_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(FilamentChoice(preset, color, extruder)) }) { Text(stringResource(R.string.action_ok)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
-    )
+            Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                ColorDot(Format.parseColor(color), size = 34.dp)
+                Spacer(Modifier.width(12.dp))
+                OutlinedTextField(
+                    value = hex,
+                    onValueChange = { input ->
+                        val cleaned = input.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
+                        hex = cleaned
+                        if (cleaned.length == 6) color = "#$cleaned"
+                    },
+                    label = { Text(stringResource(R.string.filament_color_code)) },
+                    prefix = { Text("#") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (dual) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FieldLabel(stringResource(R.string.filament_nozzle))
+                    InfoButton(stringResource(R.string.filament_nozzle), stringResource(R.string.filament_nozzle_info))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (e in catalog.extruders) {
+                        Chip(nozzleName(e.index), onClick = { extruder = e.index }, selected = extruder == e.index)
+                    }
+                }
+            }
+        }
+    }
 
     if (picking) {
         PresetPicker(
@@ -480,7 +455,6 @@ private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalo
 }
 
 /** The filament profiles of the engine with a search field. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PresetPicker(presets: List<FilamentPreset>, selected: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
@@ -492,35 +466,44 @@ private fun PresetPicker(presets: List<FilamentPreset>, selected: String, onDism
         }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.padding(top = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text(stringResource(R.string.filament_search)) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp),
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(SlicyColors.Background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(top = 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                IconAction(SlicyIcons.Back, stringResource(R.string.action_back), onDismiss)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(stringResource(R.string.filament_search)) },
+                    leadingIcon = {
+                        Icon(SlicyIcons.Search, contentDescription = null, tint = SlicyColors.TextSecondary, modifier = Modifier.size(20.dp))
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(shown, key = { it.name }) { preset ->
+                    RadioRow(
+                        selected = preset.name == selected,
+                        label = preset.label,
+                        detail = listOfNotNull(
+                            preset.type.takeIf { it.isNotEmpty() },
+                            preset.vendor.takeIf { it.isNotEmpty() },
+                            if (preset.tempMax > 0) "${preset.tempMin}–${preset.tempMax} °C" else null,
+                        ).joinToString(" · "),
+                        onClick = { onSelect(preset.name) },
                     )
-                }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(shown, key = { it.name }) { preset ->
-                        RadioRow(
-                            selected = preset.name == selected,
-                            label = preset.label,
-                            detail = listOfNotNull(
-                                preset.type.takeIf { it.isNotEmpty() },
-                                preset.vendor.takeIf { it.isNotEmpty() },
-                                if (preset.tempMax > 0) "${preset.tempMin}–${preset.tempMax} °C" else null,
-                            ).joinToString(" · "),
-                            onClick = { onSelect(preset.name) },
-                        )
-                    }
                 }
             }
         }
@@ -567,7 +550,7 @@ fun FilamentSettingsScreen(state: EngineState, engine: EngineRepository, index: 
     if (confirmReset) {
         ConfirmDialog(
             title = stringResource(R.string.reset_title),
-            text = stringResource(R.string.reset_filament_text),
+            info = stringResource(R.string.reset_filament_info),
             confirmLabel = stringResource(R.string.action_reset),
             onDismiss = { confirmReset = false },
             onConfirm = { engine.resetSettings(EngineSession.filamentScope(index)) },

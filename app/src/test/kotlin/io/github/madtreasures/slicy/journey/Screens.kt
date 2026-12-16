@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.journey
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
@@ -12,9 +13,13 @@ import java.io.File
 object Screens {
     val directory: File? = System.getProperty("slicy.shots")?.takeIf { it.isNotBlank() }?.let { File(it) }
 
-    /** Draws all windows (the activity and the dialogs above it) into one picture. */
+    /**
+     * Draws all windows (the activity and the dialogs above it) into one picture. Android lists its
+     * windows from version 10 on: on Android 9 the tests check the screens without pictures.
+     */
     fun capture(name: String, width: Int, height: Int) {
         val target = directory ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         target.mkdirs()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

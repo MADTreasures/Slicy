@@ -7,56 +7,55 @@ import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,6 +64,7 @@ import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Busy
 import io.github.madtreasures.slicy.core.BusyKind
 import io.github.madtreasures.slicy.core.EngineRepository
+import io.github.madtreasures.slicy.core.EngineState
 import io.github.madtreasures.slicy.core.EngineStatus
 import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.Notice
@@ -73,12 +73,16 @@ import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.engine.ImportOptions
 import io.github.madtreasures.slicy.engine.SettingsLayout
+import io.github.madtreasures.slicy.gl.CameraMemory
+import io.github.madtreasures.slicy.printerlink.PrintJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-sealed interface Screen {
-    data object Workspace : Screen
+/** The four parts of the app, in the order of the bar at the bottom. */
+enum class Tab { PRINTER, FILES, HISTORY, PROFILE }
 
+/** A screen that opens above the four parts and has a way back. */
+sealed interface Screen {
     data object Machine : Screen
 
     data object Filaments : Screen
@@ -87,34 +91,49 @@ sealed interface Screen {
 
     data object Process : Screen
 
-    data object Printer : Screen
+    /** the printers that are set up, and the connection to the one in use */
+    data object PrinterSettings : Screen
+
+    /** the form for a new printer, or for the one with this id */
+    data class PrinterForm(val printerId: String?) : Screen
 
     data object Send : Screen
 
     data object About : Screen
 }
 
-/** Which screen is shown, and the way back. */
-class Navigator {
-    private val stack = mutableStateListOf<Screen>(Screen.Workspace)
+/** Which part of the app is shown, which screens are open above it, and the way back. */
+class Navigator(start: Tab = Tab.PRINTER) {
+    var tab by mutableStateOf(start)
+        private set
 
-    val current: Screen get() = stack.last()
+    private val stack = mutableStateListOf<Screen>()
 
-    val canGoBack: Boolean get() = stack.size > 1
+    /** The screen above the four parts, or null if one of them is shown itself. */
+    val current: Screen? get() = stack.lastOrNull()
+
+    val canGoBack: Boolean get() = stack.isNotEmpty()
 
     fun open(screen: Screen) {
-        if (stack.last() != screen) stack.add(screen)
+        if (stack.lastOrNull() != screen) stack.add(screen)
     }
 
     fun back() {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+    }
+
+    /** Shows one of the four parts. What was open above them is closed. */
+    fun select(tab: Tab) {
+        stack.clear()
+        this.tab = tab
     }
 }
 
 /**
- * What the user interface keeps in mind while the app runs: the screen that is open, the way back, and
- * whether the preview is shown. It stays when Android builds the screen anew (another language, another
- * font size …). It ends with the app itself, as the plate does: the models are not kept either.
+ * What the user interface keeps in mind while the app runs: the part and the screen that are open, the
+ * way back, and what is shown of the plate and of the printer. It stays when Android builds the screen
+ * anew (another language, another font size …). It ends with the app itself, as the plate does: the
+ * models are not kept either.
  */
 class UiState : ViewModel() {
     val navigator = Navigator()
@@ -123,6 +142,21 @@ class UiState : ViewModel() {
 
     /** The slicing run whose preview has been opened: a preview that the user closed stays closed. */
     var previewedSerial: Long? = null
+
+    /** Which picture the printer's page shows: the model or the camera. */
+    var heroMode by mutableStateOf(HeroMode.MODEL)
+
+    /** That picture fills the whole screen. */
+    var heroFullScreen by mutableStateOf(false)
+
+    /** From where the plate is looked at. Kept here, so that a visit to another part of the app does not turn it back. */
+    val plateCamera = CameraMemory()
+
+    /** A file came from another app: it goes onto the plate, so the plate is what the user gets to see. */
+    fun showFiles() {
+        heroFullScreen = false
+        navigator.select(Tab.FILES)
+    }
 }
 
 @Composable
@@ -135,7 +169,14 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     val context = LocalContext.current
     val resources = LocalResources.current
     var failure by remember { mutableStateOf<Notice.Failure?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val screen = navigator.current
+    val tab = navigator.tab
     val showPreview = ui.previewWanted && state.slice != null
+    val previewOpen = screen == null && tab == Tab.FILES && showPreview && state.status == EngineStatus.READY
+    val heroFullScreen = screen == null && tab == Tab.PRINTER && ui.heroFullScreen
+    val barVisible = screen == null && !previewOpen && !heroFullScreen
 
     LaunchedEffect(engine) {
         engine.notices.collect { notice ->
@@ -159,7 +200,6 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     }
     // The file picker keeps the name only if it fits the type that is asked for.
     val exportType = remember { MimeTypeMap.getSingleton().getMimeTypeFromExtension("3mf") ?: "application/octet-stream" }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(exportType)) { uri ->
         if (uri != null) {
             scope.launch {
@@ -181,49 +221,94 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     }
     KeepScreenOn(slicing || printerState.send?.inProgress == true)
 
-    BackHandler(enabled = navigator.canGoBack || showPreview || state.selectedObject >= 0) {
+    // Back leads out of what is open, then to the printer's page, and from there out of the app.
+    val objectSelected = screen == null && tab == Tab.FILES && state.selectedObject >= 0
+    BackHandler(enabled = screen != null || heroFullScreen || previewOpen || objectSelected || tab != Tab.PRINTER) {
         when {
-            navigator.canGoBack -> navigator.back()
-            showPreview -> ui.previewWanted = false
-            else -> engine.select(-1)
+            screen != null -> navigator.back()
+            heroFullScreen -> ui.heroFullScreen = false
+            previewOpen -> ui.previewWanted = false
+            objectSelected -> engine.select(-1)
+            else -> navigator.select(Tab.PRINTER)
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        when (state.status) {
-            EngineStatus.STARTING -> StartingScreen()
-            EngineStatus.FAILED -> FailedScreen(state.startError)
-            EngineStatus.READY -> when (val screen = navigator.current) {
-                Screen.Workspace -> WorkspaceScreen(
-                    state = state,
-                    printerState = printerState,
-                    engine = engine,
-                    showPreview = showPreview,
-                    onShowPreview = { ui.previewWanted = true },
-                    onClosePreview = { ui.previewWanted = false },
-                    onAddFiles = { runCatching { openFiles.launch(arrayOf("*/*")) } },
-                    onSave = {
-                        val name = io.github.madtreasures.slicy.printerlink.PrintJob.remoteFileName(state.slice?.jobName.orEmpty())
-                        runCatching { exportFile.launch(name) }
-                    },
-                    onOpen = { navigator.open(it) },
-                )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(SlicyColors.Background)
+            // Held sideways, a phone has its system bar or its camera at one side. Nothing is put below
+            // them; the bars at the top and the bottom are left to the parts that stand there.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+    ) {
+        if (screen == null) {
+            Column(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        // the bar below stands on the system's bar; what is above it must not make room for that again
+                        .then(if (barVisible) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier),
+                ) {
+                    when (tab) {
+                        Tab.PRINTER -> DashboardTab(printerState, printers, prefs, ui, onOpen = navigator::open)
+                        Tab.FILES -> EngineGate(state, stringResource(R.string.tab_files)) {
+                            WorkspaceScreen(
+                                state = state,
+                                engine = engine,
+                                memory = ui.plateCamera,
+                                showPreview = showPreview,
+                                onShowPreview = { ui.previewWanted = true },
+                                onClosePreview = { ui.previewWanted = false },
+                                onAddFiles = { runCatching { openFiles.launch(arrayOf("*/*")) } },
+                                onSave = {
+                                    val name = PrintJob.remoteFileName(state.slice?.jobName.orEmpty())
+                                    runCatching { exportFile.launch(name) }
+                                },
+                                onOpen = navigator::open,
+                            )
+                        }
+                        Tab.HISTORY -> HistoryScreen()
+                        Tab.PROFILE -> ProfileScreen(state, onOpen = navigator::open)
+                    }
+                }
+                if (barVisible) BottomBar(selected = tab, onSelect = { navigator.select(it) }, printerOnline = printerState.isOnline)
+            }
+        } else {
+            when (screen) {
                 Screen.Machine -> MachineScreen(state, printerState, engine, onBack = navigator::back)
-                Screen.Filaments -> FilamentsScreen(state, printerState, engine, onBack = navigator::back, onOpen = { navigator.open(it) })
+                Screen.Filaments -> FilamentsScreen(state, printerState, engine, onBack = navigator::back, onOpen = navigator::open)
                 is Screen.FilamentSettings -> FilamentSettingsScreen(state, engine, screen.index, onBack = navigator::back)
                 Screen.Process -> ProcessScreen(state, engine, onBack = navigator::back)
-                Screen.Printer -> PrinterScreen(printerState, printers, prefs, onBack = navigator::back)
-                Screen.Send -> SendScreen(state, printerState, printers, prefs, onBack = navigator::back, onOpen = { navigator.open(it) })
+                Screen.PrinterSettings -> PrinterSettingsScreen(printerState, printers, prefs, onBack = navigator::back, onOpen = navigator::open)
+                is Screen.PrinterForm -> {
+                    val existing = printerState.printers.firstOrNull { it.id == screen.printerId }
+                    if (screen.printerId != null && existing == null) {
+                        // the printer was removed meanwhile
+                        LaunchedEffect(screen) { navigator.back() }
+                    } else {
+                        PrinterFormScreen(existing, printerState, printers, prefs, onClose = navigator::back)
+                    }
+                }
+                Screen.Send -> SendScreen(
+                    state = state,
+                    printerState = printerState,
+                    printers = printers,
+                    prefs = prefs,
+                    onBack = navigator::back,
+                    onOpen = navigator::open,
+                    onShowPrinter = { navigator.select(Tab.PRINTER) },
+                )
                 Screen.About -> AboutScreen(state.catalog.engineVersion, onBack = navigator::back)
             }
         }
 
-        SnackbarHost(
+        SlicySnackbarHost(
             snackbar,
             Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 88.dp),
+                .padding(bottom = if (barVisible) 136.dp else 88.dp),
         )
     }
 
@@ -234,14 +319,18 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
         if (state.status == EngineStatus.READY) BusyDialog(busy, onCancel = engine::cancel)
     }
     failure?.let { notice ->
-        AlertDialog(
-            onDismissRequest = { failure = null },
-            title = { Text(stringResource(notice.titleRes)) },
-            text = {
-                if (notice.detail.isNotEmpty()) Text(notice.detail, Modifier.verticalScroll(rememberScrollState()))
-            },
-            confirmButton = { TextButton(onClick = { failure = null }) { Text(stringResource(R.string.action_ok)) } },
-        )
+        SlicyDialog(
+            title = stringResource(notice.titleRes),
+            onDismiss = { failure = null },
+            buttons = { TextButton(onClick = { failure = null }) { Text(stringResource(R.string.action_ok)) } },
+        ) {
+            when {
+                notice.detail.isEmpty() -> {}
+                // what is behind the message waits behind its ⓘ
+                notice.infoRes != 0 -> StatusLine(notice.detail, kind = StatusKind.ERROR, info = stringResource(notice.infoRes))
+                else -> Text(notice.detail, style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
+            }
+        }
     }
 }
 
@@ -255,50 +344,48 @@ private fun KeepScreenOn(active: Boolean) {
     }
 }
 
+/** The parts of the app that slice wait here until the engine runs. The printer's page does not need it. */
 @Composable
-private fun StartingScreen() {
-    Surface(Modifier.fillMaxSize()) {
+private fun EngineGate(state: EngineState, title: String, content: @Composable () -> Unit) {
+    if (state.status == EngineStatus.READY) {
+        content()
+        return
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+    ) {
+        TopBar(title)
         Column(
             Modifier
-                .fillMaxSize()
-                .padding(32.dp),
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            androidx.compose.foundation.Image(
-                painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = null,
-                modifier = Modifier.size(140.dp),
-            )
-            CircularProgressIndicator()
-            Spacer(Modifier.height(24.dp))
-            Text(stringResource(R.string.starting_title), style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.starting_text),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+            EngineNotReady(state)
         }
     }
 }
 
+/** Says that the engine is still starting, or that it could not be started. It does not scroll by itself. */
 @Composable
-private fun FailedScreen(error: String) {
-    Surface(Modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(stringResource(R.string.failed_title), style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(12.dp))
-            Text(stringResource(R.string.failed_text), style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(12.dp))
-            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+fun EngineNotReady(state: EngineState, modifier: Modifier = Modifier) {
+    if (state.status == EngineStatus.FAILED) {
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            EmptyState(SlicyIcons.Warning, stringResource(R.string.failed_title), info = stringResource(R.string.failed_info))
+            Text(
+                state.startError,
+                style = MaterialTheme.typography.bodySmall,
+                color = SlicyColors.TextSecondary,
+                modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 24.dp),
+            )
+        }
+    } else {
+        EmptyState(SlicyIcons.Layers, stringResource(R.string.starting_title), modifier, info = stringResource(R.string.starting_info)) {
+            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
         }
     }
 }
@@ -314,38 +401,34 @@ private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
         }
     }
     if (!visible) return
-    Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
-        Surface(shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp) {
-            Column(Modifier.padding(24.dp)) {
-                val title = when (busy.kind) {
-                    BusyKind.SLICING -> R.string.busy_slicing
-                    BusyKind.OPENING -> R.string.busy_opening
-                    BusyKind.IMPORTING -> R.string.busy_importing
-                    BusyKind.ARRANGING -> R.string.busy_arranging
-                    else -> R.string.busy_working
-                }
-                Text(stringResource(title), style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(20.dp))
-                if (busy.percent in 0..100) {
-                    LinearProgressIndicator(progress = { busy.percent / 100f }, modifier = Modifier.fillMaxWidth())
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    if (busy.cancelling) stringResource(R.string.busy_cancelling) else busy.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    minLines = 2,
-                    maxLines = 2,
-                )
-                if (busy.kind == BusyKind.SLICING) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = onCancel, enabled = !busy.cancelling) { Text(stringResource(R.string.action_cancel)) }
-                    }
-                }
+    val title = when (busy.kind) {
+        BusyKind.SLICING -> R.string.busy_slicing
+        BusyKind.OPENING -> R.string.busy_opening
+        BusyKind.IMPORTING -> R.string.busy_importing
+        BusyKind.ARRANGING -> R.string.busy_arranging
+        else -> R.string.busy_working
+    }
+    SlicyDialog(
+        title = stringResource(title),
+        onDismiss = {},
+        backCloses = false,
+        outsideCloses = false,
+        buttons = {
+            if (busy.kind == BusyKind.SLICING) {
+                TextButton(onClick = onCancel, enabled = !busy.cancelling) { Text(stringResource(R.string.action_cancel)) }
             }
-        }
+        },
+    ) {
+        Spacer(Modifier.height(6.dp))
+        SegmentedProgress(if (busy.percent in 0..100) busy.percent / 100f else null)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            if (busy.cancelling) stringResource(R.string.busy_cancelling) else busy.message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = SlicyColors.TextSecondary,
+            minLines = 2,
+            maxLines = 2,
+        )
     }
 }
 
@@ -370,91 +453,11 @@ private fun ImportDialog(
     var useSettings by remember(pending) { mutableStateOf(true) }
     var convert by remember(pending) { mutableStateOf(true) }
 
-    AlertDialog(
-        onDismissRequest = onCancel,
-        title = { Text(pending.file.displayName, maxLines = 2) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    stringResource(R.string.import_summary, info.objects, Format.number(info.triangles)),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (info.isProject) {
-                    val madeFor = listOf(info.printer, info.process).filter { it.isNotBlank() }.joinToString(" · ")
-                    if (madeFor.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.import_made_for, madeFor),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (info.plates.size > 1) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(stringResource(R.string.import_which_plate), style = MaterialTheme.typography.titleSmall)
-                        val options = listOf(0 to stringResource(R.string.import_all_plates)) + info.plates.map { p ->
-                            p.index to stringResource(R.string.import_plate, p.index, p.objects) + if (p.name.isNotBlank()) " · ${p.name}" else ""
-                        }
-                        for ((index, label) in options) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .selectable(selected = plate == index, role = Role.RadioButton, onClick = { plate = index })
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(selected = plate == index, onClick = null)
-                                Spacer(Modifier.width(12.dp))
-                                Text(label)
-                            }
-                        }
-                    }
-                    if (pending.plateIsEmpty && info.filaments.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        CheckRow(useFilaments, { useFilaments = it }) {
-                            Column {
-                                Text(stringResource(R.string.import_use_filaments))
-                                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    for (filament in info.filaments.take(12)) ColorDot(Format.parseColor(filament.color), size = 16.dp)
-                                }
-                            }
-                        }
-                    }
-                    if (pending.plateIsEmpty && info.settings.isNotEmpty()) {
-                        CheckRow(useSettings, { useSettings = it }) {
-                            Column {
-                                Text(stringResource(R.string.import_use_settings, info.settings.size))
-                                val on = stringResource(R.string.settings_on)
-                                val off = stringResource(R.string.settings_off)
-                                val shown = shownSettings.joinToString("\n") { setting ->
-                                    val group = SettingsLayout.groupOf(setting.key)?.let { groups[it] ?: it }
-                                    val name = if (group == null || group.equals(setting.label, ignoreCase = true)) setting.label else "$group – ${setting.label}"
-                                    val value = when {
-                                        setting.display.isNotEmpty() -> setting.display
-                                        setting.isSwitch -> if (setting.value == "1" || setting.value == "true") on else off
-                                        setting.unit.isNotEmpty() && !setting.value.endsWith("%") -> "${setting.value} ${setting.unit}"
-                                        else -> setting.value
-                                    }
-                                    "$name: $value"
-                                }
-                                Text(
-                                    if (info.settings.size > shownSettings.size) "$shown\n…" else shown,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                } else if (info.unitHint.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    val meters = info.unitHint == "m"
-                    Text(stringResource(if (meters) R.string.import_unit_meters else R.string.import_unit_inches))
-                    CheckRow(convert, { convert = it }) {
-                        Text(stringResource(if (meters) R.string.import_convert_meters else R.string.import_convert_inches))
-                    }
-                }
-            }
-        },
-        confirmButton = {
+    SlicyDialog(
+        title = pending.file.displayName,
+        onDismiss = onCancel,
+        buttons = {
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
             TextButton(onClick = {
                 val scale = when {
                     info.isProject || !convert -> 1.0
@@ -465,21 +468,89 @@ private fun ImportDialog(
                 onConfirm(ImportOptions(plate = plate, scale = scale, useFilaments = useFilaments, useSettings = useSettings))
             }) { Text(stringResource(R.string.action_add)) }
         },
-        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) } },
-    )
-}
-
-@Composable
-fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable () -> Unit) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Spacer(Modifier.width(12.dp))
-        content()
+        Column {
+            Text(
+                stringResource(R.string.import_summary, info.objects, Format.number(info.triangles)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = SlicyColors.Text,
+            )
+            if (info.isProject) {
+                val madeFor = listOf(info.printer, info.process).filter { it.isNotBlank() }.joinToString(" · ")
+                if (madeFor.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.import_made_for, madeFor),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlicyColors.TextSecondary,
+                    )
+                }
+                if (info.plates.size > 1) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.import_which_plate), style = MaterialTheme.typography.titleSmall, color = SlicyColors.Text)
+                    val options = listOf(0 to stringResource(R.string.import_all_plates)) + info.plates.map { p ->
+                        p.index to stringResource(R.string.import_plate, p.index, p.objects) + if (p.name.isNotBlank()) " · ${p.name}" else ""
+                    }
+                    for ((index, label) in options) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(selected = plate == index, role = Role.RadioButton, onClick = { plate = index })
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = plate == index, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(label, color = SlicyColors.Text)
+                        }
+                    }
+                }
+                if (pending.plateIsEmpty && info.filaments.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    CheckRow(useFilaments, { useFilaments = it }) {
+                        Column {
+                            Text(stringResource(R.string.import_use_filaments), color = SlicyColors.Text)
+                            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (filament in info.filaments.take(12)) ColorDot(Format.parseColor(filament.color), size = 16.dp)
+                            }
+                        }
+                    }
+                }
+                if (pending.plateIsEmpty && info.settings.isNotEmpty()) {
+                    CheckRow(useSettings, { useSettings = it }) {
+                        Column {
+                            Text(stringResource(R.string.import_use_settings, info.settings.size), color = SlicyColors.Text)
+                            val on = stringResource(R.string.settings_on)
+                            val off = stringResource(R.string.settings_off)
+                            val shown = shownSettings.joinToString("\n") { setting ->
+                                val group = SettingsLayout.groupOf(setting.key)?.let { groups[it] ?: it }
+                                val name = if (group == null || group.equals(setting.label, ignoreCase = true)) setting.label else "$group – ${setting.label}"
+                                val value = when {
+                                    setting.display.isNotEmpty() -> setting.display
+                                    setting.isSwitch -> if (setting.value == "1" || setting.value == "true") on else off
+                                    setting.unit.isNotEmpty() && !setting.value.endsWith("%") -> "${setting.value} ${setting.unit}"
+                                    else -> setting.value
+                                }
+                                "$name: $value"
+                            }
+                            Text(
+                                if (info.settings.size > shownSettings.size) "$shown\n…" else shown,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SlicyColors.TextSecondary,
+                            )
+                        }
+                    }
+                }
+            } else if (info.unitHint.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                val meters = info.unitHint == "m"
+                StatusLine(
+                    stringResource(if (meters) R.string.import_unit_meters else R.string.import_unit_inches),
+                    info = stringResource(if (meters) R.string.import_unit_meters_info else R.string.import_unit_inches_info),
+                )
+                CheckRow(convert, { convert = it }) {
+                    Text(stringResource(if (meters) R.string.import_convert_meters else R.string.import_convert_inches), color = SlicyColors.Text)
+                }
+            }
+        }
     }
 }
