@@ -244,7 +244,7 @@ internal object PrinterTls {
     @Volatile
     var provider: Provider? = null
 
-    fun context(trust: PrinterTrustManager): SSLContext {
+    fun context(trust: X509ExtendedTrustManager): SSLContext {
         val context = provider?.let { SSLContext.getInstance("TLSv1.2", it) } ?: SSLContext.getInstance("TLSv1.2")
         context.init(null, arrayOf<TrustManager>(trust), SecureRandom())
         return context

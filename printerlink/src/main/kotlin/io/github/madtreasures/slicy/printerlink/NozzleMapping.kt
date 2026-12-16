@@ -154,9 +154,9 @@ data class NozzleMappingAnswer(
     val failed: Boolean get() = result == "failed" || result == "fail"
 
     /**
-     * The answer holds a table for the start command. Any other answer with a result but
-     * without a table is an error for Bambu Studio ("empty table"), but not one that keeps it
-     * from sending the job: it then sends the job without a table (see [NozzleMappingResult.NoTable]).
+     * The answer holds a table for the start command. Any other answer that has a result, is not
+     * [failed] ("fail" or "failed") and has no table is an error for Bambu Studio ("empty
+     * table"), but not one that keeps it from sending the job (see [NozzleMappingResult.NoTable]).
      */
     val usable: Boolean get() = hasResult && !failed && !mapping.isNullOrEmpty()
 
@@ -187,9 +187,17 @@ sealed class NozzleMappingResult {
     /**
      * The printer answered without an error, but without a table: "mapping" is missing, empty or
      * not a list of numbers. Bambu Studio shows this as an error ("empty table") and still lets
-     * the job be sent: its checks go on as after a table, and the start command gets
-     * "nozzle_mapping" only if the table is not empty (SelectMachine.cpp). A start without a
-     * table is what Bambu Studio would do; whether to allow it is the app's choice.
+     * the job be sent: its checks go on as after a table (SelectMachine.cpp,
+     * CheckErrorSyncNozzleMappingResultV0/V1). For a missing or empty "mapping" it sends the job
+     * without "nozzle_mapping", as this module's start command does then.
+     *
+     * A "mapping" that is there but not a list of numbers, such as [16,"17"], "16,17" or
+     * {"0":16}, Bambu Studio would pass on into the start command as it came: it keeps the raw
+     * value before it reads the numbers from it (DevMappingNozzle.cpp, ParseAutoNozzleMapping),
+     * and the start command only checks that this value is not empty (SelectMachine.cpp,
+     * on_send_print). This module deliberately does not: it only sends a table that it could read
+     * as numbers, so such a job starts without "nozzle_mapping". Whether to allow a start
+     * without a table is the app's choice.
      */
     data class NoTable(val answer: NozzleMappingAnswer) : NozzleMappingResult()
 

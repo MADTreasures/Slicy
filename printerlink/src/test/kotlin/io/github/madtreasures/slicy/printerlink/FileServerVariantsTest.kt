@@ -83,6 +83,7 @@ class FileServerVariantsTest {
      * @param names the lines it sends for NLST
      * @param cutAfter number of bytes after which it drops a download, without the closing message of TLS
      * @param answerAfterCut what it says about such a download
+     * @param quitDelayMs how long it waits after QUIT has come before it takes and answers it
      */
     private class FileServer(
         private val context: SSLContext,
@@ -93,6 +94,7 @@ class FileServerVariantsTest {
         private val names: List<String> = emptyList(),
         private val cutAfter: Int? = null,
         private val answerAfterCut: String = "226 Transfer complete.",
+        private val quitDelayMs: Long = 0,
     ) : Closeable {
         private val loopback = InetAddress.getLoopbackAddress()
         private val listener: ServerSocket = context.serverSocketFactory.createServerSocket(0, 8, loopback)
@@ -133,6 +135,7 @@ class FileServerVariantsTest {
                 val line = input.readLine() ?: return
                 val verb = line.substringBefore(' ').uppercase()
                 val argument = line.substringAfter(' ', "")
+                if (verb == "QUIT") Thread.sleep(quitDelayMs)
                 commands.add(if (verb == "PASS") "PASS" else line)
                 when (verb) {
                     "USER" -> say("331 Please specify the password.")
@@ -231,7 +234,8 @@ class FileServerVariantsTest {
         names: List<String> = emptyList(),
         cutAfter: Int? = null,
         answerAfterCut: String = "226 Transfer complete.",
-    ) = FileServer(identity!!.context, files, sizeAnswer, longListing, listings, names, cutAfter, answerAfterCut).also { closeables.add(it) }
+        quitDelayMs: Long = 0,
+    ) = FileServer(identity!!.context, files, sizeAnswer, longListing, listings, names, cutAfter, answerAfterCut, quitDelayMs).also { closeables.add(it) }
 
     private fun client(server: FileServer): FtpsClient {
         val trust = PrinterTrustManager(TestData.SERIAL, identity!!.fingerprint)
@@ -313,6 +317,23 @@ class FileServerVariantsTest {
         server.commands.clear()
         assertNull(session(server).fetchPrintFile(none))
         assertEquals(emptyList<String>(), server.commands.toList())
+    }
+
+    @Test
+    fun closeReturnsOnceTheServerHasTakenTheEndOfTheSession() {
+        // The server takes its time with QUIT. close() waits for its goodbye (up to 3 s), so
+        // nothing of a session arrives at the server after close() has returned (which made
+        // printFileIsFetchedFromAServerThatDoesNotKnowSizes see a late QUIT now and then).
+        val server = server(quitDelayMs = 500)
+        val client = client(server)
+        val started = System.nanoTime()
+        client.close()
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertEquals("QUIT", server.commands.last())
+        assertTrue("$took ms", took in 400..2_900)
+        // a second close does nothing
+        client.close()
+        assertEquals(1, server.commands.count { it == "QUIT" })
     }
 
     @Test

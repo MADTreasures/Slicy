@@ -508,15 +508,17 @@ class FtpsClient(
 
     override fun close() {
         val tls = control ?: return
-        control = null
         try {
             controlSocket?.soTimeout = 3000
             tls.output.write("QUIT\r\n".toByteArray(StandardCharsets.US_ASCII))
             tls.output.flush()
+            // The server's goodbye (read from [control], so that is dropped only afterwards):
+            // once it is here, the server has taken the end of the session.
             runCatching { readLine() }
         } catch (e: IOException) {
             // closing anyway
         } finally {
+            control = null
             tls.close()
             controlSocket = null
         }

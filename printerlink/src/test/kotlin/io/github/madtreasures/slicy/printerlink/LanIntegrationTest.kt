@@ -1348,6 +1348,60 @@ class LanIntegrationTest(private val tls: String) {
         for (index in 1 until seen.size) {
             assertEquals(TestData.h2cRequestV0(seen[index]).replace(""""pos":20,""", """"pos":19,"""), requests[index])
         }
+
+        // The same for an answer without a table: for an earlier request that asked something
+        // else it is not taken, and without anything else the call ends without an answer (not
+        // with NoTable, after which the app may start the job). Hotend 19 is still on the right
+        // extruder from above, so the first request names it; then hotend 20 comes back.
+        seen.clear()
+        val secondAsked = LinkedBlockingQueue<Long>()
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            seen.add(id)
+            if (seen.size == 1) {
+                printer.sendChanges(TestData.parse("""{"device":{"nozzle":{"tar_id":20}}}"""))
+                later(1_500) { printer.sendPrint(nozzleMappingAnswer(id, mapping = emptyList())) }
+            }
+            if (seen.size == 2) secondAsked.add(System.nanoTime())
+            emptyList()
+        }
+        val arrivals = CopyOnWriteArrayList<Pair<String, Long>>()
+        session.addListener(
+            object : SessionListener {
+                override fun onReply(reply: CommandReply) {
+                    if (reply.command == NozzleMapping.COMMAND) arrivals.add(reply.sequenceId to System.nanoTime())
+                }
+            },
+        )
+        val outdatedStarted = System.nanoTime()
+        val outdated = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 3_000, resendAfterMs = 1_000)
+        val outdatedEnded = System.nanoTime()
+        assertEquals(NozzleMappingResult.NoAnswer, outdated)
+        assertTrue((outdatedEnded - outdatedStarted) / 1_000_000 >= 3_000)
+        assertTrue("$seen", seen.size >= 2)
+        val outdatedRequests = seen.map { id -> mappingRequests(printer).single { sequenceIdOf(it) == id } }
+        assertEquals(TestData.h2cRequestV0(seen[0]).replace(""""pos":20,""", """"pos":19,"""), outdatedRequests[0])
+        for (index in 1 until seen.size) assertEquals(TestData.h2cRequestV0(seen[index]), outdatedRequests[index])
+        // the answer did come while the call was waiting, after the second request had been sent
+        val arrived = arrivals.single { it.first == seen[0] }.second
+        assertTrue(arrived > secondAsked.peek()!! && arrived < outdatedEnded)
+
+        // An answer without a table for an earlier request that asked the same ends the call
+        // right away, as one for the latest request would.
+        seen.clear()
+        printer.nozzleMappingAnswers = { request ->
+            val id = request.str("sequence_id")!!
+            seen.add(id)
+            if (seen.size == 1) later(1_500) { printer.sendPrint(nozzleMappingAnswer(id, mapping = emptyList())) }
+            emptyList()
+        }
+        val sameStarted = System.nanoTime()
+        val same = session.requestNozzleMapping(TestData.h2cPlate, TestData.h2cSources, timeoutMs = 10_000, resendAfterMs = 1_000)
+        assertEquals(emptyList<Int>(), (same as NozzleMappingResult.NoTable).answer.mapping)
+        assertEquals(seen[0], same.answer.sequenceId)
+        assertTrue("$seen", seen.size >= 2)
+        assertTrue((System.nanoTime() - sameStarted) / 1_000_000 < 8_000)
+        for (id in seen) assertEquals(TestData.h2cRequestV0(id), mappingRequests(printer).single { sequenceIdOf(it) == id })
     }
 
     @Test

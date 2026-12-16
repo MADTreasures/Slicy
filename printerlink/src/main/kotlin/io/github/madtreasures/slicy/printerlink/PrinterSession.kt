@@ -33,7 +33,21 @@ data class PrinterEndpoint(
     val ftpPort: Int = 990,
     /** Model code if known, e.g. from the discovery ([DiscoveredPrinter.model]); "" otherwise. */
     val model: String = "",
-)
+    /**
+     * Fingerprint of a certificate the user accepted for the camera service, if it presents
+     * another certificate than the one of [pinnedCertificate]; null otherwise. The camera
+     * connection trusts this one, else [pinnedCertificate], else Bambu Lab's authorities.
+     */
+    val cameraPinnedCertificate: String? = null,
+    /** Camera ports, fixed on the printers (JPEG stream 6000, RTSPS 322); only tests change them. */
+    val chamberImagePort: Int = 6000,
+    val rtspPort: Int = 322,
+) {
+    /** Never shows the access code. */
+    override fun toString(): String =
+        "PrinterEndpoint(ip=$ip, serial=$serial, accessCode=****, pinnedCertificate=$pinnedCertificate, mqttPort=$mqttPort, " +
+            "ftpPort=$ftpPort, model=$model, cameraPinnedCertificate=$cameraPinnedCertificate, chamberImagePort=$chamberImagePort, rtspPort=$rtspPort)"
+}
 
 enum class LinkProblem {
     /** No connection could be made (printer off, wrong address, other network). */
@@ -684,11 +698,15 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      *
      * While no answer has come, the request is sent again with a new sequence id every
      * [resendAfterMs] (0: never), as Bambu Studio does. Only an answer that comes after the
-     * request it names counts. The answer to the latest request counts whatever it says; a table
-     * sent for an earlier request of this call counts as well if that request was the same
-     * (Bambu Studio takes only the latest one, which never comes while the printer needs longer
-     * than [resendAfterMs]). An error sent for an earlier request is returned only if nothing
-     * else has come by the end of the waiting time.
+     * request it names counts. The answer to the latest request counts whatever it says. An
+     * answer without an error that was sent for an earlier request of this call, with a table or
+     * without one, counts as well if that request asked the same as the latest one; so such an
+     * answer without a table can end the call with [NozzleMappingResult.NoTable]. Bambu Studio
+     * takes only the answer to its latest request, which never comes while the printer needs
+     * longer than [resendAfterMs]. An answer to an earlier request that asked something else
+     * (the printer's nozzles changed in between) is not taken, unless it is an error ("fail" or
+     * "failed"): an error sent for any earlier request of this call is returned if nothing else
+     * has come by the end of the waiting time.
      *
      * @param context the plate's nozzle data from the slicer
      * @param sources the spool of each used filament, the same as for the start command
@@ -773,11 +791,14 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
                         result = NozzleMappingResult.NotSigned
                         break
                     }
-                    if (answer.sequenceId == latest || (answer.usable && request.question == sent.getValue(latest).question)) {
+                    // An answer to an earlier request that is no error, with a table or without
+                    // one, counts only if that request asked the same as the latest one: what
+                    // the printer worked out for another question does not fit this one.
+                    if (answer.sequenceId == latest || (!answer.failed && request.question == sent.getValue(latest).question)) {
                         result = nozzleMappingResult(answer)
                         break
                     }
-                    if (!answer.usable) stale = answer
+                    if (answer.failed) stale = answer
                 }
                 // a printer that drops unsigned commands only says so in its status
                 if (result == null && status.acceptsLanCommands == false) result = NozzleMappingResult.NotSigned
