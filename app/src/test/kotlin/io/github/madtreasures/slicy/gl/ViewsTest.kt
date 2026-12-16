@@ -4,6 +4,7 @@ import android.app.Activity
 import android.opengl.GLSurfaceView
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -13,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -24,6 +26,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * What the two 3D views do with fingers, sizes and new content. No OpenGL is needed for that: the
@@ -515,6 +518,193 @@ class ViewsTest {
         assertTrue(failures.isEmpty())
     }
 
+    /**
+     * Runs [block] with a handler for what no thread catches that notes it in the list handed to
+     * [block] (on Android, such an exception ends the app).
+     */
+    private fun noticingUncaught(block: (uncaught: List<String>) -> Unit) {
+        val uncaught = Collections.synchronizedList(ArrayList<String>())
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e -> uncaught.add("${thread.name}: $e") }
+        try {
+            block(uncaught)
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
+    @Test
+    fun aMistakeAfterTooLittleMemoryIsToldOnceAndThePlateIsShown() = noticingUncaught { uncaught ->
+        val view = JobView(activity)
+        show(view)
+        val failures = ArrayList<String>()
+        view.onFailure = { failures.add(it) }
+        val asked = Collections.synchronizedList(ArrayList<Boolean>())
+        // the edges do not fit, and the bodies alone run into a mistake
+        view.geometryOf = { _, wires ->
+            asked.add(wires)
+            if (wires) throw OutOfMemoryError("no room for the edges")
+            throw IllegalStateException("a mistake in the bodies")
+        }
+        val scene = foxScene()
+        view.setScene(scene)
+        settle()
+        assertEquals(listOf(true, false), asked)
+        assertEquals(listOf("a mistake in the bodies"), failures)
+        assertSame(scene, view.shownGeometry.scene)
+        assertTrue(view.shownGeometry.isEmpty)
+        val logged = ShadowLog.getLogsForTag("JobView").filter { it.type == Log.ERROR }
+        assertEquals(listOf("a mistake in the bodies"), logged.map { it.throwable?.message })
+        // the thread goes on working: the next job is shown, and nothing more is told
+        view.geometryOf = { s, wires -> JobGeometry(s, wires) }
+        val next = foxScene(x = 60f)
+        view.setScene(next)
+        settle()
+        assertSame(next, view.shownGeometry.scene)
+        assertFalse(view.shownGeometry.isEmpty)
+        assertEquals(1, failures.size)
+        assertEquals(emptyList<String>(), uncaught.toList())
+    }
+
+    @Test
+    fun aJobForWhichNotEvenThePlateCanBeMadeIsToldOnceAndNoOtherJobIsShown() = noticingUncaught { uncaught ->
+        val view = JobView(activity)
+        show(view)
+        val failures = ArrayList<String>()
+        view.onFailure = { failures.add(it) }
+        view.setScene(foxScene())
+        settle()
+        val before = view.shownGeometry
+        assertFalse(before.isEmpty)
+        // too little memory for everything, the plate too
+        view.geometryOf = { _, _ -> throw OutOfMemoryError("no room for the bodies") }
+        view.plateOf = { throw OutOfMemoryError("no room for the plate") }
+        view.setScene(foxScene(x = 60f))
+        view.setProgress(JobProgress.layer(40, 300))
+        settle()
+        // The fox at x = 128 is another job: it must not stand there, printed as high as this one is. The empty plate
+        // takes its place; it is there already and needs no memory.
+        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        assertEquals(JobView.framed(JobRenderer.NOTHING, 600, 640), view.shownCamera)
+        assertEquals(listOf("no room for the plate"), failures)
+        // a mistake in the bodies and another one in the plate of the next job: the first is told
+        view.geometryOf = { _, _ -> throw IllegalStateException("a mistake in the bodies") }
+        view.plateOf = { throw IllegalStateException("a mistake in the plate") }
+        view.setScene(foxScene(x = 30f))
+        settle()
+        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        assertEquals(listOf("no room for the plate", "a mistake in the bodies"), failures)
+        val logged = ShadowLog.getLogsForTag("JobView").filter { it.type == Log.ERROR }
+        assertEquals(listOf("no room for the plate", "a mistake in the bodies", "a mistake in the plate"), logged.map { it.throwable?.message })
+        assertEquals(emptyList<String>(), uncaught.toList())
+    }
+
+    @Test
+    fun aJobOfWhichNothingCouldBeMadeIsTriedOnceMoreWhenItComesAgain() = noticingUncaught { uncaught ->
+        val view = JobView(activity)
+        show(view)
+        val failures = ArrayList<String>()
+        view.onFailure = { failures.add(it) }
+        var memory = false
+        val asked = Collections.synchronizedList(ArrayList<String>())
+        view.geometryOf = { scene, wires ->
+            asked.add(if (wires) "edges" else "bodies")
+            if (!memory) throw OutOfMemoryError("no room for the bodies")
+            JobGeometry(scene, wires)
+        }
+        view.plateOf = { scene ->
+            asked.add("plate")
+            if (!memory) throw OutOfMemoryError("no room for the plate")
+            JobGeometry.bare(scene)
+        }
+        val job = foxScene(x = 60f)
+        // every status of the printer hands over the same arrays in a new scene
+        fun status(background: Int = job.background) = JobScene(bed = job.bed, meshes = job.meshes, background = background)
+        view.setScene(job)
+        settle()
+        assertEquals(listOf("edges", "bodies", "plate"), asked.toList())
+        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        // the next status: the memory may be back, so the job is tried once more; in vain, which is not told again
+        asked.clear()
+        view.setScene(status())
+        settle()
+        assertEquals(listOf("edges", "bodies", "plate"), asked.toList())
+        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        // and not after that: every status would cost the work, and the memory that the rest of the app needs
+        asked.clear()
+        view.setScene(status())
+        val last = status(background = 0xFF101418.toInt())
+        view.setScene(last)
+        settle()
+        assertEquals(emptyList<String>(), asked.toList())
+        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        assertEquals(listOf("no room for the plate"), failures)
+        // until the view leaves the screen and comes back: with memory again, the job is shown
+        memory = true
+        layout.removeView(view)
+        show(view)
+        settle()
+        assertEquals(listOf("edges"), asked.toList())
+        assertSame(last, view.shownGeometry.scene)
+        assertFalse(view.shownGeometry.isEmpty)
+
+        // another job that does not fit; its next status comes when there is memory again, and shows it
+        memory = false
+        val other = foxScene(x = 190f)
+        view.setScene(other)
+        settle()
+        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        assertEquals(listOf("no room for the plate", "no room for the plate"), failures)
+        memory = true
+        asked.clear()
+        view.setScene(JobScene(bed = other.bed, meshes = other.meshes))
+        settle()
+        assertEquals(listOf("edges"), asked.toList())
+        assertSame(other.meshes[0].positions, view.shownGeometry.parts.single().mesh.positions)
+        assertEquals(JobView.framed(view.shownGeometry, 600, 640), view.shownCamera)
+        assertEquals(2, failures.size)
+        assertEquals(emptyList<String>(), uncaught.toList())
+    }
+
+    @Test
+    fun aJobWhoseNewLayersCannotBeMadeKeepsItsPicture() = noticingUncaught { uncaught ->
+        val view = JobView(activity)
+        show(view)
+        val failures = ArrayList<String>()
+        view.onFailure = { failures.add(it) }
+        val first = JobScene(bed = TestModels.squareBed(256.0), meshes = foxScene().meshes, layerHeights = FloatArray(300) { (it + 1) * 0.2f })
+        view.setScene(first)
+        settle()
+        val shown = view.shownGeometry
+        assertSame(first, shown.scene)
+        // another file for the same job, with other layers, and too little memory for anything: the job is still the one shown
+        view.geometryOf = { _, _ -> throw OutOfMemoryError("no room for the bodies") }
+        view.plateOf = { throw OutOfMemoryError("no room for the plate") }
+        view.setScene(JobScene(bed = first.bed, meshes = first.meshes, layerHeights = FloatArray(375) { (it + 1) * 0.16f }))
+        settle()
+        assertSame(shown, view.shownGeometry)
+        assertEquals(listOf("no room for the plate"), failures)
+        assertEquals(emptyList<String>(), uncaught.toList())
+    }
+
+    @Test
+    fun aTaskThatFailsOnTheBackgroundThreadGoesToTheLogAndTheTasksAfterItRun() = noticingUncaught { uncaught ->
+        val threads = Collections.synchronizedList(ArrayList<Thread>())
+        Background.run { threads.add(Thread.currentThread()) }
+        Background.run { throw IllegalStateException("a mistake in a task") }
+        Background.run { threads.add(Thread.currentThread()) }
+        Background.run { throw OutOfMemoryError("no room for a task") }
+        Background.run { threads.add(Thread.currentThread()) }
+        awaitBackground()
+        // all of them have run, on the one thread, which goes on
+        assertEquals(3, threads.size)
+        assertTrue(threads.all { it === threads[0] })
+        assertEquals("slicy-3d", threads[0].name)
+        val logged = ShadowLog.getLogsForTag("Background").filter { it.type == Log.ERROR }
+        assertEquals(listOf("a mistake in a task", "no room for a task"), logged.map { it.throwable?.message })
+        assertEquals(emptyList<String>(), uncaught.toList())
+    }
+
     @Test
     fun aMistakeInWorkingOutAJobIsToldAndThePlateIsShown() {
         val view = JobView(activity)
@@ -544,6 +734,16 @@ class ViewsTest {
     }
 
     private fun twin(view: PlateView) = view.snapshotRenderer() as PlateRenderer
+
+    /** Has the view note every mesh whose outline it works out on the other thread. */
+    private fun watch(view: PlateView): MutableList<Long> {
+        val made = Collections.synchronizedList(ArrayList<Long>())
+        view.outlineOf = { mesh ->
+            made.add(mesh.id)
+            MeshEdges.outline(mesh.data.positions, mesh.data.indices)
+        }
+        return made
+    }
 
     private fun pixelOf(view: PlateView, x: Float, y: Float, z: Float) = twin(view).camera.pixel(x, y, z, view.width, view.height)
 
@@ -683,6 +883,92 @@ class ViewsTest {
         view.setInput(RenderInput(scene = scene, meshes = meshes, selectedObject = 0, preview = true))
         settle()
         assertEquals(setOf(meshes[0].id), twin(view).outlines.keys)
+    }
+
+    @Test
+    fun aPlateViewThatLeavesTheScreenDropsItsWorkAndTakesItUpWhenItComesBack() {
+        val view = PlateView(activity, CameraMemory())
+        show(view)
+        val made = watch(view)
+        val gate = holdBackground()
+        view.setInput(plateInput(selected = 1))
+        layout.removeView(view)
+        gate.countDown()
+        settle()
+        // nothing is worked out for a view that nobody sees, nor for an object that is selected there
+        assertTrue(made.isEmpty())
+        val other = plateInput(selected = 0)
+        view.setInput(other)
+        settle()
+        assertTrue(made.isEmpty())
+        assertTrue(view.shownOutlines.isEmpty())
+        // back on the screen, it works out the outline of the object selected last
+        show(view)
+        settle()
+        val cube = other.meshes[0]
+        assertEquals(listOf(cube.id), made.toList())
+        assertEquals(setOf(cube.id), view.shownOutlines.keys)
+        assertTrue(MeshEdges.outline(cube.data.positions, cube.data.indices).contentEquals(view.shownOutlines.getValue(cube.id)))
+    }
+
+    @Test
+    fun aPlateViewThatComesBackWithTheSameObjectSelectedWorksOutTheOutlineItLeftUndone() {
+        val view = PlateView(activity, CameraMemory())
+        show(view)
+        val made = watch(view)
+        val input = plateInput(selected = 1)
+        val gate = holdBackground()
+        view.setInput(input)
+        layout.removeView(view)
+        gate.countDown()
+        settle()
+        assertTrue(made.isEmpty())
+        // back on the screen, with the same object still selected
+        show(view)
+        settle()
+        val figure = input.meshes[1]
+        assertEquals(listOf(figure.id), made.toList())
+        assertEquals(setOf(figure.id), view.shownOutlines.keys)
+    }
+
+    @Test
+    fun aPlateViewThatLeavesTheScreenWhileItsOutlineIsWorkedOutDropsWhatWasMadeThen() {
+        val view = PlateView(activity, CameraMemory())
+        show(view)
+        val made = Collections.synchronizedList(ArrayList<Long>())
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        view.outlineOf = { mesh ->
+            made.add(mesh.id)
+            started.countDown()
+            gate.await(60, TimeUnit.SECONDS)
+            MeshEdges.outline(mesh.data.positions, mesh.data.indices)
+        }
+        val input = plateInput(selected = 1)
+        view.setInput(input)
+        assertTrue(started.await(60, TimeUnit.SECONDS))
+        // the outline is being worked out when the view leaves the screen, and it is done while the view is away
+        layout.removeView(view)
+        gate.countDown()
+        settle()
+        assertTrue(view.shownOutlines.isEmpty())
+        // Back on the screen, the view starts afresh, as the view of a job does: nothing made before it left is taken.
+        // (The new work waits behind a task that holds the thread: until then there is no outline.)
+        val held = holdBackground()
+        show(view)
+        assertTrue(view.shownOutlines.isEmpty())
+        held.countDown()
+        settle()
+        val figure = input.meshes[1]
+        assertEquals(listOf(figure.id, figure.id), made.toList())
+        assertEquals(setOf(figure.id), view.shownOutlines.keys)
+        assertTrue(MeshEdges.outline(figure.data.positions, figure.data.indices).contentEquals(view.shownOutlines.getValue(figure.id)))
+        // away and back once more: the outline is kept, nothing is worked out again
+        layout.removeView(view)
+        show(view)
+        settle()
+        assertEquals(2, made.size)
+        assertEquals(setOf(figure.id), view.shownOutlines.keys)
     }
 
     @Test

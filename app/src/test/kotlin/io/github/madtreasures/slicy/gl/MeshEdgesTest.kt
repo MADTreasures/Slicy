@@ -307,6 +307,201 @@ class MeshEdgesTest {
         }
     }
 
+    /**
+     * Where the [found] lines lie on the circle of [radius] around the vertical axis on z = 0: how
+     * many of its 360 whole degrees they reach, and the widest gap (degrees) between two of them.
+     * Null if a line is not a piece of that circle.
+     */
+    private fun aroundTheCircle(found: List<Line>, radius: Float): Pair<Int, Double>? {
+        if (found.isEmpty()) return null
+        for (line in found) {
+            for (point in line.ends) {
+                if (point[2] != 0f || abs(sqrt(point[0] * point[0] + point[1] * point[1]) - radius) > radius * 1e-5f) return null
+            }
+        }
+        val at = found.map { line ->
+            Math.toDegrees(kotlin.math.atan2((line.from[1] + line.to[1]) / 2.0, (line.from[0] + line.to[0]) / 2.0)).let { if (it < 0) it + 360 else it }
+        }.sorted()
+        return at.map { it.toInt() }.toSet().size to (at.zipWithNext { a, b -> b - a } + (at.first() + 360 - at.last())).max()
+    }
+
+    @Test
+    fun aCornerWhereTensOfThousandsOfTrianglesMeetIsWorkedThroughQuickly() {
+        // The tip and the middle of the bottom of a finely made cone, the middle of a disc made as a fan: the triangles
+        // around such a corner are not to be gone through once for each of them.
+        val cone = TestModels.cone(40_000, radius = 40f, height = 30f)
+        assertEquals(80_000, cone.triangleCount)
+        var start = System.nanoTime()
+        val coneLines = lines(MeshEdges.wireframe(cone.positions, cone.indices))
+        val coneSeconds = (System.nanoTime() - start) / 1e9
+        val disc = TestModels.disc(100_000, radius = 50f)
+        assertEquals(100_000, disc.triangleCount)
+        start = System.nanoTime()
+        val discLines = lines(MeshEdges.wireframe(disc.positions, disc.indices))
+        val discSeconds = (System.nanoTime() - start) / 1e9
+        // Only the rim of the cone is a crease (143 degrees), and the rim of the disc is open: more pieces than fit, so as many
+        // as fit, from all around.
+        val coneRim = aroundTheCircle(coneLines, 40f)
+        val discRim = aroundTheCircle(discLines, 50f)
+        println(
+            "a cone of 40000 segments: ${coneLines.size} lines in %.3f s, on the rim (degrees reached, widest gap): %s; ".format(coneSeconds, coneRim) +
+                "a disc of 100000 segments: ${discLines.size} lines in %.3f s, on the border: %s".format(discSeconds, discRim),
+        )
+        assertEquals(MeshEdges.WIRE_LINES, coneLines.size)
+        assertEquals(MeshEdges.WIRE_LINES, discLines.size)
+        // 6000 of 40000 and of 100000 pieces: one every 0.06 degrees on average, in every degree of the circle
+        for (rim in listOf(coneRim, discRim)) {
+            assertTrue("$rim", rim != null && rim.first == 360 && rim.second < 0.5)
+        }
+        assertTrue("the cone took $coneSeconds s", coneSeconds < 1.5)
+        assertTrue("the disc took $discSeconds s", discSeconds < 1.5)
+    }
+
+    /** A disc made as a fan around its middle, which is its first corner: every triangle has it as its lowest corner. */
+    private fun fanAroundTheFirstCorner(segments: Int): Shape {
+        val disc = TestModels.disc(segments, radius = 50f)
+        // the middle (the last corner) comes first, the others one place later
+        val positions = FloatArray(disc.positions.size)
+        disc.positions.copyInto(positions, 0, segments * 3, segments * 3 + 3)
+        disc.positions.copyInto(positions, 3, 0, segments * 3)
+        return Shape(positions, IntArray(disc.indices.size) { (disc.indices[it] + 1) % (segments + 1) })
+    }
+
+    @Test
+    fun aSurfaceStoredTwiceHasTheEdgesOfOne() {
+        // The faces of a body stored twice must not count as four faces at every edge: then every edge would be a crease.
+        val shapes = listOf(
+            "a sphere" to TestModels.sphere(5),
+            "a faceted figure" to TestModels.fox(3, faceted = true),
+            "a gear" to TestModels.gear(teeth = 40, radius = 40f, depth = 4f, height = 12f, slices = 30),
+            "a fan around its first corner" to fanAroundTheFirstCorner(2000),
+        )
+        for ((name, shape) in shapes) {
+            val corners = shape.positions.size / 3
+            // the same triangles twice; beginning at another corner; and with corners of their own, facing the other way, as a
+            // file may have them
+            val twice = Shape(shape.positions, shape.indices + shape.indices)
+            val rotated = Shape(shape.positions, shape.indices + IntArray(shape.indices.size) { shape.indices[it - it % 3 + (it % 3 + 1) % 3] })
+            val turned = Shape(shape.positions + shape.positions, shape.indices + IntArray(shape.indices.size) { shape.indices[it - it % 3 + (2 - it % 3)] + corners })
+            val once = MeshEdges.wireframe(shape.positions, shape.indices)
+            val outline = MeshEdges.outline(shape.positions, shape.indices)
+            assertTrue(name, once.isNotEmpty())
+            for ((how, doubled) in listOf("twice" to twice, "beginning at another corner" to rotated, "turned" to turned)) {
+                val wire = MeshEdges.wireframe(doubled.positions, doubled.indices)
+                println("$name of ${shape.triangleCount} triangles: ${once.size / MeshEdges.STRIDE} lines, stored $how: ${wire.size / MeshEdges.STRIDE} lines")
+                assertTrue("$name stored $how", once.contentEquals(wire))
+                assertTrue("$name stored $how", outline.contentEquals(MeshEdges.outline(doubled.positions, doubled.indices)))
+            }
+        }
+    }
+
+    @Test
+    fun moreEdgesOfOneAngleThanFitAreTakenFromAllOverTheBody() {
+        // A part with an array of pins: 900 boxes with 12 edges at a right angle each, 10800 together, where 6000 lines fit.
+        val n = 30
+        val pitch = 4f
+        val boxes = TestModels.boxes(n, pitch, size = 2.4f, height = 6f)
+        assertEquals(10_800, boxes.triangleCount)
+        // and a flag above them, three open sides that are sharper than the edges of the boxes
+        val flag = Shape(boxes.positions + floatArrayOf(10f, 10f, 20f, 50f, 10f, 20f, 10f, 30f, 30f), boxes.indices + intArrayOf(7200, 7201, 7202))
+        val found = lines(MeshEdges.wireframe(flag.positions, flag.indices))
+        assertEquals(MeshEdges.WIRE_LINES, found.size)
+        assertEquals("the sides of the flag", 3, found.count { line -> line.ends.all { it[2] >= 20f } })
+        val perBox = IntArray(n * n)
+        for (line in found) {
+            if (line.ends.all { it[2] >= 20f }) continue
+            // an edge of a box: along one axis, from a corner of the box to another
+            val column = (line.from[0] / pitch).toInt()
+            val row = (line.from[1] / pitch).toInt()
+            for (point in line.ends) {
+                assertTrue(abs(point[0] - column * pitch) < 1e-4f || abs(point[0] - column * pitch - 2.4f) < 1e-4f)
+                assertTrue(abs(point[1] - row * pitch) < 1e-4f || abs(point[1] - row * pitch - 2.4f) < 1e-4f)
+                assertTrue(point[2] == 0f || point[2] == 6f)
+            }
+            assertEquals(1, (0 until 3).count { abs(line.from[it] - line.to[it]) > 1e-4f })
+            perBox[row * n + column]++
+        }
+        val rows = IntArray(n) { row -> (0 until n).sumOf { perBox[row * n + it] } }
+        val columns = IntArray(n) { column -> (0 until n).sumOf { perBox[it * n + column] } }
+        println(
+            "30 x 30 boxes: ${found.size} lines; boxes with lines ${perBox.count { it > 0 }}, lines per box ${perBox.min()}..${perBox.max()}, " +
+                "per row ${rows.min()}..${rows.max()}, per column ${columns.min()}..${columns.max()}",
+        )
+        assertEquals("boxes with lines", n * n, perBox.count { it > 0 })
+        // about as many in every row and every column: 5997 / 30 = 200
+        for (count in rows + columns) assertTrue("${rows.toList()} ${columns.toList()}", count in 170..230)
+    }
+
+    @Test
+    fun theLongEdgesOfAPartAreAllKeptWhenItsLinesAreThinned() {
+        // A plate with 10 x 10 holes, as a CAD program writes it: 84 long edges (the sides of the plate in pieces of 10 mm
+        // between the corners of the squares, above and below, and its 4 upright corners of 5 mm), and 25,600 pieces of
+        // the rims of the holes, 0.15 mm each. All of them are right angles, and 6000 lines fit.
+        val n = 10
+        val cell = 10f
+        val plate = TestModels.perforatedPlate(n, cell, radius = 3f, thickness = 5f, segments = 128)
+        val found = lines(MeshEdges.wireframe(plate.positions, plate.indices))
+        assertEquals(MeshEdges.WIRE_LINES, found.size)
+        val size = n * cell
+        fun onTheBorder(point: List<Float>) = point[0] == 0f || point[0] == size || point[1] == 0f || point[1] == size
+        // the sides of the plate stay whole: its shape is made of them
+        val sides = found.filter { line -> line.ends.all { onTheBorder(it) } }.toSet()
+        assertEquals(80, sides.count { abs(it.length - cell) < 1e-4f && it.from[2] == it.to[2] })
+        assertEquals(4, sides.count { abs(it.length - 5f) < 1e-4f && it.from[2] != it.to[2] })
+        assertEquals(84, sides.size)
+        // the others are pieces of the rims: from every hole, above and below, from all around it
+        val rims = HashMap<List<Int>, MutableList<Double>>()
+        for (line in found) {
+            if (line in sides) continue
+            val i = ((line.from[0] + line.to[0]) / 2 / cell).toInt()
+            val j = ((line.from[1] + line.to[1]) / 2 / cell).toInt()
+            val x = (i + 0.5f) * cell
+            val y = (j + 0.5f) * cell
+            for (point in line.ends) assertEquals(3f, sqrt((point[0] - x) * (point[0] - x) + (point[1] - y) * (point[1] - y)), 1e-3f)
+            assertEquals(line.from[2], line.to[2])
+            val at = Math.toDegrees(kotlin.math.atan2((line.from[1] + line.to[1]) / 2.0 - y, (line.from[0] + line.to[0]) / 2.0 - x))
+            rims.getOrPut(listOf(i, j, line.from[2].toInt())) { ArrayList() }.add(if (at < 0) at + 360 else at)
+        }
+        val counts = rims.values.map { it.size }
+        val gaps = rims.values.map { at -> at.sorted().let { it.zipWithNext { a, b -> b - a } + (it.first() + 360 - it.last()) }.max() }
+        println("a plate with ${n * n} holes: all ${sides.size} sides of the plate, and ${counts.sum()} pieces of the ${rims.size} rims (${counts.min()}..${counts.max()} each, widest gap %.1f degrees)".format(gaps.max()))
+        assertEquals(2 * n * n, rims.size)
+        // 5916 lines for 200 rims: about 30 for each, one every 12 degrees, and on every eighth of a rim
+        assertTrue("$counts", counts.all { it in 25..35 })
+        assertTrue("$gaps", gaps.all { it < 45.0 })
+    }
+
+    @Test
+    fun aTurnedPartIsThinnedAsTheSamePartStraight() {
+        // Turned on the plate, the right angles of the boxes come out a hair below or above 90 degrees. They must count as
+        // one angle all the same: were those below taken for a degree less, all of them would be left out.
+        val n = 30
+        val pitch = 4f
+        val straightBoxes = TestModels.boxes(n, pitch, size = 2.4f, height = 6f)
+        val turnedBoxes = TestModels.boxes(n, pitch, size = 2.4f, height = 6f, turn = 17f)
+        val straight = lines(MeshEdges.wireframe(straightBoxes.positions, straightBoxes.indices))
+        val turned = lines(MeshEdges.wireframe(turnedBoxes.positions, turnedBoxes.indices))
+        assertEquals(MeshEdges.WIRE_LINES, straight.size)
+        assertEquals(MeshEdges.WIRE_LINES, turned.size)
+        // the boxes of the turned array, by the middle of each line turned back
+        val cos = cos(Math.toRadians(17.0))
+        val sin = sin(Math.toRadians(17.0))
+        val perBox = IntArray(n * n)
+        for (line in turned) {
+            val x = (line.from[0] + line.to[0]) / 2.0
+            val y = (line.from[1] + line.to[1]) / 2.0
+            // (the middle of the gap between two boxes is the border between their places)
+            val column = ((x * cos + y * sin + (pitch - 2.4) / 2) / pitch).toInt()
+            val row = ((y * cos - x * sin + (pitch - 2.4) / 2) / pitch).toInt()
+            perBox[row * n + column]++
+        }
+        fun upright(found: List<Line>) = found.count { abs(it.from[2] - it.to[2]) > 1f }.toDouble() / found.size
+        println("30 x 30 boxes turned by 17 degrees: boxes with lines ${perBox.count { it > 0 }}, ${perBox.min()}..${perBox.max()} each; " +
+            "upright lines %.3f of all, straight %.3f".format(upright(turned), upright(straight)))
+        assertEquals(n * n, perBox.count { it > 0 })
+        assertEquals(upright(straight), upright(turned), 0.02)
+    }
+
     @Test
     fun nonsenseDoesNoHarm() {
         assertEquals(0, MeshEdges.wireframe(FloatArray(0), IntArray(0)).size)

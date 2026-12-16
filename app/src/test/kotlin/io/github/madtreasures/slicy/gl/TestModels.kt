@@ -217,6 +217,153 @@ object TestModels {
         return Shape(positions.toFloatArray(), indices.toIntArray())
     }
 
+    /**
+     * A cone standing on z = 0: its rim of [segments] corners at [radius], its tip [height] above
+     * the middle. The side is a fan around the tip and the bottom a fan around its middle: at
+     * each of the two, [segments] triangles meet.
+     */
+    fun cone(segments: Int, radius: Float, height: Float): Shape {
+        val positions = FloatArray((segments + 2) * 3)
+        for (i in 0 until segments) {
+            val angle = i * 2.0 * PI / segments
+            positions[i * 3] = (cos(angle) * radius).toFloat()
+            positions[i * 3 + 1] = (sin(angle) * radius).toFloat()
+        }
+        val tip = segments
+        val middle = segments + 1
+        positions[tip * 3 + 2] = height
+        val indices = IntArray(segments * 6)
+        for (i in 0 until segments) {
+            val next = (i + 1) % segments
+            intArrayOf(i, next, tip, middle, next, i).copyInto(indices, i * 6)
+        }
+        return Shape(positions, indices)
+    }
+
+    /** A flat round disc on z = 0: a fan of [segments] triangles around its middle, with as many corners on its rim at [radius]. */
+    fun disc(segments: Int, radius: Float): Shape {
+        val positions = FloatArray((segments + 1) * 3)
+        for (i in 0 until segments) {
+            val angle = i * 2.0 * PI / segments
+            positions[i * 3] = (cos(angle) * radius).toFloat()
+            positions[i * 3 + 1] = (sin(angle) * radius).toFloat()
+        }
+        val middle = segments
+        val indices = IntArray(segments * 3)
+        for (i in 0 until segments) intArrayOf(middle, i, (i + 1) % segments).copyInto(indices, i * 3)
+        return Shape(positions, indices)
+    }
+
+    /**
+     * [n] x [n] separate boxes in one body, as a part with an array of pins has them: each [size]
+     * x [size] x [height] mm, [pitch] mm from one to the next along x and y, the first at the
+     * origin. Each is a [cube] of 12 triangles with 12 edges at a right angle. With [turn] the
+     * array is turned by so many degrees about the vertical axis through the origin.
+     */
+    fun boxes(n: Int, pitch: Float, size: Float, height: Float, turn: Float = 0f): Shape {
+        val unit = cube(1f)
+        val c = cos(Math.toRadians(turn.toDouble()))
+        val s = sin(Math.toRadians(turn.toDouble()))
+        val positions = FloatArray(n * n * 8 * 3)
+        val indices = IntArray(n * n * unit.indices.size)
+        for (row in 0 until n) {
+            for (column in 0 until n) {
+                val box = row * n + column
+                for (corner in 0 until 8) {
+                    val x = column * pitch + unit.positions[corner * 3] * size
+                    val y = row * pitch + unit.positions[corner * 3 + 1] * size
+                    // (not turned, the numbers stay exactly what they are)
+                    positions[(box * 8 + corner) * 3] = (x * c - y * s).toFloat()
+                    positions[(box * 8 + corner) * 3 + 1] = (x * s + y * c).toFloat()
+                    positions[(box * 8 + corner) * 3 + 2] = unit.positions[corner * 3 + 2] * height
+                }
+                for (k in unit.indices.indices) indices[box * unit.indices.size + k] = box * 8 + unit.indices[k]
+            }
+        }
+        return Shape(positions, indices)
+    }
+
+    /**
+     * A plate of [n] x [n] squares of [cell] mm, [thickness] mm thick, with a round hole of
+     * [radius] mm (less than half a square) in the middle of every square, its rim made of
+     * [segments] corners (a multiple of 8): a part as a CAD program writes it. Between the holes
+     * the faces are fans from the corners of the squares, so that the sides of the squares, and
+     * the sides of the plate, are long edges, where the rims of the holes are made of many short
+     * ones. All of them meet their faces at a right angle. The plate lies on z = 0, its corner at
+     * the origin.
+     */
+    fun perforatedPlate(n: Int, cell: Float, radius: Float, thickness: Float, segments: Int): Shape {
+        require(segments % 8 == 0 && radius < cell / 2)
+        val positions = ArrayList<Float>()
+        val indices = ArrayList<Int>()
+        fun point(x: Float, y: Float, z: Float): Int {
+            positions.add(x)
+            positions.add(y)
+            positions.add(z)
+            return positions.size / 3 - 1
+        }
+        fun triangle(a: Int, b: Int, c: Int) {
+            indices.add(a)
+            indices.add(b)
+            indices.add(c)
+        }
+        // the corners of the squares, below and on top: [level][j][i] at x = i * cell, y = j * cell
+        val corners = Array(2) { level -> Array(n + 1) { j -> IntArray(n + 1) { i -> point(i * cell, j * cell, level * thickness) } } }
+        val eighth = segments / 8
+        for (j in 0 until n) {
+            for (i in 0 until n) {
+                val x = (i + 0.5) * cell
+                val y = (j + 0.5) * cell
+                val rim = Array(2) { level ->
+                    IntArray(segments) { k ->
+                        val angle = k * 2.0 * PI / segments
+                        point((x + cos(angle) * radius).toFloat(), (y + sin(angle) * radius).toFloat(), level * thickness)
+                    }
+                }
+                // the corners of the square by the angle at which they lie: 45, 135, 225 and 315 degrees
+                val around = arrayOf(intArrayOf(i + 1, j + 1), intArrayOf(i, j + 1), intArrayOf(i, j), intArrayOf(i + 1, j))
+                for (level in 0..1) {
+                    // counterclockwise seen from outside: from above on top, from below at the bottom
+                    fun face(a: Int, b: Int, c: Int) = if (level == 1) triangle(a, b, c) else triangle(a, c, b)
+                    fun rimAt(k: Int) = rim[level][(k + segments) % segments]
+                    for (side in 0 until 4) {
+                        // the side from the corner at (side * 90 - 45) degrees to the one at (side * 90 + 45): a fan from
+                        // each of them to its half of the rim (where the rim can be seen from it), and one triangle between
+                        val first = around[(side + 3) % 4].let { corners[level][it[1]][it[0]] }
+                        val second = around[side].let { corners[level][it[1]][it[0]] }
+                        val middle = side * 2 * eighth
+                        for (k in middle - eighth until middle) face(first, rimAt(k + 1), rimAt(k))
+                        face(first, second, rimAt(middle))
+                        for (k in middle until middle + eighth) face(second, rimAt(k + 1), rimAt(k))
+                    }
+                }
+                // the wall of the hole, facing the middle of the hole
+                for (k in 0 until segments) {
+                    val next = (k + 1) % segments
+                    triangle(rim[0][k], rim[1][next], rim[0][next])
+                    triangle(rim[0][k], rim[1][k], rim[1][next])
+                }
+            }
+        }
+        // the sides of the plate, facing out: the corners along its border, counterclockwise seen from above
+        val border = ArrayList<IntArray>()
+        for (i in 0 until n) border.add(intArrayOf(i, 0))
+        for (j in 0 until n) border.add(intArrayOf(n, j))
+        for (i in n downTo 1) border.add(intArrayOf(i, n))
+        for (j in n downTo 1) border.add(intArrayOf(0, j))
+        for (k in border.indices) {
+            val from = border[k]
+            val to = border[(k + 1) % border.size]
+            val lowFrom = corners[0][from[1]][from[0]]
+            val lowTo = corners[0][to[1]][to[0]]
+            val highFrom = corners[1][from[1]][from[0]]
+            val highTo = corners[1][to[1]][to[0]]
+            triangle(lowFrom, lowTo, highTo)
+            triangle(lowFrom, highTo, highFrom)
+        }
+        return Shape(positions.toFloatArray(), indices.toIntArray())
+    }
+
     private fun blend(a: Double, b: Double, k: Double): Double {
         val h = (0.5 + 0.5 * (b - a) / k).coerceIn(0.0, 1.0)
         return b + (a - b) * h - k * h * (1 - h)
