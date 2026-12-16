@@ -448,6 +448,21 @@ class NozzleMappingTest {
     }
 
     @Test
+    fun aTableThatIsNotAListOfNumbersIsNotPassedOn() {
+        // Bambu Studio would put such a "mapping" into the start command as it came (it keeps
+        // the raw value and only checks that it is not empty); this module deliberately sends a
+        // table only if it could read it as numbers, so the job starts without "nozzle_mapping".
+        val without = start(h2cPrinter, null).toString()
+        for (mapping in listOf("""[16,"17"]""", """"16,17"""", """{"0":16}""", """[16,null]""", """[[16],[17]]""")) {
+            val answer = NozzleMapping.parseAnswer(TestData.parse("""{"command":"get_auto_nozzle_mapping","sequence_id":"5","result":"success","mapping":$mapping}"""))
+            assertNull(mapping, answer.mapping)
+            assertFalse(mapping, answer.usable)
+            assertFalse(mapping, answer.failed)
+            assertEquals(mapping, without, start(h2cPrinter, answer.mapping).toString())
+        }
+    }
+
+    @Test
     fun printersWithoutARackNeverGetATable() {
         // For the H2D see PrintJobTest.h2dCommandStaysTheSameWithANozzleMapping.
         for (model in PrinterModels.all.filter { !it.nozzleRack }) {
