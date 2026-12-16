@@ -913,6 +913,7 @@ json Engine::Impl::scene() const
         item["filaments"] = filaments;
         item["painted"]   = painted;
         item["paint"]     = std::move(paint);
+        item["support_enforcers"] = support_enforcers_json(*obj, process_config(), this->paint.get(), model);
         item["triangles"] = triangles;
         item["parts"]     = std::move(parts);
 

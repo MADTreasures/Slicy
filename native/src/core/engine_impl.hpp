@@ -85,6 +85,12 @@ json paint_session_json(const PaintSession *session, const Slic3r::Model &model)
 // A colour session is open on the object: its display mesh shows the parts without their colours, the session's
 // display data shows them.
 bool paint_hides_colors(const PaintSession *session, const Slic3r::Model &model, const Slic3r::ModelObject *object);
+// "none": the object has no support enforcers (painted or enforcer parts); "supports_off": it has some, but its
+// supports are off, so they do nothing (the warning of Print::validate()); "auto": supports are on with an automatic
+// type, the enforcers add to the automatic supports; "manual": supports are on with a manual type, only enforcers get
+// support. The paint of an open support session on the object counts as the session has it.
+json support_enforcers_json(const Slic3r::ModelObject &object, const Slic3r::DynamicPrintConfig &process, const PaintSession *session,
+                            const Slic3r::Model &model);
 
 struct Engine::Impl
 {
@@ -235,6 +241,9 @@ struct Engine::Impl
     // The open session, checked against the model and brought up to date with it; throws Error("paint_session") if
     // there is none or its object changed (then the session is closed).
     PaintSession &live_paint();
+    // The project filaments become those of the old slots `source` (0-based), in that order: presets, colours, nozzles,
+    // filament settings; what refers to filaments is remapped by the caller.
+    void move_filament_slots(const std::vector<int> &source);
 };
 
 // helpers shared by the implementation files

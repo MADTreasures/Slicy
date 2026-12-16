@@ -45,7 +45,11 @@ tasks.test {
     inputs.property("slicyResources", resources ?: "")
     inputs.property("slicyModels", models ?: "")
     inputs.property("slicyCli", cli ?: "")
+    // the content counts, not only the paths: a rebuilt engine, tool, resource or model reruns the tests
     if (hostLib != null) inputs.dir(hostLib)
+    if (cli != null) inputs.file(cli).withPropertyName("slicyCliFile")
+    if (resources != null) inputs.dir(resources).withPropertyName("slicyResourcesDir")
+    if (models != null) inputs.dir(models).withPropertyName("slicyModelsDir")
     // one engine per process: every test class gets its own JVM
     forkEvery = 1
     maxHeapSize = "2g"

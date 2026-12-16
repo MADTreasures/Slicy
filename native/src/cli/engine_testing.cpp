@@ -3,6 +3,7 @@
 #include "engine_testing.hpp"
 #include "engine_impl.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace slicy {
@@ -96,6 +97,120 @@ std::string EngineTesting::part_matrix_json(Engine &engine, int object_index, in
         return out + value;
     }
     throw Error("Invalid part index");
+}
+
+namespace {
+
+ModelConfig &part_config(ModelObject *obj, int part_index)
+{
+    if (part_index < 0)
+        return obj->config;
+    int index = 0;
+    for (ModelVolume *volume : obj->volumes)
+        if (volume->is_model_part() && index++ == part_index)
+            return volume->config;
+    throw Error("Invalid part index");
+}
+
+void set_config(ModelConfig &config, const std::string &key, const std::string &value)
+{
+    ConfigSubstitutionContext context(ForwardCompatibilitySubstitutionRule::Disable);
+    try {
+        config.set_deserialize(key, value, context);
+    } catch (const std::exception &e) {
+        throw Error(std::string("Invalid setting: ") + e.what());
+    }
+}
+
+nlohmann::json config_json(const ModelConfig &config)
+{
+    nlohmann::json out = nlohmann::json::object();
+    for (const std::string &key : config.keys())
+        out[key] = config.opt_serialize(key);
+    return out;
+}
+
+} // namespace
+
+void EngineTesting::set_model_config(Engine &engine, int object_index, int part_index, const std::string &key, const std::string &value)
+{
+    Engine::Impl &d = *engine.p;
+    d.require_init();
+    set_config(part_config(d.object_at(object_index), part_index), key, value);
+    d.invalidate_slice();
+}
+
+void EngineTesting::set_range_config(Engine &engine, int object_index, double min_z, double max_z, const std::string &key,
+                                     const std::string &value)
+{
+    Engine::Impl &d = *engine.p;
+    d.require_init();
+    if (!(min_z < max_z))
+        throw Error("Invalid height range");
+    set_config(d.object_at(object_index)->layer_config_ranges[{min_z, max_z}], key, value);
+    d.invalidate_slice();
+}
+
+std::string EngineTesting::model_config_json(Engine &engine, int object_index)
+{
+    Engine::Impl &d = *engine.p;
+    d.require_init();
+    const ModelObject *obj = d.object_at(object_index);
+    nlohmann::json     out;
+    out["object"] = config_json(obj->config);
+    out["parts"]  = nlohmann::json::array();
+    for (const ModelVolume *volume : obj->volumes)
+        if (volume->is_model_part())
+            out["parts"].push_back(config_json(volume->config));
+    out["ranges"] = nlohmann::json::array();
+    for (const auto &[range, config] : obj->layer_config_ranges)
+        out["ranges"].push_back({{"min", range.first}, {"max", range.second}, {"config", config_json(config)}});
+    return out.dump();
+}
+
+void EngineTesting::add_filament_change(Engine &engine, double z, int filament, bool color)
+{
+    Engine::Impl &d = *engine.p;
+    d.require_init();
+    CustomGCode::Item item;
+    item.print_z  = z;
+    item.type     = color ? CustomGCode::ColorChange : CustomGCode::ToolChange;
+    item.extruder = filament;
+    auto &gcodes  = d.model.plates_custom_gcodes[0].gcodes;
+    gcodes.push_back(item);
+    std::sort(gcodes.begin(), gcodes.end());
+    d.invalidate_slice();
+}
+
+std::string EngineTesting::filament_changes_json(Engine &engine)
+{
+    Engine::Impl &d = *engine.p;
+    d.require_init();
+    nlohmann::json out = nlohmann::json::array();
+    for (const auto &[plate, info] : d.model.plates_custom_gcodes)
+        for (const CustomGCode::Item &item : info.gcodes)
+            out.push_back({{"plate", plate}, {"z", item.print_z}, {"type", int(item.type)}, {"extruder", item.extruder}});
+    return out.dump();
+}
+
+void EngineTesting::add_volume(Engine &engine, int object_index, const std::string &stl, int type, const double offset[3])
+{
+    Engine::Impl &d = *engine.p;
+    d.require_init();
+    d.refuse_while_painting();
+    if (type < int(ModelVolumeType::NEGATIVE_VOLUME) || type > int(ModelVolumeType::SUPPORT_ENFORCER))
+        throw Error("Invalid volume type");
+    ModelObject *obj = d.object_at(object_index);
+    TriangleMesh mesh;
+    if (!mesh.ReadSTLFile(stl.c_str()) || mesh.empty())
+        throw Error("Cannot read " + stl);
+    ModelVolume *volume = obj->add_volume(std::move(mesh), ModelVolumeType(type));
+    volume->set_offset(Vec3d(offset[0], offset[1], offset[2]));
+    volume->name = stl.substr(stl.find_last_of("/\\") + 1);
+    obj->invalidate_bounding_box();
+    d.update_volume_state();
+    d.place_wipe_tower();
+    d.invalidate_slice();
 }
 
 void EngineTesting::drop_object(Engine &engine, int object_index)

@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.AfterClass
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.BeforeClass
@@ -104,6 +105,13 @@ class PrinterModelsTest {
             assumeTrue("engine library not given (-PslicyHostLib)", hostLib != null && resources != null)
             work = Files.createTempDirectory("slicy-models-test").toFile()
             engine { initialize(File(resources!!), File(work, "data"), "en", logLevel = 1) }
+        }
+
+        /** Removes the work directory without following the links to the shared profiles (see [TestFiles]). */
+        @AfterClass
+        @JvmStatic
+        fun removeFiles() {
+            if (::work.isInitialized) TestFiles.removeWorkDirectory(work.toPath())
         }
     }
 

@@ -2,14 +2,9 @@ package io.github.madtreasures.slicy.engine
 
 import java.io.DataOutputStream
 import java.io.File
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.FileVisitResult
 import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.zip.ZipFile
 import kotlin.math.PI
 import kotlin.math.abs
@@ -68,38 +63,11 @@ class PaintTest {
             engine { initialize(File(resources!!), File(work, "data"), "en", logLevel = 1) }
         }
 
-        /**
-         * Removes the work directory. The data directories of the engine and of slicy_cli hold a link to the shared
-         * printer profiles: the links are deleted as links, and the walk never follows a link.
-         */
+        /** Removes the work directory without following the links to the shared profiles (see [TestFiles]). */
         @AfterClass
         @JvmStatic
         fun removeFiles() {
-            if (!::work.isInitialized) return
-            try {
-                for (name in listOf("data/system", "cli-data/system")) {
-                    val link = work.toPath().resolve(name)
-                    if (Files.isSymbolicLink(link)) Files.delete(link)
-                }
-                Files.walkFileTree(
-                    work.toPath(),
-                    object : SimpleFileVisitor<Path>() {
-                        // also links (not followed): the link itself is deleted
-                        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                            Files.delete(file)
-                            return FileVisitResult.CONTINUE
-                        }
-
-                        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                            if (exc != null) throw exc
-                            Files.delete(dir)
-                            return FileVisitResult.CONTINUE
-                        }
-                    },
-                )
-            } catch (e: IOException) {
-                println("[paint test] could not remove ${work.path}: $e")
-            }
+            if (::work.isInitialized) TestFiles.removeWorkDirectory(work.toPath())
         }
 
         /**
@@ -121,6 +89,9 @@ class PaintTest {
             assertEquals("slicy_cli failed: ${errors.readText()}", 0, process.waitFor())
             return output.lines()
         }
+
+        /** The output lines that are JSON objects with this key; the tool sorts the keys, so a new key can come first. */
+        fun linesWith(output: List<String>, key: String): List<String> = output.filter { it.startsWith("{") && key in parseObject(it) }
 
         fun ray(r: Ray) = listOf(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z).joinToString(",")
 
@@ -911,7 +882,7 @@ class PaintTest {
             "stroke", "0", "sphere", "8", "2", ray(down(175.0, 160.0)), "paint-state",
             *Array(20) { "paint-undo" }, "paint-state", "hover", "0", ray(down(165.0, 155.0)),
         )
-        val states = output.filter { it.startsWith("{\"can_redo\"") }.map { PaintSessionInfo.parse(it)!! }
+        val states = linesWith(output, "can_redo").map { PaintSessionInfo.parse(it)!! }
         assertEquals(15, states.size)
         val small = states.subList(1, 13)
         for (state in small) assertTrue("${state.historyBytes} bytes in ${state.undoSteps} steps", state.historyBytes <= limit || state.undoSteps == 1)
@@ -1162,7 +1133,7 @@ class PaintTest {
         assertEquals("null", output[error + 1])
         assertEquals(1, output.count { it.startsWith("{\"error\"") })
         // and a new session can begin
-        val next = PaintSessionInfo.parse(output.last { it.startsWith("{\"can_redo\"") })!!
+        val next = PaintSessionInfo.parse(linesWith(output, "can_redo").last())!!
         assertEquals(PaintKind.SUPPORT, next.kind)
         assertEquals(1, next.objectIndex)
     }

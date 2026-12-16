@@ -13,10 +13,22 @@ enum class PaintKind(val id: Int, val key: String) {
     /** colours: the state is the filament (1-based) */
     COLOR(0, "color"),
 
-    /** support enforcers and blockers */
+    /**
+     * support enforcers and blockers. Enforcers take effect only while the object's supports are on
+     * ([SceneObject.supportEnforcers]); with an automatic support type they add to the automatic supports.
+     */
     SUPPORT(1, "support"),
 
-    /** seam enforcers and blockers */
+    /**
+     * seam enforcers and blockers; the seam position (setting "seam_position") decides how far they reach. With
+     * aligned, nearest and back the points of a wall within one line width of an enforcer come first and those near a
+     * blocker last (a blocker beats an enforcer): where a layer's wall passes an enforcer the seam lies on it, and it
+     * lies on a blocker only if the wall has no other point. Among the points of the best kind the position chooses as
+     * usual; aligned takes the middle of an enforced stretch. With random the paint only picks the stretch of wall that
+     * the seam starts from: from a point of the best kind the seam moves a random length along the wall towards the
+     * next point of the wall, so it can lie beside an enforcer (mostly on the same face) and inside a blocker. Layers
+     * whose walls pass no painted area keep the seam of the position.
+     */
     SEAM(2, "seam");
 
     companion object {
@@ -47,22 +59,79 @@ enum class PaintTool(val id: Int) {
 
     /** single triangles of the mesh (after the splits that earlier strokes made) */
     TRIANGLE(2),
+
+    /**
+     * smart fill: the surface around the touched triangle up to edges sharper than [Brush.fillAngle], whatever its
+     * paint (Bambu Studio's support "Fill")
+     */
+    SMART_FILL(3),
+
+    /**
+     * bucket fill: the touching paint of the touched state, up to edges sharper than [Brush.fillAngle] (no edge
+     * detection with [Brush.SAME_COLOR]); Bambu Studio's colour "Fill". With [Brush.overhangAngle] it spreads over
+     * overhangs only, as the smart fill does: the area that it fills ends at the first surface that is no overhang
+     * (Bambu Studio's bucket fill has no such option).
+     */
+    BUCKET_FILL(4),
+
+    /**
+     * height range: a band of all parts from the plate height of the touched point up [Brush.height] mm; the samples
+     * of a stroke paint from their lowest to their highest point
+     */
+    HEIGHT_RANGE(5);
+
+    companion object {
+        fun of(id: Int): PaintTool? = entries.firstOrNull { it.id == id }
+    }
 }
 
 /** A ray in plate coordinates (mm): from the camera through the touched point of the screen. */
 data class Ray(val origin: Vec3, val direction: Vec3)
 
 /**
- * The brush of a stroke. [radius] in mm (plate coordinates), ignored by [PaintTool.TRIANGLE];
- * [state] see [PaintState]. The engine accepts radii from [PaintSessionInfo.radiusMin] to
+ * The brush of a stroke. [radius] in mm (plate coordinates), used by [PaintTool.CIRCLE] and [PaintTool.SPHERE]
+ * only; [state] see [PaintState]. The engine accepts radii from [PaintSessionInfo.radiusMin] to
  * [PaintSessionInfo.radiusMax] (0.05 .. 8 mm).
+ *
+ * @param fillAngle [PaintTool.SMART_FILL] and [PaintTool.BUCKET_FILL]: a fill crosses an edge only between triangles
+ *   whose normals differ by at most this angle (degrees, 0 .. 90); [SAME_COLOR] (below 0, bucket fill only): no edge
+ *   detection
+ * @param overhangAngle "on overhangs only", for every tool: paint only surface that faces down and is tilted less than
+ *   this angle from horizontal (degrees, 0 .. 90; 0: everywhere), as the part looks on the plate in the painted copy.
+ *   The brushes and the fills start only on such surface and spread over it only; the height range paints the band
+ *   where it is such surface. [PaintSessionInfo.overhangAngle] is the angle that Bambu Studio starts with.
+ * @param height [PaintTool.HEIGHT_RANGE]: height of the band in mm ([HEIGHT_MIN] .. [HEIGHT_MAX])
  */
-data class Brush(val tool: PaintTool, val radius: Double, val state: Int) {
+data class Brush(
+    val tool: PaintTool,
+    val radius: Double,
+    val state: Int,
+    val fillAngle: Double = FILL_ANGLE_DEFAULT,
+    val overhangAngle: Double = 0.0,
+    val height: Double = HEIGHT_DEFAULT,
+) {
     companion object {
         /** The radius range and default of Bambu Studio's brush (mm); its slider steps by 0.2 mm. */
         const val RADIUS_MIN = 0.4
         const val RADIUS_MAX = 8.0
         const val RADIUS_DEFAULT = 1.0
+
+        /** Bambu Studio's smart fill angle (degrees): 0 .. 90, default 30, steps of 1. */
+        const val FILL_ANGLE_DEFAULT = 30.0
+        const val ANGLE_MAX = 90.0
+
+        /** [fillAngle] of a bucket fill without edge detection (Bambu Studio's "same colour" mode). */
+        const val SAME_COLOR = -1.0
+
+        /** Bambu Studio's height range (mm): 0.1 .. 8, default 0.2, steps of 0.2. */
+        const val HEIGHT_MIN = 0.1
+        const val HEIGHT_MAX = 8.0
+        const val HEIGHT_DEFAULT = 0.2
+        const val HEIGHT_STEP = 0.2
+
+        /** Bambu Studio's gap area for gap fill (mm²): 0 .. 5, steps of 0.2 (see [EngineSession.paintGaps]). */
+        const val GAP_AREA_MAX = 5.0
+        const val GAP_AREA_STEP = 0.2
     }
 }
 
@@ -135,6 +204,20 @@ class PaintSessionInfo(
     val radiusMax: Double,
     /** memory of the undo and redo steps (bytes): at most 64 MB, unless the newest step alone is larger */
     val historyBytes: Long = 0,
+    /** the stroke tools that Bambu Studio offers for the [kind], in the order of its tool bar (the engine takes all) */
+    val tools: List<PaintTool> = emptyList(),
+    /** Bambu Studio offers gap fill for the [kind] ([EngineSession.fillGaps]) */
+    val gapFill: Boolean = false,
+    /**
+     * the angle that Bambu Studio starts "on overhangs only" with ([Brush.overhangAngle]): for supports the object's
+     * support threshold angle if its supports are on with an automatic type, else 0
+     */
+    val overhangAngle: Double = 0.0,
+    /** ranges of [Brush.fillAngle] / [Brush.overhangAngle], [Brush.height] and the gap area that the engine accepts */
+    val angleMax: Double = Brush.ANGLE_MAX,
+    val heightMin: Double = Brush.HEIGHT_MIN,
+    val heightMax: Double = Brush.HEIGHT_MAX,
+    val gapAreaMax: Double = Brush.GAP_AREA_MAX,
 ) {
     companion object {
         fun parse(text: String): PaintSessionInfo? {
@@ -161,6 +244,13 @@ class PaintSessionInfo(
             radiusMin = o.double("radius_min"),
             radiusMax = o.double("radius_max"),
             historyBytes = o.long("history_bytes"),
+            tools = o.ints("tools").mapNotNull { PaintTool.of(it) },
+            gapFill = o.bool("gap_fill"),
+            overhangAngle = o.double("overhang_angle"),
+            angleMax = o.double("angle_max", Brush.ANGLE_MAX),
+            heightMin = o.double("height_min", Brush.HEIGHT_MIN),
+            heightMax = o.double("height_max", Brush.HEIGHT_MAX),
+            gapAreaMax = o.double("gap_area_max", Brush.GAP_AREA_MAX),
         )
     }
 }
@@ -180,6 +270,34 @@ data class PaintKinds(val color: Boolean = false, val support: Boolean = false, 
 
         internal fun parse(o: JsonObject?): PaintKinds =
             if (o == null) NONE else PaintKinds(o.bool("color"), o.bool("support"), o.bool("seam"))
+    }
+}
+
+/**
+ * What the support enforcers of an object do ([SceneObject.supportEnforcers]); [key] is the scene's name of the value.
+ */
+enum class SupportEnforcers(val key: String) {
+    /**
+     * the object has no support enforcers (painted, or enforcer parts). While a support session paints the object, its
+     * enforcers count as the session has them: the state follows the strokes (with a new scene description) and goes
+     * back if the session ends without applying them.
+     */
+    NONE("none"),
+
+    /**
+     * it has some, but its supports are off: they do nothing, and slicing warns. [EngineSession.enableSupportForEnforcers]
+     * is the fix (the app's "turn supports on").
+     */
+    SUPPORTS_OFF("supports_off"),
+
+    /** supports are on with an automatic type: the enforcers add support to the automatic supports */
+    AUTO("auto"),
+
+    /** supports are on with a manual type: only the enforcers get support */
+    MANUAL("manual");
+
+    companion object {
+        fun of(key: String): SupportEnforcers = entries.firstOrNull { it.key == key } ?: NONE
     }
 }
 

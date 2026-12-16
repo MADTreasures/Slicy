@@ -59,6 +59,24 @@ internal object NativeEngine {
     @JvmStatic external fun nativePaintState(): String
     @JvmStatic external fun nativePaintDisplay(since: Int): PaintData
     @JvmStatic external fun nativeObjectPaint(objectIndex: Int, kind: Int): PaintData
+
+    // fill and range tools, filament and support rules of painting
+    /** [options]: fill angle, overhang angle, height (see [Brush]) */
+    @JvmStatic external fun nativePaintStrokeWith(
+        instanceIndex: Int,
+        rays: DoubleArray,
+        tool: Int,
+        radius: Double,
+        state: Int,
+        start: Boolean,
+        options: DoubleArray,
+    ): DoubleArray
+    @JvmStatic external fun nativePaintHeightRange(instanceIndex: Int, bottom: Double, height: Double, state: Int, overhangAngle: Double): Boolean
+    @JvmStatic external fun nativePaintGaps(area: Double): PaintData
+    @JvmStatic external fun nativePaintFillGaps(area: Double): Boolean
+    @JvmStatic external fun nativeRemoveFilament(filament: Int, replacement: Int)
+    @JvmStatic external fun nativeReorderFilaments(order: IntArray)
+    @JvmStatic external fun nativeEnableSupportForEnforcers(): Boolean
 }
 
 /**

@@ -425,6 +425,11 @@ class SceneObject(
     val parts: List<ScenePart>,
     /** the kinds of paint that the object has (painted = colour paint) */
     val paint: PaintKinds = PaintKinds.NONE,
+    /**
+     * whether its support enforcers take effect (see [SupportEnforcers]); the enforcers of an open support session on
+     * the object count as the session has them
+     */
+    val supportEnforcers: SupportEnforcers = SupportEnforcers.NONE,
 )
 
 /** Space on the plate that is reserved for the prime tower of a multi filament print. */
@@ -484,6 +489,7 @@ class Scene(
                         ScenePart(it.int("index"), it.str("name"), it.int("filament", 1), it.bool("painted"), PaintKinds.parse(it.obj("paint")))
                     },
                     paint = PaintKinds.parse(obj.obj("paint")),
+                    supportEnforcers = SupportEnforcers.of(obj.str("support_enforcers", SupportEnforcers.NONE.key)),
                 )
             }
             val tower = o.obj("wipe_tower")?.let {

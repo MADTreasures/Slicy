@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <deque>
 #include <numeric>
@@ -34,6 +35,9 @@ constexpr int    KIND_SEAM     = 2;
 constexpr int    TOOL_CIRCLE   = 0;
 constexpr int    TOOL_SPHERE   = 1;
 constexpr int    TOOL_TRIANGLE = 2;
+constexpr int    TOOL_SMART_FILL   = 3;
+constexpr int    TOOL_BUCKET_FILL  = 4;
+constexpr int    TOOL_HEIGHT_RANGE = 5;
 // Brush radius (mm). The largest is the desktop's: the work and the undo memory of a dab grow with its area.
 constexpr double RADIUS_MIN    = 0.05;
 constexpr double RADIUS_MAX    = 8.;
@@ -49,6 +53,21 @@ constexpr int MAX_SAMPLES = 512;
 constexpr double TRIANGLE_STEP = 0.25;
 // Highest paint state: the engine drops higher ones when it reads paint (one per filament it can have).
 constexpr int STATE_LIMIT = int(EnforcerBlockerType::ExtruderMax);
+// Ranges of the options of the fill and range tools, those of the desktop: angles in degrees, the height of the band
+// in mm, the gap area in mm² of the part's mesh.
+constexpr double ANGLE_MAX    = 90.;
+constexpr double HEIGHT_MIN   = 0.1;
+constexpr double HEIGHT_MAX   = 8.;
+constexpr double GAP_AREA_MAX = 5.;
+// Height range: a call of a stroke paints only what the band of the line grew by, overlapping the band painted before
+// by this much (mm). That is more than a triangle that the earlier edge left unpainted reaches beyond it (the 0.1 mm edge
+// limit of the height range and the tolerance of its tests at both edges), so the paint is that of one band.
+constexpr double BAND_OVERLAP = 0.2;
+// Facets within this distance (mm) of a band are tested against it; its tests have a tolerance of 0.02 mm.
+constexpr double BAND_MARGIN = 0.05;
+// A band that falls into more separate areas than this is painted as the desktop paints it, with one walk over all
+// facets: one walk per area would cost more.
+constexpr size_t BAND_AREAS_MAX = 256;
 
 using PaintBits = std::pair<std::vector<std::pair<int, int>>, std::vector<bool>>;
 
@@ -132,12 +151,175 @@ private:
     size_t                m_size = 0;
 };
 
+// "On overhangs only" of the paint tools: a facet passes if it faces down and is tilted less than `angle` degrees
+// from horizontal. Computed as select_patch() and seed_fill_select_triangles() compute it.
+struct Overhang
+{
+    float    angle  = 0.f; // 0: every facet passes
+    float    limit  = 0.f; // the z of the plate normal must be below this
+    Matrix3f normal = Matrix3f::Identity();
+
+    Overhang(double angle_deg, const Transform3d &no_translate) : angle(float(angle_deg))
+    {
+        limit  = -std::cos(Geometry::deg2rad(angle));
+        normal = static_cast<Matrix3f>(no_translate.matrix().block(0, 0, 3, 3).inverse().transpose().cast<float>());
+    }
+    bool active() const { return angle != 0.f; }
+};
+
 // TriangleSelector with what painting needs on top: the facets that a cursor reaches, the paint of one facet as bits
 // (for undo), the leaf triangle under a point and the triangle tool.
 class PaintSelector : public TriangleSelector
 {
 public:
     explicit PaintSelector(const TriangleMesh &mesh) : TriangleSelector(mesh, 0.2f) {}
+
+    // The cursor of the height range: the tests of Bambu Studio's HeightRange cursor (the plate heights z .. z + height,
+    // seen with the part's matrix) with "on overhangs only" built in. It is no HeightRange, so select_patch() starts
+    // from the facet that it is given instead of testing every facet of the mesh first. With `stamp` it marks every
+    // original facet that select_patch() looks at: select_triangle() asks vertices_inside() first.
+    class BandCursor : public Cursor
+    {
+    public:
+        BandCursor(const PaintSelector &selector, const Overhang &overhang, float z, float height, const Transform3d &trafo,
+                   std::vector<uint32_t> *stamp = nullptr, uint32_t mark = 0)
+            : Cursor(Vec3f::Zero(), 1.f, trafo, ClippingPlane())
+            , m_selector(selector)
+            , m_overhang(overhang)
+            , m_z(z)
+            , m_height(height)
+            , m_stamp(stamp)
+            , m_mark(mark)
+        {
+            // as HeightRange: tests and splits in plate coordinates
+            uniform_scaling = false;
+            trafo_normal    = this->trafo.linear().inverse().transpose();
+            // select_patch() takes the edge limit from the radius: this one gives the 0.1 mm that it sets for HeightRange
+            radius     = 0.5f;
+            radius_sqr = 0.25f;
+        }
+
+        bool is_mesh_point_inside(const Vec3f &point) const override
+        {
+            const float tolerance = 0.02f; // HeightRange's
+            const Vec3f p         = trafo * point;
+            const float top_z     = m_z + m_height + tolerance;
+            const float bot_z     = m_z - tolerance;
+            return p.z() > bot_z && p.z() < top_z;
+        }
+        bool is_pointer_in_triangle(const Vec3f &, const Vec3f &, const Vec3f &) const override { return false; }
+        int  vertices_inside(const Triangle &tr, const std::vector<Vertex> &vertices) const override
+        {
+            if (m_stamp != nullptr)
+                (*m_stamp)[size_t(tr.source_triangle)] = m_mark;
+            return m_selector.passes(m_overhang, tr.source_triangle) ? Cursor::vertices_inside(tr, vertices) : 0;
+        }
+        bool is_edge_inside_cursor(const Triangle &tr, const std::vector<Vertex> &vertices) const override
+        {
+            if (!m_selector.passes(m_overhang, tr.source_triangle))
+                return false;
+            const float top_z = m_z + m_height + EPSILON;
+            const float bot_z = m_z - EPSILON;
+            std::array<Vec3f, 3> pts;
+            for (size_t i = 0; i < 3; ++i)
+                pts[i] = trafo * vertices[size_t(tr.verts_idxs[i])].v;
+            return !((pts[0].z() < bot_z && pts[1].z() < bot_z && pts[2].z() < bot_z) ||
+                     (pts[0].z() > top_z && pts[1].z() > top_z && pts[2].z() > top_z));
+        }
+        bool is_facet_visible(int, const std::vector<Vec3f> &) const override { return true; }
+
+    private:
+        const PaintSelector   &m_selector;
+        Overhang               m_overhang;
+        float                  m_z, m_height;
+        std::vector<uint32_t> *m_stamp;
+        uint32_t               m_mark;
+    };
+
+    // An original facet crosses the band of the cursor: select_patch() of the desktop starts from such facets.
+    bool crosses(const BandCursor &cursor, int facet) const { return cursor.is_edge_inside_cursor(m_triangles[size_t(facet)], m_vertices); }
+
+    // Smart fill: Bambu Studio's seed_fill_select_triangles() (always reselecting, without a clipping plane). That
+    // function inverts the matrix of "on overhangs only" once for every facet that it visits, which is most of the time
+    // that it takes on a large mesh; here the matrix comes inverted. It selects the facets that are connected to the
+    // start over edges less sharp than the angle and, with the overhang test, over overhangs only.
+    void smart_fill(int facet_start, float seed_fill_angle, const Overhang &overhang)
+    {
+        seed_fill_unselect_all_triangles();
+        const double      facet_angle_limit = std::cos(Geometry::deg2rad(double(seed_fill_angle))) - EPSILON;
+        std::vector<bool> queued(m_triangles.size(), false);
+        std::vector<int>  queue{facet_start};
+        queued[size_t(facet_start)] = true;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const int current = queue[head];
+            if (!passes(overhang, current))
+                continue;
+            const Triangle &tr = m_triangles[size_t(current)];
+            if (tr.is_split()) {
+                // the children share the normal of their parent
+                for (int i = 0; i <= tr.number_of_split_sides(); ++i)
+                    if (const int child = tr.children[size_t(i)]; !queued[size_t(child)]) {
+                        queued[size_t(child)] = true;
+                        queue.push_back(child);
+                    }
+            } else
+                m_triangles[size_t(current)].select_by_seed_fill();
+            if (current >= m_orig_size_indices)
+                continue;
+            const Vec3f &n2 = m_face_normals[size_t(tr.source_triangle)];
+            for (int neighbor : m_neighbors[size_t(current)])
+                if (neighbor >= 0 && !queued[size_t(neighbor)] &&
+                    std::clamp(m_face_normals[size_t(m_triangles[size_t(neighbor)].source_triangle)].dot(n2), 0.f, 1.f) >= facet_angle_limit) {
+                    queued[size_t(neighbor)] = true;
+                    queue.push_back(neighbor);
+                }
+        }
+    }
+
+    // Bucket fill: Bambu Studio's bucket_fill_select_triangles() (spreading, always reselecting, without a clipping
+    // plane), with "on overhangs only", which the desktop's bucket fill does not have: with it, it stops at the first
+    // facet that is no overhang, as the smart fill and the brushes do. It selects the touching paint of the state at the
+    // hit (connected over edges less sharp than the angle; below 0: whatever the edges) that lies on overhangs and is
+    // connected to the hit through overhangs. Unlike the desktop it keeps one list of touching triangles, instead of a
+    // new one for every triangle that it visits.
+    void bucket_fill(const Vec3f &hit, int facet_start, float seed_fill_angle, const Overhang &overhang)
+    {
+        const int start = select_unsplit_triangle(hit, facet_start);
+        if (start < 0)
+            return;
+        seed_fill_unselect_all_triangles();
+        if (!passes(overhang, start))
+            return;
+        const EnforcerBlockerType start_state = m_triangles[size_t(start)].get_state();
+        const double facet_angle_limit = (seed_fill_angle < 0.f ? -1. : std::cos(Geometry::deg2rad(double(seed_fill_angle)))) - EPSILON;
+        const auto [neighbors, propagated] = precompute_all_neighbors();
+        std::vector<bool> queued(m_triangles.size(), false);
+        std::vector<int>  queue{start}, touching;
+        queued[size_t(start)] = true;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const int current = queue[head];
+            m_triangles[size_t(current)].select_by_seed_fill();
+            const Triangle &tr = m_triangles[size_t(current)];
+            const Vec3i    &n  = neighbors[size_t(current)];
+            touching.clear();
+            append_touching_subtriangles(n(0), tr.verts_idxs[1], tr.verts_idxs[0], touching);
+            append_touching_subtriangles(n(1), tr.verts_idxs[2], tr.verts_idxs[1], touching);
+            append_touching_subtriangles(n(2), tr.verts_idxs[0], tr.verts_idxs[2], touching);
+            for (int neighbor : propagated[size_t(current)])
+                if (neighbor != -1 && !m_triangles[size_t(neighbor)].is_split())
+                    touching.push_back(neighbor);
+            const Vec3f &n2 = m_face_normals[size_t(tr.source_triangle)];
+            for (int other : touching) {
+                if (other < 0 || queued[size_t(other)] || m_triangles[size_t(other)].get_state() != start_state || !passes(overhang, other))
+                    continue;
+                if (seed_fill_angle >= -EPSILON &&
+                    std::clamp(m_face_normals[size_t(m_triangles[size_t(other)].source_triangle)].dot(n2), 0.f, 1.f) < facet_angle_limit)
+                    continue;
+                queued[size_t(other)] = true;
+                queue.push_back(other);
+            }
+        }
+    }
 
     size_t       vertex_capacity() const { return m_vertices.size(); }
     const Vec3f &vertex(int index) const { return m_vertices[size_t(index)].v; }
@@ -254,6 +436,131 @@ public:
         } else
             fn(tr.verts_idxs, int(tr.get_state()));
     }
+
+    // "On overhangs only" for a triangle (with the normal of its original facet), computed as select_patch() and
+    // seed_fill_select_triangles() do.
+    bool passes(const Overhang &overhang, int facet) const
+    {
+        if (!overhang.active())
+            return true;
+        return (overhang.normal * m_face_normals[size_t(m_triangles[size_t(facet)].source_triangle)]).normalized().z() < overhang.limit;
+    }
+
+    // Centre of the leaf triangle at p: a point that select_unsplit_triangle() finds in that leaf, also where p lies
+    // on an edge.
+    Vec3f leaf_center(int facet, const Vec3f &p) const
+    {
+        const Triangle &tr = m_triangles[size_t(leaf_at(facet, p))];
+        return (m_vertices[size_t(tr.verts_idxs[0])].v + m_vertices[size_t(tr.verts_idxs[1])].v + m_vertices[size_t(tr.verts_idxs[2])].v) / 3.f;
+    }
+
+    // The original facets with leaves that the seed fill or bucket fill selected, each once.
+    void selected_facets(std::vector<uint32_t> &stamp, uint32_t mark, std::vector<int> &out) const
+    {
+        out.clear();
+        for (const Triangle &tr : m_triangles)
+            if (tr.valid() && !tr.is_split() && tr.is_selected_by_seed_fill() && stamp[size_t(tr.source_triangle)] != mark) {
+                stamp[size_t(tr.source_triangle)] = mark;
+                out.push_back(tr.source_triangle);
+            }
+    }
+
+    // Appends the original facets, other than those stamped with `mark`, that hold a split triangle whose children are
+    // leaves of one state: seed_fill_apply_on_triangles() joins those everywhere, besides painting the selection.
+    void collapsible_facets(const std::vector<uint32_t> &stamp, uint32_t mark, std::vector<int> &out) const
+    {
+        const size_t first = out.size();
+        for (const Triangle &tr : m_triangles) {
+            if (!tr.valid() || !tr.is_split() || stamp[size_t(tr.source_triangle)] == mark)
+                continue;
+            const EnforcerBlockerType state = m_triangles[size_t(tr.children[0])].get_state();
+            bool                      same  = true;
+            for (int c = 0; c <= tr.number_of_split_sides() && same; ++c) {
+                const Triangle &child = m_triangles[size_t(tr.children[size_t(c)])];
+                same                  = !child.is_split() && child.get_state() == state;
+            }
+            if (same)
+                out.push_back(tr.source_triangle);
+        }
+        std::sort(out.begin() + std::ptrdiff_t(first), out.end());
+        out.erase(std::unique(out.begin() + std::ptrdiff_t(first), out.end()), out.end());
+    }
+
+    // Gap fill as the desktop computes it (TriangleSelectorPatch::update_triangles_per_patch() and
+    // update_selector_triangles()): the leaves that are in an area of one state below max_area (mesh coordinates)
+    // with other states around it, each with the lowest of those states.
+    void gaps(double max_area, std::vector<std::pair<int, EnforcerBlockerType>> &out) const
+    {
+        // the desktop stops adding up the area of an area once it is this large
+        constexpr float GAP_AREA_LIMIT = 5.f;
+        out.clear();
+        if (!(max_area > 0.))
+            return;
+        const auto [neighbors, propagated] = precompute_all_neighbors();
+        std::vector<bool> visited(m_triangles.size(), false);
+        std::vector<int>  patch, queue, touching;
+        for (size_t start = 0; start < m_triangles.size(); ++start) {
+            if (visited[start] || !m_triangles[start].valid() || m_triangles[start].is_split())
+                continue;
+            const EnforcerBlockerType state   = m_triangles[start].get_state();
+            int                       lowest  = INT_MAX; // lowest other state that touches the area
+            double                    area    = 0.;
+            patch.clear();
+            queue.assign(1, int(start));
+            for (size_t head = 0; head < queue.size(); ++head) {
+                const int current = queue[head];
+                if (visited[size_t(current)])
+                    continue;
+                visited[size_t(current)] = true;
+                patch.push_back(current);
+                const Triangle &tr = m_triangles[size_t(current)];
+                if (area < GAP_AREA_LIMIT) {
+                    const Vec3f &a = m_vertices[size_t(tr.verts_idxs[0])].v;
+                    const Vec3f &b = m_vertices[size_t(tr.verts_idxs[1])].v;
+                    const Vec3f &c = m_vertices[size_t(tr.verts_idxs[2])].v;
+                    area += std::abs((a - b).cross(a - c).norm()) / 2;
+                }
+                touching.clear();
+                const Vec3i &n = neighbors[size_t(current)];
+                append_touching_subtriangles(n(0), tr.verts_idxs[1], tr.verts_idxs[0], touching);
+                append_touching_subtriangles(n(1), tr.verts_idxs[2], tr.verts_idxs[1], touching);
+                append_touching_subtriangles(n(2), tr.verts_idxs[0], tr.verts_idxs[2], touching);
+                for (int neighbor : propagated[size_t(current)])
+                    if (neighbor != -1 && !m_triangles[size_t(neighbor)].is_split())
+                        touching.push_back(neighbor);
+                for (int other : touching) {
+                    if (other < 0)
+                        continue;
+                    if (m_triangles[size_t(other)].get_state() != state) {
+                        lowest = std::min(lowest, int(m_triangles[size_t(other)].get_state()));
+                        continue;
+                    }
+                    if (!visited[size_t(other)])
+                        queue.push_back(other);
+                }
+            }
+            // the desktop keeps the area as a float and compares it with its float setting
+            if (lowest != INT_MAX && float(area) < float(max_area))
+                for (int leaf : patch)
+                    out.emplace_back(leaf, EnforcerBlockerType(lowest));
+        }
+    }
+
+    // The vertices of a leaf triangle.
+    const std::array<int, 3> &leaf_vertices(int leaf) const { return m_triangles[size_t(leaf)].verts_idxs; }
+    int                       source_facet(int leaf) const { return m_triangles[size_t(leaf)].source_triangle; }
+
+    void set_leaf_state(int leaf, EnforcerBlockerType state) { m_triangles[size_t(leaf)].set_state(state); }
+
+    // Joins the children of every triangle whose leaves have one state (what select_patch() does where it paints).
+    void merge_leaves()
+    {
+        seed_fill_unselect_all_triangles();
+        seed_fill_apply_on_triangles(EnforcerBlockerType::NONE); // nothing is selected: it only joins
+    }
+
+    // Triangles of the mesh before any split: the original facets.
+    int facet_count() const { return m_orig_size_indices; }
 
 private:
     template<class Bits> void append_bits(int index, Bits &out) const
@@ -477,6 +784,64 @@ public:
         return best;
     }
 
+    // The facets whose plate heights (mesh -> plate by `trafo`) reach into [lo, hi], in the order of their indices (the
+    // order of the selector's triangles, which the callers then visit). The boxes of the tree are mesh boxes: seen on
+    // the plate they span at most the heights that their corners span. `bits` is scratch space, all zero in between.
+    void slab(const indexed_triangle_set &its, const Transform3d &trafo, double lo, double hi, std::vector<uint64_t> &bits,
+              std::vector<int> &out) const
+    {
+        out.clear();
+        if (m_nodes.empty())
+            return;
+        bits.resize((m_order.size() + 63) / 64, 0);
+        const auto           add    = [&bits](int facet) { bits[size_t(facet) >> 6] |= uint64_t(1) << (unsigned(facet) & 63u); };
+        const Vec3d          row    = trafo.linear().row(2).transpose();
+        const Vec3d          extent = row.cwiseAbs();
+        const double         shift  = trafo.translation().z();
+        std::vector<int32_t> stack{0};
+        while (!stack.empty()) {
+            const Node &node = m_nodes[size_t(stack.back())];
+            stack.pop_back();
+            Vec3d center, half;
+            for (int k = 0; k < 3; ++k) {
+                center[k] = 0.5 * (double(node.lo[k]) + double(node.hi[k]));
+                half[k]   = 0.5 * (double(node.hi[k]) - double(node.lo[k])) + m_margin;
+            }
+            const double z = row.dot(center) + shift, reach = extent.dot(half);
+            if (z + reach < lo || z - reach > hi)
+                continue;
+            if (z - reach >= lo && z + reach <= hi) {
+                // the whole box lies within: so do its facets
+                const auto [begin, end] = range(node);
+                for (int32_t k = begin; k < end; ++k)
+                    add(m_order[size_t(k)]);
+                continue;
+            }
+            if (node.count == 0) {
+                stack.push_back(node.first);
+                stack.push_back(node.first + 1);
+                continue;
+            }
+            for (int32_t k = node.first; k < node.first + node.count; ++k) {
+                const int                          facet = m_order[size_t(k)];
+                const stl_triangle_vertex_indices &f     = its.indices[size_t(facet)];
+                double                             bottom = DBL_MAX, top = -DBL_MAX;
+                for (int corner = 0; corner < 3; ++corner) {
+                    const double vz = row.dot(its.vertices[size_t(f[corner])].cast<double>()) + shift;
+                    bottom          = std::min(bottom, vz);
+                    top             = std::max(top, vz);
+                }
+                if (top >= lo && bottom <= hi)
+                    add(facet);
+            }
+        }
+        for (size_t w = 0; w < bits.size(); ++w) {
+            for (uint64_t word = bits[w]; word != 0; word &= word - 1)
+                out.push_back(int(w * 64 + size_t(__builtin_ctzll(word))));
+            bits[w] = 0;
+        }
+    }
+
     // Facets in the order of the tree's leaves: neighbouring entries lie close together.
     const std::vector<int32_t> &order() const { return m_order; }
 
@@ -495,6 +860,17 @@ private:
         float   lo[3] = {0.f, 0.f, 0.f}, hi[3] = {0.f, 0.f, 0.f};
         int32_t first = 0, count = 0; // count 0: inner node with the children first and first + 1
     };
+
+    // The entries of m_order below a node: its leaves cover them in one piece, the first child the front part.
+    std::pair<int32_t, int32_t> range(const Node &node) const
+    {
+        const Node *front = &node, *back = &node;
+        while (front->count == 0)
+            front = &m_nodes[size_t(front->first)];
+        while (back->count == 0)
+            back = &m_nodes[size_t(back->first + 1)];
+        return {front->first, back->first + back->count};
+    }
 
     // Möller-Trumbore; only faces that look at the ray's origin count.
     static bool hit_front(const indexed_triangle_set &its, int facet, const Vec3d &origin, const Vec3d &dir, double &t)
@@ -607,6 +983,19 @@ struct PaintSession
     painting::RaySample                last;
     int                                last_instance = -1, last_tool = -1, last_state = -1;
     double                             last_radius   = 0.;
+    PaintOptions                       last_options;
+    // smart fill: the region that the line filled last (the facets of part region_part whose stamp is region_mark,
+    // under the part matrix region_frame); a sample in it changes nothing. Valid while has_last.
+    int                                region_part = -1;
+    uint32_t                           region_mark = 0;
+    Transform3d                        region_frame = Transform3d::Identity();
+    // height range: the plate z that the line's run of hits covers; valid while has_last and last.hit
+    double                             band_lo = 0., band_hi = 0.;
+    // ... and the part of it that is painted (if band_painted): the band of the hits painted_lo .. painted_hi, painted
+    // with these mesh -> plate matrices of the parts. A call paints only what the run added.
+    bool                               band_painted = false;
+    double                             painted_lo = 0., painted_hi = 0.;
+    std::vector<Transform3d>           band_trafos;
 
     // scratch space for vertex numbering of the display data
     std::vector<uint32_t> vertex_stamp;
@@ -677,7 +1066,121 @@ int max_paint_state(const PaintSession &s, size_t filament_count)
     return s.kind == KIND_COLOR ? std::min(int(filament_count), STATE_LIMIT) : int(EnforcerBlockerType::BLOCKER);
 }
 
-json session_json(const PaintSession &s, const Model &model, size_t filament_count, int revision)
+// The options that a tool uses, checked; the others keep their defaults, so that they do not start a new line.
+PaintOptions tool_options(int tool, const PaintOptions &in)
+{
+    PaintOptions out;
+    if (!(in.overhang_angle >= 0. && in.overhang_angle <= ANGLE_MAX))
+        throw Error("Invalid overhang angle");
+    out.overhang_angle = in.overhang_angle;
+    if (tool == TOOL_SMART_FILL) {
+        if (!(in.fill_angle >= 0. && in.fill_angle <= ANGLE_MAX))
+            throw Error("Invalid fill angle");
+        out.fill_angle = in.fill_angle;
+    } else if (tool == TOOL_BUCKET_FILL) {
+        // below 0: no edge detection (the desktop's "same colour" mode passes -1)
+        if (!(in.fill_angle <= ANGLE_MAX))
+            throw Error("Invalid fill angle");
+        out.fill_angle = in.fill_angle < 0. ? -1. : in.fill_angle;
+    } else if (tool == TOOL_HEIGHT_RANGE) {
+        if (!(in.height >= HEIGHT_MIN && in.height <= HEIGHT_MAX))
+            throw Error("Invalid height");
+        out.height = in.height;
+    }
+    return out;
+}
+
+bool same_options(const PaintOptions &a, const PaintOptions &b)
+{
+    return a.fill_angle == b.fill_angle && a.overhang_angle == b.overhang_angle && a.height == b.height;
+}
+
+void check_gap_area(double area)
+{
+    if (!(area >= 0. && area <= GAP_AREA_MAX))
+        throw Error("Invalid gap area");
+}
+
+// The support settings of an object as slicing resolves them: its own value, else that of the process.
+struct ObjectSupport
+{
+    bool        on        = false; // PrintObject::has_support(): enable_support or enforce_support_layers > 0
+    SupportType type      = stNormalAuto;
+    int         threshold = 0; // support_threshold_angle
+};
+
+const ConfigOption *object_option(const ModelObject &object, const DynamicPrintConfig &process, const char *key)
+{
+    if (const ConfigOption *own = object.config.option(key))
+        return own;
+    return process.option(key);
+}
+
+ObjectSupport object_support(const ModelObject &object, const DynamicPrintConfig &process)
+{
+    ObjectSupport out;
+    bool          enabled = false;
+    int           layers  = 0;
+    if (const ConfigOption *opt = object_option(object, process, "enable_support"))
+        enabled = opt->getBool();
+    if (const ConfigOption *opt = object_option(object, process, "enforce_support_layers"))
+        layers = opt->getInt();
+    out.on = enabled || layers > 0;
+    if (const ConfigOption *opt = object_option(object, process, "support_type"))
+        out.type = SupportType(opt->getInt());
+    if (const ConfigOption *opt = object_option(object, process, "support_threshold_angle"))
+        out.threshold = opt->getInt();
+    return out;
+}
+
+// Support enforcers of an object, as Print::validate() looks for them: enforcer parts or painted enforcers. While a
+// support session (one that matches the model) paints the object, its paint counts as the session has it: the app shows
+// the state while it paints, and the fix of the supports works then as well.
+bool has_support_enforcers(const ModelObject &object, const PaintSession *session)
+{
+    const bool painting = session != nullptr && session->kind == KIND_SUPPORT && session->object == &object;
+    for (const ModelVolume *volume : object.volumes) {
+        if (volume->is_support_enforcer())
+            return true;
+        if (!volume->is_model_part())
+            continue;
+        const PaintPart *part = nullptr;
+        if (painting)
+            for (const PaintPart &candidate : session->parts)
+                if (candidate.volume == volume)
+                    part = &candidate;
+        if (part != nullptr ? part->selector->has_facets(EnforcerBlockerType::ENFORCER)
+                            : volume->supported_facets.has_facets(*volume, EnforcerBlockerType::ENFORCER))
+            return true;
+    }
+    return false;
+}
+
+// The angle that Bambu Studio's support painting starts "on overhangs only" with: the object's support threshold angle
+// if its supports are on with an automatic type, else 0 (GLGizmoFdmSupports::get_selection_support_threshold_angle()).
+double default_overhang_angle(const PaintSession &s, const DynamicPrintConfig &process)
+{
+    if (s.kind != KIND_SUPPORT)
+        return 0.;
+    const ModelObject &object  = *s.object;
+    bool               enabled = false;
+    if (const ConfigOption *opt = object_option(object, process, "enable_support"))
+        enabled = opt->getBool();
+    const ObjectSupport support = object_support(object, process);
+    return enabled && is_auto(support.type) ? double(support.threshold) : 0.;
+}
+
+// The stroke tools that Bambu Studio offers for a kind of paint, in the order of its tool bar.
+json kind_tools(int kind)
+{
+    switch (kind) {
+    case KIND_COLOR: return json::array({TOOL_CIRCLE, TOOL_SPHERE, TOOL_TRIANGLE, TOOL_HEIGHT_RANGE, TOOL_BUCKET_FILL});
+    case KIND_SUPPORT: return json::array({TOOL_CIRCLE, TOOL_SPHERE, TOOL_SMART_FILL});
+    default: return json::array({TOOL_CIRCLE, TOOL_SPHERE});
+    }
+}
+
+json session_json(const PaintSession &s, const Model &model, size_t filament_count, int revision, double overhang_angle)
 {
     json out;
     out["object"]     = object_index_of(model, s.object);
@@ -708,6 +1211,13 @@ json session_json(const PaintSession &s, const Model &model, size_t filament_cou
     out["history_bytes"] = s.history_bytes;
     out["radius_min"]    = RADIUS_MIN;
     out["radius_max"]    = RADIUS_MAX;
+    out["tools"]          = kind_tools(s.kind);
+    out["gap_fill"]       = s.kind != KIND_SEAM;
+    out["overhang_angle"] = overhang_angle;
+    out["angle_max"]      = ANGLE_MAX;
+    out["height_min"]     = HEIGHT_MIN;
+    out["height_max"]     = HEIGHT_MAX;
+    out["gap_area_max"]   = GAP_AREA_MAX;
     return out;
 }
 
@@ -743,6 +1253,14 @@ void push_history(PaintSession &s, HistoryStep &&step)
     }
 }
 
+// The next sample starts a new line: it is not connected to the last one, and what the line filled is forgotten.
+void break_line(PaintSession &s)
+{
+    s.has_last     = false;
+    s.region_part  = -1;
+    s.band_painted = false;
+}
+
 // Closes the stroke in progress: the facets it changed become one undo step, with their paint from before and after
 // the stroke (a facet that it changed back is left out). Returns true if the stroke changed anything.
 bool finish_stroke(PaintSession &s)
@@ -750,7 +1268,7 @@ bool finish_stroke(PaintSession &s)
     if (!s.stroking)
         return false;
     s.stroking = false;
-    s.has_last = false;
+    break_line(s);
     HistoryStep step;
     BitStore    after;
     size_t      offset = 0;
@@ -917,12 +1435,13 @@ PaintHit describe_hit(const PaintSession &s, const std::vector<PartFrame> &frame
     return out;
 }
 
-// Applies stroke samples to the selectors. One painter per paint_stroke() call.
+// Applies stroke samples to the selectors. One painter per paint_stroke() call (or per fill or range operation).
 class Painter
 {
 public:
-    Painter(PaintSession &s, const std::vector<PartFrame> &frames, int tool, double radius, int state, RevisionMark &rev)
-        : s(s), frames(frames), tool(tool), radius(radius), state(EnforcerBlockerType(state)), rev(rev)
+    Painter(PaintSession &s, const std::vector<PartFrame> &frames, int tool, double radius, int state, const PaintOptions &options,
+            RevisionMark &rev)
+        : s(s), frames(frames), tool(tool), radius(radius), state(EnforcerBlockerType(state)), options(options), rev(rev)
     {}
 
     // Paints from the last sample of the stroke (if any) to `cur`.
@@ -936,10 +1455,14 @@ public:
             fresh = 1;
         }
         path.push_back(cur);
-        if (tool == TOOL_TRIANGLE) {
+        if (tool == TOOL_TRIANGLE || tool == TOOL_SMART_FILL || tool == TOOL_BUCKET_FILL) {
             for (size_t i = fresh; i < path.size(); ++i)
-                if (path[i].hit)
-                    paint_triangle(path[i]);
+                if (path[i].hit) {
+                    if (tool == TOOL_TRIANGLE)
+                        paint_triangle(path[i]);
+                    else
+                        fill(path[i]);
+                }
             return;
         }
         // runs of samples on the same part are connected
@@ -960,11 +1483,132 @@ public:
         }
     }
 
+    // Height range: the samples from the last one to `cur` widen the band of the line's run of hits; where they miss
+    // the object, the run ends and its band is painted. The band of an open run is painted by paint_run() at the end
+    // of the call; when a later call widens it, that call paints what it grew by.
+    void band_to(const RaySample &cur)
+    {
+        std::vector<RaySample> path;
+        size_t              fresh = 0;
+        if (s.has_last) {
+            path.push_back(s.last);
+            fill_between(s.last, cur, path);
+            fresh = 1;
+        }
+        path.push_back(cur);
+        for (size_t i = fresh; i < path.size(); ++i) {
+            const bool open = i > 0 && path[i - 1].hit;
+            if (!path[i].hit) {
+                if (open)
+                    paint_run();
+                continue;
+            }
+            const double z = path[i].world.z();
+            if (open) {
+                s.band_lo = std::min(s.band_lo, z);
+                s.band_hi = std::max(s.band_hi, z);
+            } else {
+                s.band_lo = s.band_hi = z;
+                s.band_painted        = false;
+            }
+        }
+    }
+
+    // Paints the band of the run of hits, plate z band_lo .. band_hi + options.height: all of it the first time, later
+    // only what the run added since, with an overlap of BAND_OVERLAP. A drag thus costs what its band grows by, not the
+    // whole band at every sample.
+    void paint_run()
+    {
+        const double h       = options.height;
+        bool         painted = s.band_painted && s.band_trafos.size() == frames.size();
+        for (size_t i = 0; painted && i < frames.size(); ++i)
+            painted = s.band_trafos[i].matrix() == frames[i].trafo.matrix();
+        if (!painted)
+            band(s.band_lo, s.band_hi + h);
+        else {
+            if (s.band_lo < s.painted_lo)
+                band(s.band_lo, std::min(s.painted_lo + BAND_OVERLAP, s.band_hi + h));
+            if (s.band_hi > s.painted_hi)
+                band(std::max(s.painted_hi + h - BAND_OVERLAP, s.band_lo), s.band_hi + h);
+        }
+        s.band_painted = true;
+        s.painted_lo   = s.band_lo;
+        s.painted_hi   = s.band_hi;
+        s.band_trafos.resize(frames.size());
+        for (size_t i = 0; i < frames.size(); ++i)
+            s.band_trafos[i] = frames[i].trafo;
+    }
+
+    // Paints the plate heights bottom .. top on every part, as the desktop's height range does it for one height:
+    // select_patch() with the tests of its HeightRange cursor, seen with the copy's matrix. The desktop's select_patch()
+    // tests every facet of the mesh for this cursor and walks from each one that crosses the band; here the tree of the
+    // part gives the facets near the band, and a walk starts from each of those that cross it and that no walk reached.
+    void band(double bottom, double top)
+    {
+        for (size_t i = 0; i < s.parts.size(); ++i) {
+            PaintPart       &part  = s.parts[i];
+            PaintSelector   &sel   = *part.selector;
+            const PartFrame &frame = frames[i];
+            const Overhang   overhang(options.overhang_angle, frame.no_translate);
+            const float      z = float(bottom), height = float(top - bottom);
+            // what the band can change: the facets within the tolerance of its tests
+            part.tree.slab(part.mesh->its, frame.trafo, bottom - BAND_MARGIN, top + BAND_MARGIN, slab_bits, slab);
+            record(sel, slab, true);
+            if (candidates.empty())
+                continue;
+            const uint32_t                  mark = ++part.mark;
+            const PaintSelector::BandCursor test(sel, overhang, z, height, frame.trafo);
+            size_t                          walks = 0;
+            for (int facet : slab) {
+                if (part.stamp[size_t(facet)] == mark || !sel.crosses(test, facet))
+                    continue;
+                if (++walks > BAND_AREAS_MAX) {
+                    // many separate areas: one walk over all facets, as the desktop does it, costs less than one per area
+                    sel.select_patch(0, TriangleSelector::SinglePointCursor::cursor_factory(z, Vec3f::Zero(), height, frame.trafo,
+                                                                                             TriangleSelector::ClippingPlane()),
+                                     state, frame.no_translate, true, float(options.overhang_angle));
+                    break;
+                }
+                sel.select_patch(facet, std::make_unique<PaintSelector::BandCursor>(sel, overhang, z, height, frame.trafo, &part.stamp, mark),
+                                 state, frame.no_translate, true);
+            }
+            compare(int(i));
+        }
+    }
+
+    // Gap fill on one part (Bambu Studio's "Perform"): the leaves of the gaps below `area` take their new state.
+    // Afterwards split triangles whose leaves have one state are joined, which the desktop leaves split (the paint is
+    // the same).
+    void fill_gaps(int part_index, double area)
+    {
+        PaintPart     &part = s.parts[size_t(part_index)];
+        PaintSelector &sel  = *part.selector;
+        sel.gaps(area, gap_leaves);
+        if (gap_leaves.empty())
+            return;
+        reached.clear();
+        const uint32_t mark = ++part.mark;
+        for (const auto &[leaf, st] : gap_leaves) {
+            const int facet = sel.source_facet(leaf);
+            if (part.stamp[size_t(facet)] != mark) {
+                part.stamp[size_t(facet)] = mark;
+                reached.push_back(facet);
+            }
+        }
+        sel.collapsible_facets(part.stamp, mark, reached);
+        record(sel, reached, false);
+        for (const auto &[leaf, st] : gap_leaves)
+            sel.set_leaf_state(leaf, st);
+        sel.merge_leaves();
+        compare(part_index);
+        sel.collect_garbage();
+    }
+
 private:
     // Samples between two stroke samples, close enough that the connection follows the surface.
     void fill_between(const RaySample &a, const RaySample &b, std::vector<RaySample> &out) const
     {
-        const double step = tool == TOOL_TRIANGLE ? TRIANGLE_STEP : radius / 2.;
+        const double step = (tool == TOOL_CIRCLE || tool == TOOL_SPHERE) ? radius / 2. : TRIANGLE_STEP;
         double       distance;
         if (a.hit && b.hit)
             distance = (b.world - a.world).norm();
@@ -1080,21 +1724,23 @@ private:
         s.stroke_bits.append(bits, offset, count);
     }
 
-    // The facets that the cursor reaches and can change keep their paint in `before` while select_patch() paints;
-    // those whose paint differs afterwards are the ones it changed.
-    void apply(int part_index, int start, std::unique_ptr<TriangleSelector::Cursor> cursor, const Transform3d &no_translate)
+    // Keeps the paint of the facets that an operation may change in `before` (with `changeable`: only those that it
+    // can change, see PaintSelector::can_change()).
+    void record(const PaintSelector &sel, const std::vector<int> &facets, bool changeable)
     {
-        PaintPart     &part = s.parts[size_t(part_index)];
-        PaintSelector &sel  = *part.selector;
-        sel.reached_facets(start, *cursor, part.stamp, ++part.mark, reached);
         candidates.clear();
         before.clear();
-        for (int facet : reached)
-            if (sel.can_change(facet, state)) {
+        for (int facet : facets)
+            if (!changeable || sel.can_change(facet, state)) {
                 candidates.emplace_back(facet, before.size());
                 sel.facet_bits(facet, before);
             }
-        sel.select_patch(start, std::move(cursor), state, no_translate, true);
+    }
+
+    // The recorded facets whose paint differs now are the ones that the operation changed.
+    void compare(int part_index)
+    {
+        const PaintSelector &sel = *s.parts[size_t(part_index)].selector;
         for (size_t k = 0; k < candidates.size(); ++k) {
             const auto [facet, offset] = candidates[k];
             const size_t count         = (k + 1 < candidates.size() ? candidates[k + 1].second : before.size()) - offset;
@@ -1104,24 +1750,93 @@ private:
         }
     }
 
+    // The facets that the cursor reaches and can change keep their paint in `before` while select_patch() paints;
+    // those whose paint differs afterwards are the ones it changed.
+    void apply(int part_index, int start, std::unique_ptr<TriangleSelector::Cursor> cursor, const Transform3d &no_translate)
+    {
+        PaintPart     &part = s.parts[size_t(part_index)];
+        PaintSelector &sel  = *part.selector;
+        sel.reached_facets(start, *cursor, part.stamp, ++part.mark, reached);
+        record(sel, reached, true);
+        sel.select_patch(start, std::move(cursor), state, no_translate, true, float(options.overhang_angle));
+        compare(part_index);
+    }
+
     void paint_triangle(const RaySample &a)
     {
         PaintPart &part = s.parts[size_t(a.part)];
+        if (!part.selector->passes(Overhang(options.overhang_angle, frames[size_t(a.part)].no_translate), a.facet))
+            return;
         before.clear();
         part.selector->facet_bits(a.facet, before);
         if (part.selector->paint_leaf(a.facet, a.mesh, state))
             changed(a.part, a.facet, before, 0, before.size());
     }
 
-    PaintSession                       &s;
-    const std::vector<PartFrame>       &frames;
-    int                                 tool;
-    double                              radius;
-    EnforcerBlockerType                 state;
-    RevisionMark                       &rev;
-    std::vector<int>                    reached;
-    std::vector<std::pair<int, size_t>> candidates; // facet, first bit in `before`
-    BitStore                            before, after;
+    // Smart fill and bucket fill at one sample, as the desktop applies them at a mouse event: select from the leaf
+    // under the sample, then give the selection the state.
+    void fill(const RaySample &a)
+    {
+        PaintPart       &part  = s.parts[size_t(a.part)];
+        PaintSelector   &sel   = *part.selector;
+        const PartFrame &frame = frames[size_t(a.part)];
+        const Overhang   overhang(options.overhang_angle, frame.no_translate);
+        if (!sel.passes(overhang, a.facet))
+            return;
+        const Vec3f center = sel.leaf_center(a.facet, a.mesh);
+        if (tool == TOOL_SMART_FILL) {
+            // The region does not depend on paint: a sample in the one that the line filled last changes nothing.
+            if (s.region_part == a.part && part.mark == s.region_mark && part.stamp[size_t(a.facet)] == s.region_mark &&
+                s.region_frame.matrix() == frame.no_translate.matrix())
+                return;
+            sel.smart_fill(a.facet, float(options.fill_angle), overhang);
+        } else {
+            // the touching paint of the state at the sample: nothing to do if it is the new state already
+            if (sel.state_at(a.facet, a.mesh) == int(state))
+                return;
+            if (sel.select_unsplit_triangle(center, a.facet) < 0)
+                return;
+            sel.bucket_fill(center, a.facet, float(options.fill_angle), overhang);
+        }
+        apply_selection(a.part);
+        if (tool == TOOL_SMART_FILL) {
+            s.region_part  = a.part;
+            s.region_mark  = part.mark;
+            s.region_frame = frame.no_translate;
+        }
+    }
+
+    // Gives the selected leaves the state with seed_fill_apply_on_triangles(), as the desktop does, and records what
+    // changed: the facets of the selection (stamped with a new mark) and those whose subdivision the apply joins.
+    void apply_selection(int part_index)
+    {
+        PaintPart     &part = s.parts[size_t(part_index)];
+        PaintSelector &sel  = *part.selector;
+        sel.selected_facets(part.stamp, ++part.mark, reached);
+        if (reached.empty()) {
+            sel.seed_fill_unselect_all_triangles();
+            return;
+        }
+        sel.collapsible_facets(part.stamp, part.mark, reached);
+        record(sel, reached, false);
+        sel.seed_fill_apply_on_triangles(state);
+        sel.seed_fill_unselect_all_triangles();
+        compare(part_index);
+        sel.collect_garbage();
+    }
+
+    PaintSession                                     &s;
+    const std::vector<PartFrame>                     &frames;
+    int                                               tool;
+    double                                            radius;
+    EnforcerBlockerType                               state;
+    PaintOptions                                      options;
+    RevisionMark                                     &rev;
+    std::vector<int>                                  reached, slab;
+    std::vector<uint64_t>                             slab_bits;
+    std::vector<std::pair<int, size_t>>               candidates; // facet, first bit in `before`
+    BitStore                                          before, after;
+    std::vector<std::pair<int, EnforcerBlockerType>>  gap_leaves;
 };
 
 // Writes painted triangles into PaintData.
@@ -1313,7 +2028,7 @@ std::string Engine::paint_begin(int object_index, int kind)
     session->base_revision = ++p->paint_revision;
     session->chunk_revision.assign(size_t(chunks), session->base_revision);
     p->paint = std::move(session);
-    return session_json(*p->paint, p->model, p->filament_count(), p->paint_revision).dump();
+    return session_json(*p->paint, p->model, p->filament_count(), p->paint_revision, default_overhang_angle(*p->paint, p->process_config())).dump();
 }
 
 bool Engine::paint_end(bool apply)
@@ -1353,21 +2068,30 @@ PaintHit Engine::paint_hover(int instance_index, const double ray[6])
 
 PaintHit Engine::paint_stroke(int instance_index, const std::vector<double> &rays, int tool, double radius, int state, bool start)
 {
+    // the tools of this call are the brushes and the triangle: the others are refused as before
+    return paint_stroke(instance_index, rays, tool > TOOL_TRIANGLE ? -1 : tool, radius, state, start, PaintOptions());
+}
+
+PaintHit Engine::paint_stroke(int instance_index, const std::vector<double> &rays, int tool, double radius, int state, bool start,
+                              const PaintOptions &options_in)
+{
     p->require_init();
     PaintSession        &s    = p->live_paint();
     const ModelInstance &inst = paint_instance(s, instance_index);
-    if (tool < TOOL_CIRCLE || tool > TOOL_TRIANGLE)
+    if (tool < TOOL_CIRCLE || tool > TOOL_HEIGHT_RANGE)
         throw Error("Invalid paint tool");
-    if (tool != TOOL_TRIANGLE && !(radius >= RADIUS_MIN && radius <= RADIUS_MAX))
+    const bool brush = tool == TOOL_CIRCLE || tool == TOOL_SPHERE;
+    if (brush && !(radius >= RADIUS_MIN && radius <= RADIUS_MAX))
         throw Error("Invalid brush radius");
     if (state < 0 || state > max_paint_state(s, p->filament_count()))
         throw Error("Invalid paint state");
+    const PaintOptions options = tool_options(tool, options_in);
     if (rays.empty() || rays.size() % 6 != 0)
         throw Error("Invalid ray");
     std::vector<std::pair<Vec3d, Vec3d>> samples(rays.size() / 6);
     for (size_t i = 0; i < samples.size(); ++i)
         read_ray(rays.data() + 6 * i, samples[i].first, samples[i].second);
-    if (tool == TOOL_TRIANGLE)
+    if (!brush)
         radius = 0.;
 
     // a new gesture: a stroke that is still open ends here, even if its end was not reported
@@ -1375,27 +2099,118 @@ PaintHit Engine::paint_stroke(int instance_index, const std::vector<double> &ray
         finish_stroke(s);
     if (!s.stroking) {
         s.stroking = true;
-        s.has_last = false;
+        break_line(s);
     }
     // a sample with another brush starts a new line within the same stroke
-    if (s.has_last && (s.last_instance != instance_index || s.last_tool != tool || s.last_radius != radius || s.last_state != state))
-        s.has_last = false;
+    if (s.has_last && (s.last_instance != instance_index || s.last_tool != tool || s.last_radius != radius || s.last_state != state ||
+                       !same_options(s.last_options, options)))
+        break_line(s);
 
     const std::vector<PartFrame> frames = frames_of(s, inst.get_matrix());
     RevisionMark                 rev{s, p->paint_revision};
-    Painter                      painter(s, frames, tool, radius, state, rev);
+    Painter                      painter(s, frames, tool, radius, state, options, rev);
     RaySample                    cur;
     for (const auto &[origin, dir] : samples) {
         cur = cast_ray(s, frames, origin, dir);
-        painter.paint_to(cur);
+        if (tool == TOOL_HEIGHT_RANGE)
+            painter.band_to(cur);
+        else
+            painter.paint_to(cur);
         s.last          = cur;
         s.has_last      = true;
         s.last_instance = instance_index;
         s.last_tool     = tool;
         s.last_radius   = radius;
         s.last_state    = state;
+        s.last_options  = options;
     }
+    // the band of the run of hits that the call ends with; a later call may widen it
+    if (tool == TOOL_HEIGHT_RANGE && cur.hit)
+        painter.paint_run();
     return describe_hit(s, frames, cur, rev.changed(), p->paint_revision);
+}
+
+bool Engine::paint_height_range(int instance_index, double bottom, double height, int state, double overhang_angle)
+{
+    p->require_init();
+    PaintSession        &s    = p->live_paint();
+    const ModelInstance &inst = paint_instance(s, instance_index);
+    if (!std::isfinite(bottom))
+        throw Error("Invalid height");
+    if (state < 0 || state > max_paint_state(s, p->filament_count()))
+        throw Error("Invalid paint state");
+    PaintOptions in;
+    in.height         = height;
+    in.overhang_angle = overhang_angle;
+    const PaintOptions options = tool_options(TOOL_HEIGHT_RANGE, in);
+
+    finish_stroke(s);
+    s.stroking = true;
+    break_line(s);
+    const std::vector<PartFrame> frames = frames_of(s, inst.get_matrix());
+    RevisionMark                 rev{s, p->paint_revision};
+    Painter                      painter(s, frames, TOOL_HEIGHT_RANGE, 0., state, options, rev);
+    painter.band(bottom, bottom + options.height);
+    return finish_stroke(s);
+}
+
+PaintData Engine::paint_gaps(double area)
+{
+    p->require_init();
+    PaintSession &s = p->live_paint();
+    check_gap_area(area);
+    PaintData out;
+    out.revision = p->paint_revision;
+    out.full     = true;
+    std::vector<std::pair<int, EnforcerBlockerType>> leaves;
+    for (size_t i = 0; i < s.parts.size(); ++i) {
+        const PaintPart &part = s.parts[i];
+        part.selector->gaps(area, leaves);
+        if (leaves.empty())
+            continue;
+        // one range per new state
+        std::stable_sort(leaves.begin(), leaves.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
+        const Transform3d &matrix       = s.matrices[i];
+        const bool         flip         = matrix.linear().determinant() < 0.;
+        const int          first_vertex = int(out.positions.size() / 3);
+        for (size_t k = 0; k < leaves.size();) {
+            const EnforcerBlockerType st          = leaves[k].second;
+            const int                 first_index = int(out.indices.size());
+            for (; k < leaves.size() && leaves[k].second == st; ++k) {
+                const std::array<int, 3> &v    = part.selector->leaf_vertices(leaves[k].first);
+                const uint32_t            base = uint32_t(out.positions.size() / 3);
+                for (int c = 0; c < 3; ++c) {
+                    const Vec3d w = matrix * part.selector->vertex(v[size_t(c)]).cast<double>();
+                    out.positions.push_back(float(w.x()));
+                    out.positions.push_back(float(w.y()));
+                    out.positions.push_back(float(w.z()));
+                }
+                out.indices.push_back(base);
+                out.indices.push_back(base + (flip ? 2 : 1));
+                out.indices.push_back(base + (flip ? 1 : 2));
+            }
+            out.ranges.insert(out.ranges.end(), {part.index, s.kind, int(st), first_index, int(out.indices.size()) - first_index});
+        }
+        out.chunks.insert(out.chunks.end(), {part.index, first_vertex, int(out.positions.size() / 3) - first_vertex});
+    }
+    return out;
+}
+
+bool Engine::paint_fill_gaps(double area)
+{
+    p->require_init();
+    PaintSession &s = p->live_paint();
+    check_gap_area(area);
+    finish_stroke(s);
+    s.stroking = true;
+    break_line(s);
+    // gap fill does not depend on the copy or on a tool
+    const std::vector<PartFrame> frames = frames_of(s, Transform3d::Identity());
+    RevisionMark                 rev{s, p->paint_revision};
+    Painter                      painter(s, frames, TOOL_CIRCLE, 0., 0, PaintOptions(), rev);
+    for (size_t i = 0; i < s.parts.size(); ++i)
+        painter.fill_gaps(int(i), area);
+    return finish_stroke(s);
 }
 
 bool Engine::paint_stroke_end()
@@ -1466,7 +2281,7 @@ std::string Engine::paint_state_json()
     if (!p->paint)
         return "null";
     PaintSession &s = p->live_paint();
-    return session_json(s, p->model, p->filament_count(), p->paint_revision).dump();
+    return session_json(s, p->model, p->filament_count(), p->paint_revision, default_overhang_angle(s, p->process_config())).dump();
 }
 
 PaintData Engine::paint_display(int since)
@@ -1545,6 +2360,323 @@ PaintData Engine::object_paint(int object_index, int kind) const
             out.chunks.insert(out.chunks.end(), {index, first_vertex, int(out.positions.size() / 3) - first_vertex});
     }
     return out;
+}
+
+
+// ---------------------------------------------------------------------------------------
+// support enforcers
+// ---------------------------------------------------------------------------------------
+
+namespace painting {
+
+// The manual support type of the same style (normal or tree).
+SupportType manual_type(SupportType type) { return is_tree(type) ? stTree : stNormal; }
+
+} // namespace painting
+
+json support_enforcers_json(const ModelObject &object, const DynamicPrintConfig &process, const PaintSession *session, const Model &model)
+{
+    if (session != nullptr && !session_matches(*session, model))
+        session = nullptr;
+    if (!has_support_enforcers(object, session))
+        return "none";
+    const ObjectSupport support = object_support(object, process);
+    if (!support.on)
+        return "supports_off";
+    return is_auto(support.type) ? "auto" : "manual";
+}
+
+bool Engine::enable_support_for_enforcers()
+{
+    p->require_init();
+    drop_stale(p->paint, p->model);
+    const PaintSession        *session = p->paint.get();
+    DynamicPrintConfig        &process = p->process_config();
+    std::vector<ModelObject *> off; // objects whose supports were off
+    bool                       needed = false;
+    for (ModelObject *obj : p->model.objects)
+        if (!object_support(*obj, process).on) {
+            off.push_back(obj);
+            needed = needed || has_support_enforcers(*obj, session);
+        }
+    if (!needed)
+        return false;
+    auto was_off = [&off](const ModelObject *obj) { return std::find(off.begin(), off.end(), obj) != off.end(); };
+
+    if (const ConfigOption *enabled = process.option("enable_support"); enabled != nullptr && !enabled->getBool()) {
+        const SupportType type = SupportType(process.option("support_type")->getInt());
+        // Objects whose supports were on keep them as they were: what they take from the process is pinned first.
+        for (ModelObject *obj : p->model.objects) {
+            if (was_off(obj))
+                continue;
+            if (!obj->config.has("enable_support"))
+                obj->config.set_key_value("enable_support", new ConfigOptionBool(false)); // on by enforce_support_layers
+            if (!obj->config.has("support_type") && is_auto(type))
+                obj->config.set_key_value("support_type", new ConfigOptionEnum<SupportType>(type));
+        }
+        process.set_key_value("enable_support", new ConfigOptionBool(true));
+        if (is_auto(type))
+            process.set_key_value("support_type", new ConfigOptionEnum<SupportType>(manual_type(type)));
+    }
+    for (ModelObject *obj : off) {
+        ObjectSupport now = object_support(*obj, process);
+        if (!now.on && has_support_enforcers(*obj, session)) {
+            obj->config.set_key_value("enable_support", new ConfigOptionBool(true));
+            now = object_support(*obj, process);
+        }
+        // an automatic type of the object's own would add supports wherever they are needed
+        if (now.on && is_auto(now.type))
+            obj->config.set_key_value("support_type", new ConfigOptionEnum<SupportType>(manual_type(now.type)));
+    }
+    p->place_wipe_tower();
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------
+// removing and reordering filaments
+// ---------------------------------------------------------------------------------------
+
+namespace painting {
+
+// Feature filaments of objects, parts and height ranges (filament_index_object_keys() of Bambu Studio).
+const char *const FEATURE_FILAMENT_KEYS[] = {"support_filament", "support_interface_filament", "sparse_infill_filament",
+                                             "solid_infill_filament", "wall_filament"};
+
+void set_int(ModelConfig &config, const char *key, int value)
+{
+    if (!config.has(key) || config.opt_int(key) != value)
+        config.set_key_value(key, new ConfigOptionInt(value));
+}
+
+// FilamentRemapper's remap_int_option(): 0 (default) stays, a value beyond the old filaments or without a new filament
+// is dropped.
+void remap_int_option(ModelConfig &config, const char *key, const std::vector<int> &old_to_new)
+{
+    if (!config.has(key))
+        return;
+    const int value = config.opt_int(key);
+    if (value <= 0)
+        return;
+    const int mapped = value > int(old_to_new.size()) ? 0 : old_to_new[size_t(value - 1)];
+    if (mapped <= 0)
+        config.erase(key);
+    else
+        set_int(config, key, mapped);
+}
+
+void remap_model_config(ModelConfig &config, const std::vector<int> &old_to_new)
+{
+    remap_int_option(config, "extruder", old_to_new);
+    for (const char *key : FEATURE_FILAMENT_KEYS)
+        remap_int_option(config, key, old_to_new);
+}
+
+} // namespace painting
+
+void Engine::Impl::move_filament_slots(const std::vector<int> &source)
+{
+    const size_t                                          n         = source.size();
+    const std::vector<std::string>                        presets   = bundle->filament_presets;
+    const std::vector<std::map<std::string, std::string>> overrides = filament_overrides;
+    const std::vector<std::vector<std::string>>           ams       = bundle->ams_multi_color_filment;
+    // the per filament values of the project
+    std::vector<std::pair<const char *, std::unique_ptr<ConfigOption>>> saved;
+    for (const char *key : {"filament_colour", "filament_multi_colour", "filament_colour_type", "filament_map", "filament_nozzle_map",
+                            "filament_volume_map", "filament_diameter_map"})
+        if (const ConfigOption *opt = project_config().option(key); opt != nullptr && !opt->is_scalar())
+            saved.emplace_back(key, std::unique_ptr<ConfigOption>(opt->clone()));
+
+    bundle->set_num_filaments(unsigned(n));
+    for (size_t i = 0; i < n; ++i)
+        bundle->set_filament_preset(i, presets[size_t(source[i])]);
+    for (const auto &[key, old] : saved) {
+        auto       *values = static_cast<ConfigOptionVectorBase *>(project_config().option(key));
+        const auto *from   = static_cast<const ConfigOptionVectorBase *>(old.get());
+        if (values == nullptr || from->empty())
+            continue;
+        if (values->size() != n)
+            values->resize(n, old.get());
+        for (size_t i = 0; i < n; ++i)
+            if (size_t(source[i]) < from->size())
+                values->set_at(old.get(), i, size_t(source[i]));
+    }
+    if (bundle->ams_multi_color_filment.size() == n)
+        for (size_t i = 0; i < n; ++i)
+            if (size_t(source[i]) < ams.size())
+                bundle->ams_multi_color_filment[i] = ams[size_t(source[i])];
+    filament_overrides.assign(n, {});
+    for (size_t i = 0; i < n; ++i)
+        if (size_t(source[i]) < overrides.size())
+            filament_overrides[i] = overrides[size_t(source[i])];
+    sync_filament_selection();
+    clamp_object_filaments();
+    recalc_flush_volumes();
+    place_wipe_tower();
+}
+
+void Engine::remove_filament(int filament, int replacement)
+{
+    p->require_init();
+    const int n = int(p->filament_count());
+    if (n < 2)
+        throw Error("At least one filament is required");
+    if (filament < 1 || filament > n)
+        throw Error("Invalid filament");
+    if (replacement < 0 || replacement > n || replacement == filament)
+        throw Error("Invalid replacement filament");
+    p->refuse_fewer_filaments(size_t(n - 1));
+
+    // the replacement in the numbering after the removal, 0: none
+    const int target   = replacement == 0 ? 0 : (replacement > filament ? replacement - 1 : replacement);
+    auto      renumber = [filament](int value) { return value > filament ? value - 1 : value; };
+
+    // ModelVolume::update_extruder_count_when_delete_filament(), for every part first: the colour paint of the filament
+    // goes to the replacement (or is removed) and higher colours move down; a part filament that would end up beyond the
+    // filaments is dropped (the part takes the object's).
+    for (ModelObject *obj : p->model.objects)
+        for (ModelVolume *volume : obj->volumes) {
+            if (!volume->mmu_segmentation_facets.empty())
+                volume->mmu_segmentation_facets.set_enforcer_block_type_limit(*volume, EnforcerBlockerType(n - 1), EnforcerBlockerType(filament),
+                                                                              EnforcerBlockerType(target));
+            const int used   = volume->extruder_id();
+            const int mapped = used == filament ? (target > 0 ? target : 1) : renumber(used);
+            if (mapped > n - 1)
+                volume->config.erase("extruder");
+        }
+    // ObjectList::update_filament_values_for_items_when_delete_filament(): the filaments that objects, parts and height
+    // ranges name
+    auto features = [&](ModelConfig &config) {
+        for (const char *key : FEATURE_FILAMENT_KEYS) {
+            if (!config.has(key))
+                continue;
+            if (config.opt_int(key) == filament)
+                config.erase(key);
+            else
+                set_int(config, key, renumber(config.opt_int(key)));
+        }
+    };
+    for (ModelObject *obj : p->model.objects) {
+        ModelConfig &config = obj->config;
+        if (!config.has("extruder"))
+            config.set_key_value("extruder", new ConfigOptionInt(1));
+        else if (config.extruder() == filament)
+            set_int(config, "extruder", target > 0 ? target : 1);
+        else
+            set_int(config, "extruder", renumber(config.extruder()));
+        features(config);
+        for (ModelVolume *volume : obj->volumes) {
+            features(volume->config);
+            if (!volume->config.has("extruder"))
+                continue;
+            if (volume->config.extruder() == filament)
+                set_int(volume->config, "extruder", target > 0 ? target : 1);
+            else
+                set_int(volume->config, "extruder", renumber(volume->config.extruder()));
+        }
+        for (auto &range : obj->layer_config_ranges) {
+            features(range.second);
+            if (!range.second.has("extruder"))
+                continue;
+            if (range.second.opt_int("extruder") == filament)
+                set_int(range.second, "extruder", target); // 0: the object's filament
+            else
+                set_int(range.second, "extruder", renumber(range.second.opt_int("extruder")));
+        }
+    }
+    // Plater::on_filaments_delete(): the feature filaments of the process follow the replacement (else the default) ...
+    DynamicPrintConfig &process = p->process_config();
+    for (const char *key : FEATURE_FILAMENT_KEYS)
+        if (ConfigOption *opt = process.option(key)) {
+            const int value = opt->getInt();
+            if (value == filament)
+                process.set_key_value(key, new ConfigOptionInt(target));
+            else if (value > filament)
+                process.set_key_value(key, new ConfigOptionInt(value - 1));
+        }
+    // ... and so do the filament changes and colour changes of the plate: a change of the filament goes to the
+    // replacement (it goes away without one), higher numbers move down. The desktop does that for filament changes only
+    // (and its std::remove_if can hand the replacement to a leftover copy of another entry); its colour changes keep
+    // their number, so that they name another filament or none. Its reorder (FilamentRemapper) remaps both kinds.
+    for (auto &plate : p->model.plates_custom_gcodes) {
+        std::vector<CustomGCode::Item> &items = plate.second.gcodes;
+        for (auto it = items.begin(); it != items.end();) {
+            const bool numbered = it->type == CustomGCode::ToolChange || it->type == CustomGCode::ColorChange;
+            if (numbered && it->extruder == filament) {
+                if (target == 0) {
+                    it = items.erase(it);
+                    continue;
+                }
+                it->extruder = target;
+            } else if (numbered && it->extruder > filament)
+                --it->extruder;
+            ++it;
+        }
+    }
+
+    std::vector<int> source;
+    for (int i = 0; i < n; ++i)
+        if (i != filament - 1)
+            source.push_back(i);
+    p->move_filament_slots(source);
+    p->invalidate_slice();
+}
+
+void Engine::reorder_filaments(const std::vector<int> &order)
+{
+    p->require_init();
+    const int n = int(p->filament_count());
+    if (int(order.size()) != n)
+        throw Error("The new order must name every filament once");
+    std::vector<int> old_to_new(size_t(n), 0); // 1-based new filament of each filament
+    bool             same = true;
+    for (size_t i = 0; i < order.size(); ++i) {
+        const int f = order[i];
+        if (f < 1 || f > n || old_to_new[size_t(f - 1)] != 0)
+            throw Error("The new order must name every filament once");
+        old_to_new[size_t(f - 1)] = int(i) + 1;
+        same                      = same && f == int(i) + 1;
+    }
+    if (same)
+        return;
+    drop_stale(p->paint, p->model);
+    if (p->paint && p->paint->kind == KIND_COLOR)
+        throw Error("Filaments cannot be reordered while painting colours. Apply or cancel the painting first.", "paint_session");
+
+    // FilamentRemapper's remap_project_filaments(): what objects, parts and height ranges name, the colour paint and
+    // the filament changes of the plate
+    for (ModelObject *obj : p->model.objects) {
+        remap_model_config(obj->config, old_to_new);
+        for (ModelVolume *volume : obj->volumes) {
+            remap_model_config(volume->config, old_to_new);
+            if (!volume->mmu_segmentation_facets.empty()) {
+                volume->mmu_segmentation_facets.remap_filament_ids(*volume, EnforcerBlockerType(n), old_to_new);
+                volume->mmuseg_extruders.clear();
+                volume->mmuseg_ts = 0;
+            }
+        }
+        for (auto &range : obj->layer_config_ranges)
+            remap_model_config(range.second, old_to_new);
+    }
+    for (auto &plate : p->model.plates_custom_gcodes)
+        for (CustomGCode::Item &item : plate.second.gcodes) {
+            if ((item.type != CustomGCode::ToolChange && item.type != CustomGCode::ColorChange) || item.extruder <= 0)
+                continue;
+            item.extruder = item.extruder > n ? 1 : old_to_new[size_t(item.extruder - 1)];
+        }
+    // the feature filaments of the process (the remapper does the support ones; here all, as a removal does)
+    DynamicPrintConfig &process = p->process_config();
+    for (const char *key : FEATURE_FILAMENT_KEYS)
+        if (ConfigOption *opt = process.option(key)) {
+            const int value = opt->getInt();
+            if (value > 0)
+                process.set_key_value(key, new ConfigOptionInt(value > n ? 0 : old_to_new[size_t(value - 1)]));
+        }
+
+    std::vector<int> source(order.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        source[i] = order[i] - 1;
+    p->move_filament_slots(source);
+    p->invalidate_slice();
 }
 
 } // namespace slicy
