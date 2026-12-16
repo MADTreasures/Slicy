@@ -205,7 +205,8 @@ public:
     void        clear_scene();
     // Objects with their transformations and sizes, plus bed information. Objects of all plates are listed; every
     // copy names its plate ("plate"), every object the plates it has copies on ("plates"), and the coordinates of a
-    // copy are those on its plate. "all_inside", "filaments_used" and "wipe_tower" are those of the current plate,
+    // copy are those on its plate. The "size" of an object is that of its first copy on the current plate (that of its
+    // first copy if it has none there). "all_inside", "filaments_used" and "wipe_tower" are those of the current plate,
     // "plates" and "current_plate" are those of plates_json(). "range_changes" lists the height ranges of all objects
     // whose own layer height ("from") the nozzles that print them cannot print, with the one that the slice prints
     // instead ("to", the nearest that they can print; the object keeps its own, for another nozzle):

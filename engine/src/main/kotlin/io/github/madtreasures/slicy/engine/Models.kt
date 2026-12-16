@@ -422,7 +422,10 @@ class SceneObject(
     /** all filaments that the object is printed with */
     val filaments: List<Int>,
     val painted: Boolean,
-    /** size of the first copy in mm */
+    /**
+     * size in mm of the first copy on the current plate, or of the first copy if the object has none there (copies on
+     * other plates can be turned differently)
+     */
     val size: Vec3,
     val triangles: Long,
     val instances: List<SceneInstance>,

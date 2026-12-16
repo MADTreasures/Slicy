@@ -1148,6 +1148,9 @@ json Engine::Impl::scene() const
 
         json          instances = json::array();
         std::set<int> on_plates;
+        // "size" is that of the first copy on the current plate (copies on other plates can be turned differently),
+        // else that of the first copy.
+        bool size_of_current_plate = false;
         for (size_t k = 0; k < obj->instances.size(); ++k) {
             const ModelInstance *inst = obj->instances[k];
             const BoundingBoxf3  box  = obj->instance_bounding_box(k);
@@ -1170,8 +1173,9 @@ json Engine::Impl::scene() const
             ji["matrix"] = std::move(matrix); // column major, as OpenGL expects it
             if (plate == current_plate)
                 all_inside = all_inside && inst->print_volume_state == ModelInstancePVS_Inside;
-            if (k == 0)
+            if (k == 0 || (plate == current_plate && !size_of_current_plate))
                 item["size"] = vec3_json(box.size());
+            size_of_current_plate = size_of_current_plate || plate == current_plate;
             instances.push_back(std::move(ji));
         }
         item["instances"] = std::move(instances);
