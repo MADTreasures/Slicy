@@ -44,6 +44,8 @@ internal object NativeEngine {
     @JvmStatic external fun nativeToolpaths(): ToolpathData
     @JvmStatic external fun nativeReleaseToolpaths()
     @JvmStatic external fun nativeEngineVersion(): String
+    @JvmStatic external fun nativePrinterModels(): String
+    @JvmStatic external fun nativeSetNozzleCount(extruder: Int, count: Int)
 }
 
 /**

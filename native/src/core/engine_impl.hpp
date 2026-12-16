@@ -84,6 +84,25 @@ struct Engine::Impl
 
     Slic3r::AppConfig                     app_config;
     std::unique_ptr<Slic3r::PresetBundle> bundle;
+    // Names of the printer models in the order in which the profiles list them.
+    std::vector<std::string> model_order;
+    // Further ids under which printers of a model show up (model name -> ids), and the first characters of their
+    // serial numbers; read from printer_ids.json of the resources.
+    std::map<std::string, std::vector<std::string>> model_ids, serial_prefixes;
+
+    // What the user chose for the hotends of a printer with a nozzle rack, per printer model, for as long as the
+    // engine runs. The engine keeps the hotends of such a printer for every nozzle size alike; here a printer has
+    // one nozzle size at a time, and the hotends are made up from these choices for the selected size.
+    struct RackChoice
+    {
+        // extruder with a rack (0-based) -> the kind the user made all of its hotends; else the printer's own mix
+        std::map<int, Slic3r::NozzleVolumeType> rack_kind;
+        // extruder with a rack (0-based) -> hotends at hand; else all slots
+        std::map<int, int> rack_count;
+        // (nozzle size, extruder without a rack) -> kind of its hotend; else the printer's default for that size
+        std::map<std::pair<std::string, int>, Slic3r::NozzleVolumeType> single_kind;
+    };
+    std::map<std::string, RackChoice> rack_choices;
 
     // Per filament overrides of filament settings: key -> serialised single value.
     std::vector<std::map<std::string, std::string>> filament_overrides;
@@ -110,10 +129,30 @@ struct Engine::Impl
     void   require_init() const;
     size_t filament_count() const { return bundle->filament_presets.size(); }
     int    extruder_count() const { return bundle->get_printer_extruder_count(); }
+    // An extruder of the printer holds several hotends ready and changes between them.
+    bool has_nozzle_rack() const;
     // 1-based extruder of each filament
     std::vector<int> filament_map() const;
+    // Kind of hotend (value of NozzleVolumeType) that each filament is printed with: that of its nozzle, or on a rack
+    // with hotends of several kinds one that suits the filament.
+    std::vector<int> filament_volume_types() const;
+    // Throws Error("validation") if a filament on the plate goes to a nozzle that cannot print it, as Bambu Studio
+    // refuses to slice then.
+    void check_filament_nozzles() const;
+    // Gives the hotends of a printer with a nozzle rack the nozzle size of the selected printer preset and the
+    // number and kinds that the user chose (see RackChoice), and the single nozzles of such a printer the kind that
+    // the user chose for that size.
+    void fit_nozzle_rack();
+    // Kinds of hotend that the printer profile puts into the slots of an extruder at the selected nozzle size.
+    std::vector<Slic3r::NozzleVolumeType> default_slot_kinds(int extruder /* 0-based */) const;
+    // The hotends by kind that the rack of an extruder holds after the user's choices, at the selected nozzle size.
+    std::map<Slic3r::NozzleVolumeType, int> chosen_rack(int extruder /* 0-based */) const;
     // Makes the state of the bundle consistent after printer / filament changes.
     void after_printer_change();
+    // Selects another printer preset and takes the project (process, filaments, settings, objects) along.
+    void change_printer(const std::string &preset_name);
+    // The models of the profiles with what an app needs to offer them (see Engine::printer_models_json()).
+    json printer_models() const;
     void sync_filament_selection();
     void ensure_filament_count(size_t count);
     void recalc_flush_volumes();
@@ -127,14 +166,25 @@ struct Engine::Impl
     void select_process(const std::string &preset_name);
     void set_filaments(const json &filaments);
     void set_setting(const std::string &scope, const std::string &key, const std::string &value);
-    // The filament preset of the selected printer that corresponds to a preset / material of a project file.
-    std::string match_filament_preset(const std::string &project_preset, const std::string &type) const;
+    // Keeps a changed filament setting; a value equal to that of the preset is no change.
+    void set_filament_override(size_t filament, const std::string &key, const std::string &value);
+    // The filament preset of the selected printer that corresponds to a preset / material of a project file or of
+    // another printer. With a vendor, a material of the same kind from that vendor is preferred to others.
+    std::string match_filament_preset(const std::string &project_preset, const std::string &type, const std::string &vendor = std::string()) const;
     // Takes over the process preset and the model related settings of a project file.
     void apply_project_settings(const Slic3r::DynamicPrintConfig &config);
 
     // --- scene ---
     BedInfo                     bed() const;
     void                        update_volume_state();
+    // Every copy is inside the printable volume, where the nozzles of its filaments reach it, and clear of the places
+    // that the printer and the prime tower need. With `footprint_only` an object that is only too tall counts as
+    // fitting: no other place on the plate helps it.
+    bool                        layout_fits(bool footprint_only = false) const;
+    // Puts the objects back onto the plate after the printer has changed. A layout that still fits stays as it is.
+    void                        refit_objects();
+    // A new nozzle size: settings of the objects, their parts and height ranges that depend on it are dropped.
+    void                        drop_nozzle_bound_object_settings(const std::vector<Slic3r::ModelObject *> &objects);
     Slic3r::ModelObject        *object_at(int index) const;
     // Objects must not refer to filaments that do not exist (anymore).
     void                        clamp_object_filaments();
@@ -153,6 +203,8 @@ struct Engine::Impl
     json scene() const;
 
     // --- slicing ---
+    // The result of the last slice does not belong to the project anymore.
+    void invalidate_slice();
     void build_toolpaths();
     // Writes the .gcode.3mf and returns the filament usage that is recorded in it.
     json export_3mf(const std::string &output_path);
@@ -164,5 +216,7 @@ std::string            normalize_color(const std::string &color);
 json                   points_to_json(const Slic3r::Pointfs &pts);
 // "Bambu PLA Basic @BBL H2D" -> "Bambu PLA Basic"
 std::string            strip_vendor_suffix(const std::string &name);
+// The printer profiles name the build plates that a model cannot use by their key or by their English name.
+bool                   bed_type_supported(const Slic3r::VendorProfile::PrinterModel *model, const std::string &bed_type_key);
 
 } // namespace slicy

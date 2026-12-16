@@ -108,12 +108,48 @@ public:
 
     // --- presets -------------------------------------------------------------------------
     // Printers, compatible process and filament presets, bed types, nozzles and the current selection.
+    // "printers" holds the presets of the selected printer model, one per nozzle size; "printer_models" lists every
+    // printer model of the profiles with its presets (see printer_models_json()). Per extruder: "nozzle_type" (the
+    // kind of its hotends, "Hybrid" for a rack with several kinds), "nozzle_types" (the kinds that
+    // set_nozzle_volume_type() accepts), "nozzle_slots", "nozzle_count" and "nozzle_kinds" ({"Standard": 8, "TPU285": 1}).
     std::string catalog_json() const;
+    // JSON array with one entry per printer model of the profiles, in the order of the profiles:
+    // {"name": "Bambu Lab A1 mini", "model_id": "N1" (the id of the profiles), "series": "A1",
+    //  "model_ids": ["N1", ...] (every id that Bambu Studio's printer descriptions give for the model: the type that
+    //  the X1 models report, later revisions such as "O1D-V2", earlier ids such as "O1C" of the H2C),
+    //  "serial_prefixes": ["030"] (the first three characters of the serial numbers),
+    //  "nozzle_diameters": ["0.2", "0.4", ...], "default_nozzle": "0.4" (the size that the printers are delivered with),
+    //  "presets": [{"nozzle": "0.4", "name": "Bambu Lab A1 mini 0.4 nozzle"}, ...],
+    //  "nozzle_count": 1 | 2 (nozzles that filaments are assigned to),
+    //  "nozzle_slots": [1] | [1, 6] | [9] (hotends that each of them can hold ready: more than one is a nozzle rack),
+    //  "main_extruder": 1 | 2, "bed": {"width": 180, "depth": 180, "height": 180, "min": [0, 0]},
+    //  "structure": "corexy" | "i3", "bed_types": [keys], "default_bed_type": key}
+    std::string printer_models_json() const;
+    // Selects another printer preset. The project is taken along: the process preset of the same name (or else of the
+    // same layer height), for every filament the preset of the same material, the changed settings that still apply,
+    // the colours and the objects. Filaments of the main nozzle stay on the main nozzle. With another nozzle size the
+    // settings that depend on it (layer heights, line widths) are dropped from the process and from objects, parts
+    // and height ranges. Objects that are not on the new plate anymore, or not where their nozzles reach, are put
+    // back onto it (the layout is centred or, if that is not enough, arranged anew); what fits nowhere lies beside
+    // the plate, an object that is only too tall stays where it is. The result of the last slice is dropped.
     void select_printer(const std::string &preset_name);
     void select_process(const std::string &preset_name);
     void set_bed_type(const std::string &bed_type_key);
-    // Flow type of the hotend mounted on an extruder (1 = left, 2 = right): "Standard", "High Flow", ...
+    // Flow type of the hotend mounted on an extruder (1 = left, 2 = right), one of the catalog's "nozzle_types":
+    // "Standard", "High Flow", ... On an extruder with a nozzle rack all hotends of the rack are of this type;
+    // "Hybrid" gives such a rack the mix of kinds that the printer comes with again. A single nozzle keeps its type
+    // per nozzle size while the engine runs.
     void set_nozzle_volume_type(int extruder, const std::string &volume_type_key);
+    // Number of hotends that an extruder with a nozzle rack has at hand (1 .. its number of slots). The slicer
+    // spreads the filaments of that extruder over them. Without a call the rack counts as full. The rack keeps its
+    // mix of kinds: fewer hotends are taken from the kind that there are most of, more come back as the full rack
+    // has them; the current number changes nothing. The engine remembers number and kinds per printer model while
+    // it runs; with another nozzle size of that model the hotends are of that size. A kind that is not made in that
+    // size becomes standard: one chosen with set_nozzle_volume_type() stays so, the printer's own mix comes back at
+    // a size where it is made.
+    // Where the rack belongs to the only extruder (H3C, P3C) the number does not change the result: the slicer does
+    // not limit the hotends of such a rack.
+    void set_nozzle_count(int extruder, int count);
     // JSON array of {"preset": name, "color": "#RRGGBB", "extruder": 1|2}. The array defines the
     // project filaments (filament 1 is the first entry). "extruder" selects the nozzle that prints
     // the filament on dual nozzle printers (1 = left, 2 = right).
@@ -140,7 +176,10 @@ public:
     //   "scale":         uniform scale factor for plain geometry files (unit conversion)
     //   "use_filaments": take over the filament list (colours, materials) of a project file (default true)
     //   "use_settings":  take over the model related process settings of a project file (default true)
-    // Filaments and settings are only taken over when the plate is empty.
+    // Filaments and settings are only taken over when the plate is empty. The objects of a project keep their layout
+    // where it suits the selected printer (on the plate, where their nozzles reach, clear of the places the printer
+    // needs for itself), otherwise they are arranged anew. Objects of a project for another nozzle size lose their own
+    // layer heights and line widths.
     std::string import_pending(const std::string &options_json = "{}");
     void        discard_pending();
     // open_file() + import_pending()
@@ -170,8 +209,11 @@ public:
     // --- slicing -------------------------------------------------------------------------
     // Slices the plate and writes a printer-ready .gcode.3mf to output_path.
     // Returns a JSON summary (time, filament usage, warnings, errors ...). "printable" is false
-    // if the result must not be sent to the printer ("errors" says why). Throws slicy::Error on
-    // failure; its code() is "canceled" if cancel() was called.
+    // if the result must not be sent to the printer ("errors" says why). "warning_details" holds the
+    // warnings again as {"text", "key", "code"} with the slicer's key and the error code of the print
+    // file where there is one. Throws slicy::Error on failure; its code() is "canceled" if cancel()
+    // was called, "validation" for what Bambu Studio refuses as well (e.g. a filament that no hotend
+    // of its nozzle can print).
     std::string slice(const std::string &output_path, const ProgressFn &progress);
     // May be called from any thread while slice() is running.
     void cancel();

@@ -65,8 +65,9 @@ void collect_step_warnings(const Print &print, std::vector<std::string> &out)
 
 // Texts for the checks that the G-code generator runs on its own output. Bambu Studio shows them
 // in the preview; the wording (and with it the translation) is taken from there.
+// `codes` receives per text the key of a warning and the error code that the print file carries for it.
 void collect_result_messages(const GCodeProcessorResult &result, int extruder_count, std::vector<std::string> &errors,
-                             std::vector<std::string> &warnings)
+                             std::vector<std::string> &warnings, std::map<std::string, std::pair<std::string, std::string>> &codes)
 {
     const int code = result.gcode_check_result.error_code;
 
@@ -130,18 +131,22 @@ void collect_result_messages(const GCodeProcessorResult &result, int extruder_co
     }
 
     for (const GCodeProcessorResult::SliceWarning &warning : result.warnings) {
+        std::string text;
         if (warning.msg == NOZZLE_HRC_CHECKER)
-            add_unique(warnings, translate("The nozzle hardness required by the filament is higher than the default nozzle hardness of the printer. Please replace the "
-                                           "hardened nozzle or filament, otherwise, the nozzle will be attrited or damaged."));
+            text = translate("The nozzle hardness required by the filament is higher than the default nozzle hardness of the printer. Please replace the "
+                             "hardened nozzle or filament, otherwise, the nozzle will be attrited or damaged.");
         else if (warning.msg == NOT_SUPPORT_TRADITIONAL_TIMELAPSE)
-            add_unique(warnings, translate("Enabling instant timelapse photography may cause surface imperfections. It is recommended to change to smooth mode."));
+            text = translate("Enabling instant timelapse photography may cause surface imperfections. It is recommended to change to smooth mode.");
         else if (warning.msg == SMOOTH_TIMELAPSE_WITHOUT_PRIME_TOWER)
-            add_unique(warnings, translate("Smooth mode for timelapse is enabled, but the prime tower is off, which may cause print defects. Please enable the prime "
-                                           "tower, re-slice and print again."));
+            text = translate("Smooth mode for timelapse is enabled, but the prime tower is off, which may cause print defects. Please enable the prime "
+                             "tower, re-slice and print again.");
         else if (warning.msg == NOT_GENERATE_TIMELAPSE)
             continue; // informational only
         else
-            add_unique(warnings, warning.msg);
+            text = warning.msg;
+        add_unique(warnings, text);
+        // the first code of a warning is the current one; the engine adds older ones for older firmware
+        codes.emplace(text, std::make_pair(warning.msg, warning.error_code));
     }
 }
 
@@ -384,7 +389,7 @@ json Engine::Impl::export_3mf(const std::string &output_path)
 
     plate->plate_index   = 0;
     plate->filament_maps = filament_map();
-    if (extruder_count() > 1) {
+    if (extruder_count() > 1 || has_nozzle_rack()) {
         // The nozzle of every filament is fixed by the app (see build_print_config()).
         plate->config.set_key_value("filament_map_mode", new ConfigOptionEnum<FilamentMapMode>(fmmManual));
         plate->config.set_key_value("filament_map", new ConfigOptionInts(plate->filament_maps));
@@ -492,6 +497,19 @@ json Engine::Impl::export_3mf(const std::string &output_path)
 // slicing
 // ---------------------------------------------------------------------------------------
 
+void Engine::Impl::invalidate_slice()
+{
+    toolpaths.clear();
+    gcode_result.reset();
+    {
+        // The slicer starts anew as well: nothing of what it has kept fits another printer.
+        std::lock_guard<std::mutex> lock(print_mutex);
+        print.reset();
+    }
+    boost::system::error_code ec;
+    fs::remove(fs::path(tmp_dir) / "plate_1.gcode", ec);
+}
+
 std::string Engine::slice(const std::string &output_path, const ProgressFn &progress)
 {
     p->require_init();
@@ -522,6 +540,7 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
         if (printable == 0)
             throw Error("The plate is empty.", "empty_plate");
     }
+    d.check_filament_nozzles();
 
     d.place_wipe_tower();
     const DynamicPrintConfig config = d.build_print_config();
@@ -613,8 +632,9 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     // --- results ---
     report(ENGINE_PROGRESS_SHARE + 1, translate("Generating G-code"));
     collect_step_warnings(print, warnings);
-    std::vector<std::string> errors;
-    collect_result_messages(d.gcode_result, d.extruder_count(), errors, warnings);
+    std::vector<std::string>                                     errors;
+    std::map<std::string, std::pair<std::string, std::string>> warning_codes;
+    collect_result_messages(d.gcode_result, d.extruder_count(), errors, warnings, warning_codes);
 
     d.build_toolpaths();
     // The raw move list is by far the largest part of the result; only the compact copy is kept.
@@ -671,9 +691,22 @@ std::string Engine::slice(const std::string &output_path, const ProgressFn &prog
     }
 
     out["warnings"]         = warnings;
+    {
+        // the same warnings with what identifies them independently of the language, where the engine has that
+        json details = json::array();
+        for (const std::string &text : warnings) {
+            const auto code = warning_codes.find(text);
+            details.push_back({{"text", text},
+                               {"key", code != warning_codes.end() ? code->second.first : std::string()},
+                               {"code", code != warning_codes.end() ? code->second.second : std::string()}});
+        }
+        out["warning_details"] = std::move(details);
+    }
     out["errors"]           = errors;
     out["printable"]        = errors.empty();
     out["bed_type"]         = bed_type_to_gcode_string(print.config().curr_bed_type.value);
+    out["printer"]          = d.bundle->printers.get_selected_preset_name();
+    out["printer_model"]    = d.printer_config().opt_string("printer_model");
     out["printer_model_id"] = d.bundle->printers.get_edited_preset().get_printer_type(d.bundle.get());
     out["support_used"]     = print.is_support_used();
     out["wipe_tower"]       = print.has_wipe_tower();

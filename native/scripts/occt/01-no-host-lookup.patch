@@ -1,0 +1,60 @@
+diff --git a/src/OSD/OSD_Host.cxx b/src/OSD/OSD_Host.cxx
+index 1547be3..5681a53 100644
+--- a/src/OSD/OSD_Host.cxx
++++ b/src/OSD/OSD_Host.cxx
+@@ -26,7 +26,6 @@ const OSD_WhoAmI Iam = OSD_WHost;
+ #include <errno.h>
+ 
+ #include <sys/utsname.h> // For 'uname'
+-#include <netdb.h>       // This is for 'gethostbyname'
+ #include <unistd.h>
+ #include <stdio.h>
+ 
+@@ -84,15 +83,9 @@ struct utsname info;
+ // =========================================================================
+ 
+ TCollection_AsciiString OSD_Host::HostName(){
+-TCollection_AsciiString result;
+-char value[65];
+-int status;
+-
+-status = gethostname(value, 64);
+-if (status == -1) myError.SetValue(errno, Iam, "Host Name");
+-
+- result = value;
+- return(result);
++ // Slicy: the machine is not asked for its name (gethostname), see InternetAddress().
++ // The only caller left is UTL::LocalHost(), which nothing in OCCT calls.
++ return TCollection_AsciiString("localhost");
+ }
+ 
+ 
+@@ -117,24 +110,10 @@ Standard_Integer OSD_Host::AvailableMemory(){
+ // =========================================================================
+ 
+ TCollection_AsciiString OSD_Host::InternetAddress(){
+- struct hostent internet_address;
+- int a,b,c,d;
+- char buffer[16];
+- TCollection_AsciiString result,host;
+-
+- host = HostName();
+- memcpy(&internet_address,
+-        gethostbyname(host.ToCString()),
+-        sizeof(struct hostent));
+-
+- // Gets each bytes into integers
+- a = (unsigned char)internet_address.h_addr_list[0][0];
+- b = (unsigned char)internet_address.h_addr_list[0][1];
+- c = (unsigned char)internet_address.h_addr_list[0][2];
+- d = (unsigned char)internet_address.h_addr_list[0][3];
+- sprintf(buffer,"%d.%d.%d.%d",a,b,c,d);
+- result = buffer;
+- return(result);
++ // Slicy: no name service lookup (gethostbyname). The engine this library is linked into
++ // must not refer to any network function. The only caller, the STEP writer, copes with
++ // an empty address.
++ return TCollection_AsciiString();
+ }
+ 
+ // =========================================================================

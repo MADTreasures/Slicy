@@ -4,7 +4,8 @@
 #   native/scripts/build-android.sh [abi]        (default abi: arm64-v8a)
 #
 # Requires native/scripts/fetch-sources.sh and native/scripts/build-android-deps.sh to
-# have been run before. Environment variables are the same as for build-android-deps.sh.
+# have been run before. Environment variables are the same as for build-android-deps.sh;
+# SLICY_BUILD_DIR selects the build directory (default $SLICY_WORK_DIR/build/android-<abi>).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +17,7 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/28.2.13676358}"
 
 PREFIX="$WORK/android/$ABI/prefix"
-BUILD="$WORK/build/android-$ABI"
+BUILD="${SLICY_BUILD_DIR:-$WORK/build/android-$ABI}"
 OUT="$ROOT/../app/src/main/jniLibs/$ABI"
 
 if [ ! -f "$PREFIX/.stamps/cgal" ]; then
@@ -38,6 +39,7 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
     -DCMAKE_C_FLAGS=-g0 \
     -DCMAKE_CXX_FLAGS=-g0 \
     -DCMAKE_FIND_ROOT_PATH="$PREFIX" \
+    -DSLICY_BBS_DIR="$WORK/src/BambuStudio" \
     -DSLICY_STATIC_DEPS=ON \
     -DZLIB_USE_STATIC_LIBS=ON \
     "${LAUNCHER[@]}"

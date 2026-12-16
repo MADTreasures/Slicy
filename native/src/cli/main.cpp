@@ -6,6 +6,7 @@
 //   slicy_cli --resources <dir> --data <dir> add cube.stl arrange slice out.gcode.3mf
 #include "slicy_core.hpp"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -28,10 +29,12 @@ void usage()
         "commands (executed in order):\n"
         "  version                          engine version\n"
         "  catalog                          printers, presets, bed types (JSON)\n"
+        "  models                           printer models of the profiles (JSON)\n"
         "  printer <preset>                 select the printer preset\n"
         "  process <preset>                 select the process preset\n"
         "  bed <key>                        select the bed type\n"
         "  nozzle <extruder> <type>         flow type of a hotend (Standard, High Flow ...)\n"
+        "  nozzles <extruder> <count>       hotends that a nozzle rack has at hand\n"
         "  filaments <json>                 [{\"preset\":..,\"color\":..,\"extruder\":..}, ...]\n"
         "  describe <scope> <key,key,...>   setting definitions and values (JSON)\n"
         "  set <scope> <key> <value>        change a setting\n"
@@ -172,6 +175,8 @@ int main(int argc, char **argv)
                 std::printf("%s\n", engine.localize(args.next("text")).c_str());
             } else if (cmd == "catalog") {
                 std::printf("%s\n", engine.catalog_json().c_str());
+            } else if (cmd == "models") {
+                std::printf("%s\n", engine.printer_models_json().c_str());
             } else if (cmd == "printer") {
                 engine.select_printer(args.next("preset"));
             } else if (cmd == "process") {
@@ -181,6 +186,9 @@ int main(int argc, char **argv)
             } else if (cmd == "nozzle") {
                 const int extruder = args.next_int("extruder");
                 engine.set_nozzle_volume_type(extruder, args.next("type"));
+            } else if (cmd == "nozzles") {
+                const int extruder = args.next_int("extruder");
+                engine.set_nozzle_count(extruder, args.next_int("count"));
             } else if (cmd == "filaments") {
                 engine.set_filaments(args.next("json"));
             } else if (cmd == "describe") {
@@ -268,10 +276,28 @@ int main(int argc, char **argv)
                         max_v[k] = std::max(max_v[k], double(tp.positions[i + k]));
                     }
                 std::printf("{\"vertices\":%zu,\"indices\":%zu,\"strips\":%zu,\"layers\":%zu,\"first_z\":%.3f,\"last_z\":%.3f,"
-                            "\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f],\"bytes\":%zu}\n",
+                            "\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f],\"bytes\":%zu,\"roles\":[",
                             tp.positions.size() / 3, tp.indices.size(), strips, tp.layer_z.size(), tp.layer_z.empty() ? 0. : double(tp.layer_z.front()),
                             tp.layer_z.empty() ? 0. : double(tp.layer_z.back()), min_v[0], min_v[1], min_v[2], max_v[0], max_v[1], max_v[2],
                             tp.positions.size() * 4 + tp.roles.size() + tp.filaments.size() + tp.indices.size() * 4);
+                // the extent of every kind of extrusion (the ids are those of "roles" in the slice summary)
+                std::map<int, std::pair<std::array<double, 3>, std::array<double, 3>>> extents;
+                for (size_t v = 0; v < tp.roles.size() && 3 * v + 2 < tp.positions.size(); ++v) {
+                    auto it = extents.find(tp.roles[v]);
+                    if (it == extents.end())
+                        it = extents.emplace(int(tp.roles[v]), std::make_pair(std::array<double, 3>{{1e30, 1e30, 1e30}}, std::array<double, 3>{{-1e30, -1e30, -1e30}})).first;
+                    for (size_t k = 0; k < 3; ++k) {
+                        it->second.first[k]  = std::min(it->second.first[k], double(tp.positions[3 * v + k]));
+                        it->second.second[k] = std::max(it->second.second[k], double(tp.positions[3 * v + k]));
+                    }
+                }
+                bool first_role = true;
+                for (const auto &[role, extent] : extents) {
+                    std::printf("%s{\"id\":%d,\"min\":[%.3f,%.3f,%.3f],\"max\":[%.3f,%.3f,%.3f]}", first_role ? "" : ",", role, extent.first[0],
+                                extent.first[1], extent.first[2], extent.second[0], extent.second[1], extent.second[2]);
+                    first_role = false;
+                }
+                std::printf("]}\n");
             } else {
                 throw slicy::Error("unknown command: " + cmd, "usage");
             }

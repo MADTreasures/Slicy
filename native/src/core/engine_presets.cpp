@@ -5,12 +5,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
+#include <boost/format.hpp>
 #include <boost/log/trivial.hpp>
 
 #include "libslic3r/FlushVolCalc.hpp"
+#include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r_version.h"
 
@@ -63,8 +66,24 @@ std::string strip_vendor_suffix(const std::string &name)
     return pos == std::string::npos ? name : name.substr(0, pos);
 }
 
+bool bed_type_supported(const VendorProfile::PrinterModel *model, const std::string &bed_type_key)
+{
+    if (model == nullptr)
+        return true;
+    const std::vector<std::string> &excluded = model->not_support_bed_types;
+    if (std::find(excluded.begin(), excluded.end(), bed_type_key) != excluded.end())
+        return false;
+    const ConfigOptionDef *def = print_config_def.get("curr_bed_type");
+    if (def != nullptr)
+        for (size_t i = 0; i < def->enum_values.size() && i < def->enum_labels.size(); ++i)
+            if (def->enum_values[i] == bed_type_key)
+                return std::find(excluded.begin(), excluded.end(), def->enum_labels[i]) == excluded.end();
+    return true;
+}
+
 namespace {
 
+// The printer that is selected until the app chooses one.
 const char *const DEFAULT_PRINTER = "Bambu Lab H2D 0.4 nozzle";
 
 // Distinct default colours for filaments that are added automatically.
@@ -158,6 +177,112 @@ NozzleVolumeType nozzle_volume_type_of(const DynamicPrintConfig &project, int ex
     if (opt != nullptr && extruder >= 1 && size_t(extruder) <= opt->values.size())
         return NozzleVolumeType(opt->values[extruder - 1]);
     return nvtStandard;
+}
+
+double first_nozzle_diameter(const DynamicPrintConfig &printer)
+{
+    const auto *opt = printer.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+    return (opt != nullptr && !opt->values.empty()) ? opt->values.front() : 0.4;
+}
+
+// Number of hotends that every extruder of a printer profile can hold ready (more than one: a nozzle rack).
+std::vector<int> nozzle_slots_of(const DynamicPrintConfig &printer)
+{
+    const auto  *diameters = printer.option<ConfigOptionFloatsNullable>("nozzle_diameter");
+    const auto  *slots     = printer.option<ConfigOptionIntsNullable>("extruder_max_nozzle_count");
+    const size_t extruders = diameters != nullptr ? std::max<size_t>(1, diameters->values.size()) : 1;
+    std::vector<int> out(extruders, 1);
+    for (size_t e = 0; e < extruders; ++e)
+        if (slots != nullptr && e < slots->values.size() && !slots->is_nil(e) && slots->values[e] > 0)
+            out[e] = slots->values[e];
+    return out;
+}
+
+// Process settings that are bound to the size of the nozzle. They are not taken along to another nozzle size.
+bool bound_to_nozzle_size(const std::string &key)
+{
+    return key == "layer_height" || key == "initial_layer_print_height" || boost::ends_with(key, "line_width");
+}
+
+// Drops the settings of an object, part or height range that are bound to the size of the nozzle.
+void drop_nozzle_bound(ModelConfig &config, const std::string &keep = std::string())
+{
+    for (const std::string &key : config.keys())
+        if (key != keep && bound_to_nozzle_size(key))
+            config.erase(key);
+}
+
+// The kinds of hotend ("Direct Drive Standard", ...) that a filament preset has settings for.
+std::vector<std::string> extruder_variants_of(const Preset &filament)
+{
+    if (const auto *opt = filament.config.option<ConfigOptionStrings>("filament_extruder_variant"); opt != nullptr && !opt->values.empty())
+        return opt->values;
+    return {"Direct Drive Standard"};
+}
+
+std::string nozzle_kind_name(NozzleVolumeType type)
+{
+    const auto &names = ConfigOptionEnum<NozzleVolumeType>::get_enum_names();
+    return int(type) >= 0 && size_t(type) < names.size() ? names[size_t(type)] : std::string("Standard");
+}
+
+// One hotend less in a rack: it goes from the kind that there are most of; of two kinds with as many, the
+// standard one stays.
+void remove_one_hotend(std::map<NozzleVolumeType, int> &counts)
+{
+    std::optional<NozzleVolumeType> pick;
+    int                             most = 0;
+    for (const auto &[type, count] : counts)
+        if (count > most || (count == most && count > 0 && pick == nvtStandard)) {
+            most = count;
+            pick = type;
+        }
+    if (pick && --counts[*pick] <= 0)
+        counts.erase(*pick);
+}
+
+// What makes a filament preset the same material on another printer.
+struct FilamentIdentity
+{
+    std::string alias, type, vendor, id;
+};
+
+FilamentIdentity filament_identity(const PresetCollection &filaments, const std::string &name)
+{
+    FilamentIdentity out;
+    const Preset    *preset = filaments.find_preset(name, false);
+    if (preset == nullptr)
+        return out;
+    out.alias = preset->alias.empty() ? strip_vendor_suffix(preset->name) : preset->alias;
+    out.id    = preset->filament_id;
+    if (const auto *opt = preset->config.option<ConfigOptionStrings>("filament_type"); opt != nullptr && !opt->values.empty())
+        out.type = opt->values.front();
+    if (const auto *opt = preset->config.option<ConfigOptionStrings>("filament_vendor"); opt != nullptr && !opt->values.empty())
+        out.vendor = opt->values.front();
+    return out;
+}
+
+// The nozzle of the new printer that takes over the filaments of a nozzle of the previous printer: the main nozzle
+// stays the main nozzle, a second nozzle stays the second one.
+int carried_extruder(int old_extruder, int old_main, int old_count, int new_main, int new_count)
+{
+    if (new_count <= 1)
+        return 1;
+    if (old_count <= 1 || old_extruder == old_main)
+        return new_main;
+    const int same = std::clamp(old_extruder, 1, new_count);
+    return same != new_main ? same : (new_main == 1 ? 2 : 1);
+}
+
+// "Bambu Lab H2D Pro" -> "H2", "Bambu Lab A1 mini" -> "A1": the generation that a model belongs to.
+std::string series_of(const std::string &model_name)
+{
+    std::string name = model_name;
+    if (boost::starts_with(name, "Bambu Lab "))
+        name = name.substr(10);
+    if (name.size() >= 2 && std::isupper(static_cast<unsigned char>(name[0])) && std::isdigit(static_cast<unsigned char>(name[1])))
+        return name.substr(0, 2);
+    return name.substr(0, name.find(' '));
 }
 
 ExtruderType extruder_type_of(const DynamicPrintConfig &printer, int extruder /* 1-based */)
@@ -329,6 +454,34 @@ void Engine::initialize(const InitOptions &options)
     }
 
     PresetBundle &bundle = *p->bundle;
+    // The engine keeps the models of a vendor in no particular order; the list of the profiles has one.
+    p->model_order.clear();
+    for (const auto &vendor : bundle.vendors) {
+        try {
+            std::ifstream in((resources / "profiles" / (vendor.first + ".json")).string());
+            const json    index = json::parse(in);
+            for (const json &entry : index.at("machine_model_list"))
+                p->model_order.push_back(entry.value("name", std::string()));
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "Cannot read the list of printer models of " << vendor.first << ": " << e.what();
+        }
+    }
+    // What printers of each model call themselves, besides the id of the profiles (bundle-resources.py).
+    p->model_ids.clear();
+    p->serial_prefixes.clear();
+    if (const fs::path ids = resources / "printer_ids.json"; fs::exists(ids)) {
+        try {
+            std::ifstream in(ids.string());
+            const json    table = json::parse(in);
+            for (const auto &[model, entry] : table.items()) {
+                p->model_ids[model]       = entry.value("model_ids", std::vector<std::string>());
+                p->serial_prefixes[model] = entry.value("serial_prefixes", std::vector<std::string>());
+            }
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "Cannot read " << ids.string() << ": " << e.what();
+        }
+    }
+
     // All system filaments can be chosen, not only the handful Bambu Studio pre-selects.
     for (Preset &filament : bundle.filaments)
         if (filament.is_system) {
@@ -395,6 +548,91 @@ std::vector<int> Engine::Impl::filament_map() const
     return maps;
 }
 
+bool Engine::Impl::has_nozzle_rack() const
+{
+    const NozzleInventory &inventory = bundle->nozzle_inventory;
+    for (int extruder = 0; extruder < inventory.extruder_count(); ++extruder)
+        if (inventory.slots(extruder).size() > 1)
+            return true;
+    return false;
+}
+
+std::vector<int> Engine::Impl::filament_volume_types() const
+{
+    const NozzleInventory &inventory = bundle->nozzle_inventory;
+    const std::vector<int> maps      = filament_map();
+    std::vector<int>       out;
+    out.reserve(maps.size());
+    for (size_t i = 0; i < maps.size(); ++i) {
+        NozzleVolumeType type = inventory.volume_type(maps[i] - 1);
+        if (type == nvtHybrid) {
+            // A rack with hotends of several kinds: one that the filament can go through (a 2.85 mm filament only
+            // through the hotend made for it, and no other filament through that one), a standard one if possible,
+            // else the kind that there is most of. The slicer holds the filament to that kind.
+            const std::map<NozzleVolumeType, int> counts = inventory.counts(maps[i] - 1);
+            const Preset *preset   = i < bundle->filament_presets.size() ? bundle->filaments.find_preset(bundle->filament_presets[i], false) : nullptr;
+            const auto    variants = preset != nullptr ? extruder_variants_of(*preset) : std::vector<std::string>{"Direct Drive Standard"};
+            const bool    complete = preset != nullptr && bundle->filaments.is_bbl_brand_filament(*preset);
+            auto pick = [&](bool suitable_only) {
+                std::optional<NozzleVolumeType> best;
+                int                             most = 0;
+                for (const auto &[kind, count] : counts) {
+                    if (count <= 0 || kind == nvtHybrid || (suitable_only && !is_nozzle_printable_for_filament(kind, variants, complete)))
+                        continue;
+                    if (kind == nvtStandard)
+                        return std::optional<NozzleVolumeType>(kind);
+                    if (count > most) {
+                        most = count;
+                        best = kind;
+                    }
+                }
+                return best;
+            };
+            // (with no suitable kind check_filament_nozzles() stops the slice)
+            type = pick(true).value_or(pick(false).value_or(nvtStandard));
+        }
+        out.push_back(int(type));
+    }
+    return out;
+}
+
+void Engine::Impl::check_filament_nozzles() const
+{
+    const std::set<int> used = used_filaments();
+    if (used.empty())
+        return;
+    const std::vector<int> maps      = filament_map();
+    const std::vector<int> kinds     = filament_volume_types();
+    const int              extruders = extruder_count();
+    auto fail = [](const std::string &nozzle, const std::string &filament) {
+        std::string text = translate("The %s nozzle can not print %s.");
+        try {
+            text = (boost::format(text) % nozzle % filament).str();
+        } catch (const std::exception &) {
+            text = "The " + nozzle + " nozzle can not print " + filament + ".";
+        }
+        throw Error(text, "validation");
+    };
+    for (int id : used) {
+        const size_t i = size_t(id) - 1;
+        if (i >= bundle->filament_presets.size() || i >= maps.size() || i >= kinds.size())
+            continue;
+        const Preset *preset = bundle->filaments.find_preset(bundle->filament_presets[i], false);
+        if (preset == nullptr)
+            continue;
+        const std::string name = preset->alias.empty() ? strip_vendor_suffix(preset->name) : preset->alias;
+        // Some materials may only go through one nozzle of two (bit 0: left, bit 1: right).
+        if (extruders > 1)
+            if (const auto *opt = preset->config.option<ConfigOptionInts>("filament_printable"); opt != nullptr && !opt->values.empty() &&
+                                                                                                    ((opt->values.front() >> (maps[i] - 1)) & 1) == 0)
+                fail(translate(maps[i] == 1 ? "left" : "right"), name);
+        // The material needs settings for the kind of hotend that prints it.
+        const NozzleVolumeType kind = NozzleVolumeType(kinds[i]);
+        if (!is_nozzle_printable_for_filament(kind, extruder_variants_of(*preset), bundle->filaments.is_bbl_brand_filament(*preset)))
+            fail(translate(nozzle_kind_name(kind)), name);
+    }
+}
+
 std::string Engine::Impl::default_filament_name() const
 {
     // Preferred: the first default filament profile of the printer, if compatible.
@@ -425,10 +663,100 @@ void Engine::Impl::sync_filament_selection()
         m = std::clamp(m, 1, extruders);
 }
 
+void Engine::Impl::fit_nozzle_rack()
+{
+    if (!has_nozzle_rack())
+        return;
+    // The engine lets a rack keep the hotends that were put into it when the nozzle size of the printer changes,
+    // and then finds none to print with; it also keeps one kind for a single nozzle of such a printer across all
+    // sizes. Here a printer has one nozzle size at a time: a rack holds hotends of that size, as many and of the
+    // kinds that the user chose, and a single nozzle has the kind that the user chose for this size, or else the
+    // printer's default, as on printers without a rack.
+    NozzleInventory  &inventory = bundle->nozzle_inventory;
+    const std::string diameter  = format_diameter_to_str(string_to_double_decimal_point(printer_config().opt_string("printer_variant")));
+    RackChoice       &choice    = rack_choices[printer_config().opt_string("printer_model")];
+    for (int extruder = 0; extruder < inventory.extruder_count(); ++extruder) {
+        const ExtruderSlots &current = inventory.slots(extruder);
+        ExtruderSlots        slots;
+        if (current.size() > 1) {
+            if (auto kind = choice.rack_kind.find(extruder); kind != choice.rack_kind.end() && !nozzle_variant_exists(diameter, kind->second))
+                kind->second = nvtStandard; // not made in this size: the rack holds standard hotends now, and keeps them
+            std::map<NozzleVolumeType, int> counts = chosen_rack(extruder);
+            // First every hotend into a slot that the printer profile has for its kind (the TPU285 hotend of the H3C
+            // has its own place), then the others into the free slots from the front.
+            const std::vector<NozzleVolumeType> defaults = default_slot_kinds(extruder);
+            slots.resize(defaults.size());
+            for (size_t slot = 0; slot < defaults.size(); ++slot)
+                if (auto it = counts.find(defaults[slot]); it != counts.end() && it->second > 0) {
+                    slots[slot] = {diameter, defaults[slot], NozzleSlotStatus::Normal};
+                    --it->second;
+                }
+            size_t next = 0;
+            for (auto &[kind, count] : counts)
+                for (; count > 0; --count) {
+                    while (next < slots.size() && !slots[next].empty())
+                        ++next;
+                    if (next == slots.size())
+                        break;
+                    slots[next] = {diameter, kind, NozzleSlotStatus::Normal};
+                }
+        } else {
+            const auto       chosen = choice.single_kind.find({diameter, extruder});
+            NozzleVolumeType kind   = chosen != choice.single_kind.end() ? chosen->second : get_default_nozzle_volume_type(printer_config(), extruder, 0);
+            if (!nozzle_variant_exists(diameter, kind))
+                kind = nvtStandard;
+            slots.push_back({diameter, kind, NozzleSlotStatus::Normal});
+        }
+        // Only a change is written: what the profile gives by itself stays the profile's.
+        bool same = slots.size() == current.size();
+        for (size_t i = 0; same && i < slots.size(); ++i)
+            same = slots[i].empty() ? current[i].empty() :
+                                      !current[i].empty() && slots[i].diameter == current[i].diameter && slots[i].volume_type == current[i].volume_type;
+        if (!same)
+            inventory.user_set_slots(extruder, std::move(slots));
+    }
+}
+
+std::vector<NozzleVolumeType> Engine::Impl::default_slot_kinds(int extruder) const
+{
+    std::vector<NozzleVolumeType> kinds;
+    const size_t slots = std::max<size_t>(1, bundle->nozzle_inventory.slots(extruder).size());
+    for (size_t slot = 0; slot < slots; ++slot)
+        kinds.push_back(get_default_nozzle_volume_type(printer_config(), extruder, int(slot)));
+    return kinds;
+}
+
+std::map<NozzleVolumeType, int> Engine::Impl::chosen_rack(int extruder) const
+{
+    const std::string                   diameter = format_diameter_to_str(string_to_double_decimal_point(printer_config().opt_string("printer_variant")));
+    const std::vector<NozzleVolumeType> defaults = default_slot_kinds(extruder);
+    const int                           slots    = int(defaults.size());
+    auto made = [&diameter](NozzleVolumeType kind) { return nozzle_variant_exists(diameter, kind) ? kind : nvtStandard; };
+    // the full rack: all of the kind that the user chose, or else as the printer comes
+    std::map<NozzleVolumeType, int> full;
+    int                             count  = slots;
+    const auto                      choice = rack_choices.find(printer_config().opt_string("printer_model"));
+    if (choice != rack_choices.end()) {
+        if (const auto kind = choice->second.rack_kind.find(extruder); kind != choice->second.rack_kind.end())
+            full[made(kind->second)] = slots;
+        if (const auto number = choice->second.rack_count.find(extruder); number != choice->second.rack_count.end())
+            count = std::clamp(number->second, 1, slots);
+    }
+    if (full.empty())
+        for (NozzleVolumeType kind : defaults)
+            ++full[made(kind)];
+    // fewer hotends at hand: those of the kind that there are most of go first, so a single special one stays
+    std::map<NozzleVolumeType, int> counts = full;
+    for (int total = slots; total > count; --total)
+        remove_one_hotend(counts);
+    return counts;
+}
+
 void Engine::Impl::after_printer_change()
 {
     bundle->update_compatible(PresetSelectCompatibleType::Always);
     bundle->on_extruders_count_changed(bundle->get_printer_extruder_count(), true);
+    fit_nozzle_rack();
     sync_filament_selection();
 
     // Bed type: keep the current one if the printer supports it, otherwise use the printer's default.
@@ -436,7 +764,7 @@ void Engine::Impl::after_printer_change()
     if (const VendorProfile::PrinterModel *pm = PresetUtils::system_printer_model(printer)) {
         auto       *bed_opt = project_config().option<ConfigOptionEnum<BedType>>("curr_bed_type", true);
         std::string current = bed_opt->serialize();
-        const bool  unsupported = std::find(pm->not_support_bed_types.begin(), pm->not_support_bed_types.end(), current) != pm->not_support_bed_types.end();
+        const bool  unsupported = !bed_type_supported(pm, current);
         if ((unsupported || bed_opt->value == btDefault) && !pm->default_bed_type.empty()) {
             try {
                 bed_opt->deserialize(pm->default_bed_type, false);
@@ -525,11 +853,13 @@ void Engine::Impl::recalc_flush_volumes()
 DynamicPrintConfig Engine::Impl::build_print_config() const
 {
     DynamicPrintConfig config;
-    if (extruder_count() > 1) {
-        std::vector<int> maps    = filament_map();
-        std::vector<int> volumes = bundle->get_default_nozzle_volume_types_for_filaments(maps);
+    if (extruder_count() > 1 || has_nozzle_rack()) {
+        // Several nozzles: the slicer has to know which one prints which filament, and with which kind of hotend.
+        const std::vector<int> maps    = filament_map();
+        const std::vector<int> volumes = filament_volume_types();
         config = bundle->full_config(false, maps, volumes);
-        // The app always tells the slicer which nozzle prints which filament.
+        // The app always tells the slicer which nozzle prints which filament. The hotends of a rack are
+        // distributed by the slicer among the filaments of their extruder.
         config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = fmmManual;
     } else {
         config = bundle->full_config(false);
@@ -541,9 +871,9 @@ DynamicPrintConfig Engine::Impl::build_print_config() const
 DynamicPrintConfig Engine::Impl::build_flat_config() const
 {
     DynamicPrintConfig config;
-    if (extruder_count() > 1) {
-        std::vector<int> maps    = filament_map();
-        std::vector<int> volumes = bundle->get_default_nozzle_volume_types_for_filaments(maps);
+    if (extruder_count() > 1 || has_nozzle_rack()) {
+        const std::vector<int> maps    = filament_map();
+        const std::vector<int> volumes = filament_volume_types();
         config = bundle->full_config(true, maps, volumes);
     } else {
         config = bundle->full_config(true);
@@ -600,8 +930,99 @@ void Engine::select_printer(const std::string &preset_name)
         throw Error("Unknown printer profile: " + preset_name);
     if (bundle.printers.get_selected_preset_name() == preset->name)
         return;
+    p->change_printer(preset->name);
+}
+
+void Engine::Impl::change_printer(const std::string &preset_name)
+{
+    PresetBundle &bundle = *this->bundle;
+
+    // What the project consists of on the printer that is left.
+    const int              old_count  = std::max(1, extruder_count());
+    const int              old_main   = main_extruder();
+    const std::vector<int> old_maps   = filament_map();
+    const double           old_nozzle = first_nozzle_diameter(printer_config());
+    std::vector<FilamentIdentity> materials;
+    for (const std::string &name : bundle.filament_presets)
+        materials.push_back(filament_identity(bundle.filaments, name));
+    const std::vector<std::map<std::string, std::string>> old_overrides = filament_overrides;
+    std::vector<std::pair<std::string, std::string>>      process_changes;
+    {
+        const DynamicPrintConfig &edited = process_config();
+        for (const std::string &key : edited.diff(bundle.prints.get_selected_preset().config))
+            if (const ConfigOption *opt = edited.option(key))
+                process_changes.emplace_back(key, serialize_at(*opt, 0));
+    }
+
+    // The engine takes the process preset of the same name or else of the same layer height, and resets the
+    // settings of the printer itself: those belong to the machine that is left.
     bundle.printers.select_preset_by_name(preset_name, true, true);
-    p->after_printer_change();
+    after_printer_change();
+
+    // What was changed in the process stays changed, unless it depends on the size of the nozzle and that is
+    // another one now. The same holds for what objects of a project file change for themselves.
+    const bool same_nozzle = std::abs(first_nozzle_diameter(printer_config()) - old_nozzle) < 1e-6;
+    if (!same_nozzle)
+        drop_nozzle_bound_object_settings(model.objects);
+    for (const auto &[key, value] : process_changes) {
+        if (!same_nozzle && bound_to_nozzle_size(key)) {
+            // (the value of the preset, also where the preset itself could stay)
+            if (const ConfigOption *opt = bundle.prints.get_selected_preset().config.option(key))
+                process_config().set_key_value(key, opt->clone());
+            continue;
+        }
+        try {
+            set_setting("process", key, value);
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "Process setting " << key << " not taken along: " << e.what();
+        }
+    }
+
+    // Every filament becomes the same material of the new printer and stays with its nozzle as far as there is one.
+    const int    new_count = std::max(1, extruder_count());
+    const int    new_main  = main_extruder();
+    const size_t n         = filament_count();
+    auto        &maps      = project_config().option<ConfigOptionInts>("filament_map")->values;
+    maps.resize(n, new_main);
+    filament_overrides.assign(n, {});
+    for (size_t i = 0; i < n; ++i) {
+        const FilamentIdentity was = i < materials.size() ? materials[i] : FilamentIdentity();
+        bundle.set_filament_preset(i, match_filament_preset(was.alias, was.type, was.vendor));
+        maps[i] = carried_extruder(i < old_maps.size() ? old_maps[i] : old_main, old_main, old_count, new_main, new_count);
+    }
+    sync_filament_selection();
+    // Changed filament settings belong to a material: they stay where the material stays.
+    for (size_t i = 0; i < n && i < old_overrides.size() && i < materials.size(); ++i) {
+        const FilamentIdentity now  = filament_identity(bundle.filaments, bundle.filament_presets[i]);
+        const bool             same = materials[i].id.empty() ? (!now.alias.empty() && now.alias == materials[i].alias) : now.id == materials[i].id;
+        if (!same)
+            continue;
+        for (const auto &[key, value] : old_overrides[i]) {
+            try {
+                set_filament_override(i, key, value);
+            } catch (const std::exception &e) {
+                BOOST_LOG_TRIVIAL(warning) << "Filament setting " << key << " not taken along: " << e.what();
+            }
+        }
+    }
+    clamp_object_filaments();
+    recalc_flush_volumes();
+    place_wipe_tower();
+    refit_objects();
+    invalidate_slice();
+}
+
+void Engine::Impl::drop_nozzle_bound_object_settings(const std::vector<ModelObject *> &objects)
+{
+    for (ModelObject *obj : objects) {
+        drop_nozzle_bound(obj->config);
+        for (ModelVolume *volume : obj->volumes)
+            drop_nozzle_bound(volume->config);
+        // A height range always has a layer height, and the slicer scales it to the nozzle like a variable layer
+        // height (or drops the variable one if it does not suit the nozzle); both are kept for that reason.
+        for (auto &[range, config] : obj->layer_config_ranges)
+            drop_nozzle_bound(config, "layer_height");
+    }
 }
 
 void Engine::select_process(const std::string &preset_name)
@@ -627,9 +1048,8 @@ void Engine::set_bed_type(const std::string &bed_type_key)
 {
     p->require_init();
     const Preset &printer = p->bundle->printers.get_edited_preset();
-    if (const VendorProfile::PrinterModel *pm = PresetUtils::system_printer_model(printer))
-        if (std::find(pm->not_support_bed_types.begin(), pm->not_support_bed_types.end(), bed_type_key) != pm->not_support_bed_types.end())
-            throw Error("This build plate is not supported by the printer: " + bed_type_key);
+    if (!bed_type_supported(PresetUtils::system_printer_model(printer), bed_type_key))
+        throw Error("This build plate is not supported by the printer: " + bed_type_key);
     ConfigOptionEnum<BedType> value;
     bool                      ok = false;
     try {
@@ -651,20 +1071,68 @@ void Engine::set_nozzle_volume_type(int extruder, const std::string &volume_type
     if (it == names.end())
         throw Error("Unknown nozzle type: " + volume_type_key);
     const NozzleVolumeType type = NozzleVolumeType(it->second);
-    // The hotend must be offered by the printer profile for this extruder.
-    bool        offered = false;
-    const auto *ids      = p->printer_config().option<ConfigOptionInts>("printer_extruder_id");
-    const auto *variants = p->printer_config().option<ConfigOptionStrings>("printer_extruder_variant");
-    if (ids != nullptr && variants != nullptr)
-        for (size_t i = 0; i < ids->values.size() && i < variants->values.size(); ++i)
-            if (ids->values[i] == extruder && convert_to_nvt_type(variants->values[i]) == type)
-                offered = true;
+    NozzleInventory       &inventory = p->bundle->nozzle_inventory;
+    const bool             rack      = inventory.slots(extruder - 1).size() > 1;
+    // The hotend must be offered by the printer profile for this extruder. "Hybrid" is the printer's own mix of
+    // kinds on a rack that comes with hotends of several kinds.
+    bool offered = false;
+    if (type == nvtHybrid) {
+        const std::vector<NozzleVolumeType> defaults = p->default_slot_kinds(extruder - 1);
+        offered = rack && std::set<NozzleVolumeType>(defaults.begin(), defaults.end()).size() > 1;
+    } else {
+        const auto *ids      = p->printer_config().option<ConfigOptionInts>("printer_extruder_id");
+        const auto *variants = p->printer_config().option<ConfigOptionStrings>("printer_extruder_variant");
+        if (ids != nullptr && variants != nullptr)
+            for (size_t i = 0; i < ids->values.size() && i < variants->values.size(); ++i)
+                if (ids->values[i] == extruder && convert_to_nvt_type(variants->values[i]) == type)
+                    offered = true;
+    }
     if (!offered)
         throw Error("The printer profile does not offer this nozzle type: " + volume_type_key);
-    p->bundle->nozzle_inventory.user_set_volume_type(extruder - 1, type);
+    const std::string diameter = format_diameter_to_str(string_to_double_decimal_point(p->printer_config().opt_string("printer_variant")));
+    const bool        has_rack = p->has_nozzle_rack();
+    Impl::RackChoice &choice   = p->rack_choices[p->printer_config().opt_string("printer_model")];
+    if (rack) {
+        // All hotends of the rack become this kind, as many as there are; or the printer's own mix again.
+        if (type == nvtHybrid)
+            choice.rack_kind.erase(extruder - 1);
+        else
+            choice.rack_kind[extruder - 1] = type;
+        p->fit_nozzle_rack();
+    } else {
+        // On a printer with a rack the engine would keep this kind for every nozzle size; it is remembered per size
+        // here, as the engine does on printers without a rack.
+        if (has_rack)
+            choice.single_kind[{diameter, extruder - 1}] = type;
+        inventory.user_set_volume_type(extruder - 1, type);
+    }
     p->bundle->update_compatible(PresetSelectCompatibleType::Never);
     p->sync_filament_selection();
     p->recalc_flush_volumes();
+}
+
+void Engine::set_nozzle_count(int extruder, int count)
+{
+    p->require_init();
+    if (extruder < 1 || extruder > p->extruder_count())
+        throw Error("Invalid extruder");
+    NozzleInventory &inventory = p->bundle->nozzle_inventory;
+    const int        slots     = int(inventory.slots(extruder - 1).size());
+    if (slots < 2)
+        throw Error("This extruder has no nozzle rack");
+    if (count < 1 || count > slots)
+        throw Error("Invalid number of nozzles: " + std::to_string(count));
+    // The rack keeps its mix of kinds (see chosen_rack()).
+    Impl::RackChoice &choice = p->rack_choices[p->printer_config().opt_string("printer_model")];
+    if (count == slots)
+        choice.rack_count.erase(extruder - 1);
+    else
+        choice.rack_count[extruder - 1] = count;
+    p->fit_nozzle_rack();
+    p->bundle->update_compatible(PresetSelectCompatibleType::Never);
+    p->sync_filament_selection();
+    p->recalc_flush_volumes();
+    p->place_wipe_tower();
 }
 
 void Engine::set_filaments(const std::string &filaments_json)
@@ -741,20 +1209,120 @@ void Engine::Impl::set_filaments(const json &arr)
 // catalogue
 // ---------------------------------------------------------------------------------------
 
+json Engine::Impl::printer_models() const
+{
+    // the presets of every model, smallest nozzle first
+    auto nozzle_of = [](const Preset *preset) { return preset->config.opt_string("printer_variant"); };
+    std::map<std::string, std::vector<const Preset *>> presets_of;
+    for (const Preset &preset : bundle->printers)
+        if (preset.is_system && preset.is_visible)
+            presets_of[preset.config.opt_string("printer_model")].push_back(&preset);
+    for (auto &entry : presets_of)
+        std::stable_sort(entry.second.begin(), entry.second.end(), [&nozzle_of](const Preset *a, const Preset *b) {
+            return string_to_double_decimal_point(nozzle_of(a)) < string_to_double_decimal_point(nozzle_of(b));
+        });
+
+    const ConfigOptionDef *bed_def = print_config_def.get("curr_bed_type");
+    std::vector<std::pair<size_t, json>> models; // with their place in the list of the profiles
+    for (const auto &vendor : bundle->vendors)
+        for (const VendorProfile::PrinterModel &model : vendor.second.models) {
+            const auto found = presets_of.find(model.id);
+            if (found == presets_of.end() || found->second.empty())
+                continue;
+            const std::vector<const Preset *> &presets = found->second;
+            // What does not depend on the nozzle is read from the preset of the 0.4 mm nozzle, the one that the
+            // printers are delivered with.
+            const Preset *reference = presets.front();
+            for (const Preset *preset : presets)
+                if (nozzle_of(preset) == "0.4")
+                    reference = preset;
+            const DynamicPrintConfig &config = reference->config;
+
+            json item;
+            item["name"]     = model.name.empty() ? model.id : model.name;
+            item["model_id"] = model.model_id;
+            // the ids under which a printer of the model can show up, the one of the profiles first
+            json ids = json::array({model.model_id});
+            if (const auto known = model_ids.find(model.id); known != model_ids.end())
+                for (const std::string &id : known->second)
+                    if (std::find(ids.begin(), ids.end(), id) == ids.end())
+                        ids.push_back(id);
+            item["model_ids"] = std::move(ids);
+            const auto prefixes = serial_prefixes.find(model.id);
+            item["serial_prefixes"] = prefixes != serial_prefixes.end() ? prefixes->second : std::vector<std::string>();
+            item["series"]   = series_of(model.name.empty() ? model.id : model.name);
+            json diameters = json::array(), list = json::array();
+            for (const Preset *preset : presets) {
+                diameters.push_back(nozzle_of(preset));
+                list.push_back({{"nozzle", nozzle_of(preset)}, {"name", preset->name}});
+            }
+            item["nozzle_diameters"] = std::move(diameters);
+            item["default_nozzle"]   = nozzle_of(reference);
+            item["presets"]          = std::move(list);
+
+            const std::vector<int> slots = nozzle_slots_of(config);
+            item["nozzle_count"]         = slots.size();
+            item["nozzle_slots"]         = slots;
+            int main = 1;
+            if (const auto *opt = config.option<ConfigOptionInt>("master_extruder_id"))
+                main = std::clamp(opt->value, 1, int(slots.size()));
+            item["main_extruder"] = main;
+
+            json bed;
+            if (const auto *area = config.option<ConfigOptionPoints>("printable_area"); area != nullptr && area->values.size() >= 3) {
+                const BoundingBoxf box(area->values);
+                bed["width"] = box.size().x();
+                bed["depth"] = box.size().y();
+                bed["min"]   = {box.min.x(), box.min.y()};
+            }
+            if (const auto *height = config.option<ConfigOptionFloat>("printable_height"))
+                bed["height"] = height->value;
+            item["bed"] = std::move(bed);
+            if (const ConfigOption *opt = config.option("printer_structure"))
+                item["structure"] = opt->serialize();
+
+            json beds = json::array();
+            if (bed_def != nullptr)
+                for (const std::string &key : bed_def->enum_values)
+                    if (bed_type_supported(&model, key))
+                        beds.push_back(key);
+            item["bed_types"]        = std::move(beds);
+            item["default_bed_type"] = model.default_bed_type;
+            const size_t place = size_t(std::find(model_order.begin(), model_order.end(), model.id) - model_order.begin());
+            models.emplace_back(place, std::move(item));
+        }
+    std::stable_sort(models.begin(), models.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    json out = json::array();
+    for (auto &entry : models)
+        out.push_back(std::move(entry.second));
+    return out;
+}
+
+std::string Engine::printer_models_json() const
+{
+    p->require_init();
+    return p->printer_models().dump();
+}
+
 std::string Engine::catalog_json() const
 {
     p->require_init();
     const PresetBundle &bundle = *p->bundle;
     json                out;
 
-    const Preset &printer = bundle.printers.get_edited_preset();
+    const Preset     &printer        = bundle.printers.get_edited_preset();
+    const std::string selected_model = printer.config.opt_string("printer_model");
     out["printer"]        = bundle.printers.get_selected_preset_name();
+    out["printer_model"]  = selected_model;
     out["process"]        = bundle.prints.get_selected_preset_name();
     out["engine_version"] = SLIC3R_VERSION;
+    out["printer_models"] = p->printer_models();
 
+    // The presets of the selected model, one per nozzle size: the list that there was when the resources held a
+    // single model, and the choice that an app offers as the nozzle size. The other models are in "printer_models".
     json printers = json::array();
     for (const Preset &preset : bundle.printers) {
-        if (!preset.is_system || !preset.is_visible)
+        if (!preset.is_system || !preset.is_visible || preset.config.opt_string("printer_model") != selected_model)
             continue;
         json item;
         item["name"]   = preset.name;
@@ -820,7 +1388,7 @@ std::string Engine::catalog_json() const
         if (def != nullptr)
             for (size_t i = 0; i < def->enum_values.size(); ++i) {
                 const std::string &key = def->enum_values[i];
-                if (pm != nullptr && std::find(pm->not_support_bed_types.begin(), pm->not_support_bed_types.end(), key) != pm->not_support_bed_types.end())
+                if (!bed_type_supported(pm, key))
                     continue;
                 json item;
                 item["key"]   = key;
@@ -860,9 +1428,24 @@ std::string Engine::catalog_json() const
             }
             if (types.empty())
                 types.push_back(names[int(nvtStandard)]);
+            const NozzleInventory &inventory = bundle.nozzle_inventory;
+            if (inventory.slots(e - 1).size() > 1) {
+                // a rack that comes with hotends of several kinds: its own mix can be chosen again
+                const std::vector<NozzleVolumeType> defaults = p->default_slot_kinds(e - 1);
+                if (std::set<NozzleVolumeType>(defaults.begin(), defaults.end()).size() > 1)
+                    types.push_back(names[int(nvtHybrid)]);
+            }
             item["nozzle_types"] = std::move(types);
             const int current = int(nozzle_volume_type_of(p->project_config(), e));
             item["nozzle_type"] = (current >= 0 && size_t(current) < names.size()) ? names[current] : names[int(nvtStandard)];
+            // hotends that the extruder can hold ready (more than one: a nozzle rack) and that it has at hand
+            item["nozzle_slots"] = std::max<size_t>(1, inventory.slots(e - 1).size());
+            item["nozzle_count"] = std::max(1, inventory.count(e - 1));
+            json kinds = json::object();
+            for (const auto &[kind, number] : inventory.counts(e - 1))
+                if (number > 0)
+                    kinds[nozzle_kind_name(kind)] = number;
+            item["nozzle_kinds"] = std::move(kinds);
             extruders.push_back(std::move(item));
         }
         out["extruders"] = std::move(extruders);
@@ -1037,22 +1620,7 @@ void Engine::Impl::set_setting(const std::string &scope_name, const std::string 
         throw Error("Unknown setting: " + key);
 
     if (scope.kind == Scope::Filament) {
-        const Preset *preset = bundle.filaments.find_preset(bundle.filament_presets[scope.filament], false, true);
-        const ConfigOption *opt = preset != nullptr ? preset->config.option(key) : nullptr;
-        if (opt == nullptr)
-            throw Error("Not a filament setting: " + key);
-        parse_single(*opt, key, value); // validates
-        // An override equal to the preset value is no override.
-        const std::vector<int> maps     = filament_map();
-        const int              extruder = size_t(scope.filament) < maps.size() ? maps[scope.filament] : 1;
-        int                    idx      = 0;
-        if (!opt->is_scalar() && filament_options_with_variant.count(key))
-            idx = std::max(0, preset->config.get_index_for_extruder(0, "", extruder_type_of(printer_config(), extruder),
-                                                                    nozzle_volume_type_of(project_config(), extruder), "filament_extruder_variant"));
-        if (serialize_at(*opt, idx) == value)
-            filament_overrides[scope.filament].erase(key);
-        else
-            filament_overrides[scope.filament][key] = value;
+        set_filament_override(size_t(scope.filament), key, value);
         if (key == "filament_is_support" || key == "filament_diameter")
             recalc_flush_volumes();
         return;
@@ -1073,6 +1641,28 @@ void Engine::Impl::set_setting(const std::string &scope_name, const std::string 
     }
     if (scope.kind == Scope::Process)
         place_wipe_tower();
+}
+
+void Engine::Impl::set_filament_override(size_t filament, const std::string &key, const std::string &value)
+{
+    if (filament >= filament_count() || filament >= filament_overrides.size())
+        throw Error("Invalid filament");
+    const Preset       *preset = bundle->filaments.find_preset(bundle->filament_presets[filament], false, true);
+    const ConfigOption *opt    = preset != nullptr ? preset->config.option(key) : nullptr;
+    if (opt == nullptr)
+        throw Error("Not a filament setting: " + key);
+    parse_single(*opt, key, value); // validates
+    // An override equal to the preset value is no override.
+    const std::vector<int> maps     = filament_map();
+    const int              extruder = filament < maps.size() ? maps[filament] : 1;
+    int                    idx      = 0;
+    if (!opt->is_scalar() && filament_options_with_variant.count(key))
+        idx = std::max(0, preset->config.get_index_for_extruder(0, "", extruder_type_of(printer_config(), extruder),
+                                                                nozzle_volume_type_of(project_config(), extruder), "filament_extruder_variant"));
+    if (serialize_at(*opt, idx) == value)
+        filament_overrides[filament].erase(key);
+    else
+        filament_overrides[filament][key] = value;
 }
 
 void Engine::reset_settings(const std::string &scope_name)

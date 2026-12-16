@@ -3,10 +3,16 @@
 
 From the "resources" directory of Bambu Studio only these parts are taken:
 
-  * the printer, process and filament profiles of the supported printer model(s), together
-    with everything they inherit from or include (a few hundred of about 2900 files)
+  * the printer, process and filament profiles of the Bambu Lab printer models, together with
+    everything they inherit from or include. By default that is every model of the vendor
+    file; --model restricts the bundle to the named model(s)
   * the small data tables in info/, flush/ and filament_mixing/
   * the translations of the setting names and messages
+  * from the printer descriptions in printers/, the ids and serial number prefixes under which
+    printers of each bundled model show up in the network, as printer_ids.json:
+    {"<model>": {"model_ids": [...], "serial_prefixes": [...]}}
+
+Pictures and 3D models of the desktop application (covers, bed models) are left out.
 
 Usage:
     bundle-resources.py <Bambu Studio resources dir> <output dir> [--zip <file>] [--model <name>]...
@@ -24,7 +30,6 @@ import sys
 import zipfile
 from pathlib import Path
 
-DEFAULT_MODELS = ["Bambu Lab H2D"]
 LANGUAGES = ["de", "en"]
 SECTIONS = ["machine_list", "process_list", "filament_list"]
 EXTRA_PROFILE_FILES = ["filament/filament_name_map.json", "filament/support_recommended_params.json"]
@@ -51,14 +56,53 @@ def names_of(value):
     return [str(item) for item in value]
 
 
+def printer_ids(source: Path, vendor_dir: Path, vendor, models):
+    """The ids under which printers of each model show up, from the printer descriptions of Bambu Studio.
+
+    A description belongs to a model if it has the model_id of the model's profile, or if no profile has its
+    model_id and it carries the model's name (an earlier id of the same printer). Besides the model_id the
+    description gives the printer_type (the X1 models announce "3DPrinter-X1..."), the subseries (later
+    revisions, e.g. "O1D-V2") and the first three characters of the serial numbers.
+    """
+    directory = source / "printers"
+    if not directory.is_dir():
+        raise SystemExit(f"error: {directory} not found")
+    descriptions = []
+    for path in sorted(directory.glob("*.json")):
+        block = load_json(path).get("00.00.00.00")
+        if isinstance(block, dict) and block.get("model_id"):
+            descriptions.append(block)
+    profile_ids = {}
+    for entry in vendor["machine_model_list"]:
+        profile_ids[entry["name"]] = load_json(vendor_dir / entry["sub_path"]).get("model_id", "")
+    known = set(profile_ids.values())
+
+    result = {}
+    for model in models:
+        own = profile_ids[model]
+        ids, prefixes = [own] if own else [], []
+        matches = [d for d in descriptions if d["model_id"] == own]
+        matches += [d for d in descriptions if d["model_id"] not in known and d.get("display_name") == model]
+        for description in matches:
+            for value in [description["model_id"], description.get("printer_type", "")] + list(description.get("subseries", [])):
+                if value and value not in ids:
+                    ids.append(value)
+            prefix = description.get("sn_prefix", "")
+            if prefix and prefix not in prefixes:
+                prefixes.append(prefix)
+        if not matches:
+            print(f"note: no printer description for {model}", file=sys.stderr)
+        result[model] = {"model_ids": ids, "serial_prefixes": prefixes}
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("resources", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--zip", type=Path)
-    parser.add_argument("--model", action="append", help="printer model to include (default: %s)" % ", ".join(DEFAULT_MODELS))
+    parser.add_argument("--model", action="append", help="printer model to include (default: every model of the vendor file)")
     args = parser.parse_args()
-    models = args.model or DEFAULT_MODELS
 
     source = args.resources
     vendor_file = source / "profiles" / "BBL.json"
@@ -91,10 +135,11 @@ def main() -> int:
             todo += names_of(data.get("inherits")) + names_of(data.get("include"))
         return keep
 
-    known_models = {entry["name"] for entry in vendor["machine_model_list"]}
+    known_models = [entry["name"] for entry in vendor["machine_model_list"]]
+    models = args.model or known_models
     for model in models:
         if model not in known_models:
-            raise SystemExit(f"error: unknown printer model '{model}'")
+            raise SystemExit(f"error: unknown printer model '{model}' (known: {', '.join(known_models)})")
 
     machines = {name for name, (_, data) in presets["machine_list"].items() if data.get("printer_model") in models}
     if not machines:
@@ -141,6 +186,9 @@ def main() -> int:
         copy(relative)
     for directory in DATA_DIRS:
         shutil.copytree(source / directory, out / directory)
+    ids = printer_ids(source, vendor_dir, vendor, models)
+    with open(out / "printer_ids.json", "w", encoding="utf-8") as handle:
+        json.dump(ids, handle, indent=1, ensure_ascii=False)
     for language in LANGUAGES:
         copy(Path("i18n") / language / "BambuStudio.mo", source, out)
 
