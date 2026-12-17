@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -59,7 +61,6 @@ import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.printerlink.LinkState
-import io.github.madtreasures.slicy.printerlink.StorageKind
 import io.github.madtreasures.slicy.printerlink.StorageState
 import kotlin.math.roundToInt
 
@@ -97,7 +98,14 @@ fun DashboardTab(
     LocalNetworkPermission(printers, prefs, wanted = printerState.printers.isNotEmpty())
 
     if (ui.heroFullScreen) {
-        HeroFullScreen(ui.heroMode, onMode = { ui.heroMode = it }, onClose = { ui.heroFullScreen = false }, hero3d = hero3d, heroLive = heroLive)
+        HeroFullScreen(
+            ui.heroMode,
+            onMode = { ui.heroMode = it },
+            onClose = { ui.heroFullScreen = false },
+            hero3d = hero3d,
+            heroLive = heroLive,
+            model = remember(printerState) { dashboardModel(printerState) },
+        )
         return
     }
     val active = printerState.active
@@ -204,7 +212,7 @@ fun Dashboard(
                                 .weight(1.2f)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState())
-                                .padding(top = 8.dp),
+                                .padding(top = 4.dp),
                         ) {
                             body()
                             if (model.online) PrinterDetails(state, model)
@@ -405,19 +413,40 @@ private fun NoPrinter(actions: DashboardActions, modifier: Modifier = Modifier) 
 
 // --- what the printer is doing ------------------------------------------------------------------
 
+/** Keep the compact full-screen overlay and the page in sync, including missing readings. */
+internal val DashboardModel.showReadings: Boolean
+    get() = phase == DashboardPhase.PRINTING || phase == DashboardPhase.PAUSED
+
+@Composable
+internal fun DashboardModel.layerText(): String? = when {
+    totalLayers > 0 -> stringResource(R.string.print_layer, layer, totalLayers)
+    showReadings -> stringResource(R.string.print_layer_unknown)
+    else -> null
+}
+
+@Composable
+internal fun DashboardModel.remainingText(): String =
+    stringResource(R.string.print_remaining, if (remainingMinutes > 0) Format.minutes(remainingMinutes) else "–")
+
+@Composable
+internal fun DashboardModel.phaseDescription(other: String = ""): Pair<Color, String> = when (phase) {
+    DashboardPhase.IDLE -> SlicyColors.Green to stringResource(R.string.state_idle)
+    DashboardPhase.PREPARING -> SlicyColors.Cyan to stringResource(R.string.state_preparing)
+    DashboardPhase.PRINTING -> SlicyColors.Cyan to stringResource(R.string.state_printing)
+    DashboardPhase.PAUSED -> SlicyColors.Amber to stringResource(R.string.state_paused)
+    DashboardPhase.FINISHED -> SlicyColors.Green to stringResource(R.string.state_finished)
+    DashboardPhase.FAILED -> if (cancelled) SlicyColors.Amber to stringResource(R.string.job_outcome_cancelled)
+        else SlicyColors.Red to stringResource(R.string.state_failed)
+    DashboardPhase.DISCONNECTED, DashboardPhase.OFFLINE -> SlicyColors.Red to stringResource(R.string.link_closed)
+    DashboardPhase.CONNECTING -> SlicyColors.Amber to stringResource(R.string.link_connecting)
+    DashboardPhase.OTHER -> SlicyColors.TextSecondary to other
+    else -> SlicyColors.Amber to stringResource(R.string.state_unknown)
+}
+
 /** @param controlsFirst the buttons come right after the progress, where a short screen still shows them */
 @Composable
 private fun PrintState(state: PrintersState, model: DashboardModel, actions: DashboardActions, onStop: () -> Unit, controlsFirst: Boolean = false) {
-    val (color, stateText) = when (model.phase) {
-        DashboardPhase.IDLE -> SlicyColors.Green to stringResource(R.string.state_idle)
-        DashboardPhase.PREPARING -> SlicyColors.Cyan to stringResource(R.string.state_preparing)
-        DashboardPhase.PRINTING -> SlicyColors.Cyan to stringResource(R.string.state_printing)
-        DashboardPhase.PAUSED -> SlicyColors.Amber to stringResource(R.string.state_paused)
-        DashboardPhase.FINISHED -> SlicyColors.Green to stringResource(R.string.state_finished)
-        DashboardPhase.FAILED -> SlicyColors.Red to stringResource(R.string.state_failed)
-        DashboardPhase.OTHER -> SlicyColors.TextSecondary to state.status.gcodeState
-        else -> SlicyColors.Amber to stringResource(R.string.state_unknown)
-    }
+    val (color, stateText) = model.phaseDescription(state.status.gcodeState)
     val hasJob = model.busy || model.phase == DashboardPhase.FINISHED || model.phase == DashboardPhase.FAILED
     val title = when {
         hasJob -> model.jobName
@@ -427,7 +456,7 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
     }
 
     Column(Modifier.fillMaxWidth()) {
-        JobAndPercent(model.percent, Modifier.padding(horizontal = 20.dp)) {
+        JobAndPercent(model, Modifier.padding(horizontal = 20.dp)) {
             Column(Modifier.padding(bottom = 4.dp)) {
                 StateLine(color, stateText)
                 if (title.isNotEmpty()) {
@@ -440,12 +469,12 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (model.remainingMinutes > 0) {
+                if (model.showReadings) {
                     Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(SlicyIcons.Clock, contentDescription = null, tint = SlicyColors.TextSecondary, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            stringResource(R.string.print_remaining, Format.minutes(model.remainingMinutes)),
+                            model.remainingText(),
                             style = MaterialTheme.typography.bodyLarge,
                             color = SlicyColors.TextSecondary,
                         )
@@ -455,16 +484,16 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
         }
 
         if (model.showProgress) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(if (controlsFirst) 4.dp else 10.dp))
             SegmentedProgress(model.progress, Modifier.padding(horizontal = 20.dp))
         }
-        if (controlsFirst) Controls(model, actions, onStop)
+        if (controlsFirst) Controls(model, actions, onStop, top = 8.dp)
 
         val tray = model.activeTray
-        if (model.totalLayers > 0 || tray != null) {
-            val layer = stringResource(R.string.print_layer, model.layer, model.totalLayers)
+        val layer = model.layerText()
+        if (layer != null || tray != null) {
             val items = buildList<@Composable () -> Unit> {
-                if (model.totalLayers > 0) {
+                if (layer != null) {
                     add {
                         Text(
                             layer,
@@ -473,13 +502,14 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
                         )
                     }
                 }
-                if (tray != null) {
+                if (tray != null || model.showReadings) {
                     add {
                         // alone in the line, the spool keeps its place on the right
                         Row(horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                             Icon(SlicyIcons.Spool, contentDescription = null, tint = SlicyColors.Blue, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(trayContent(tray), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.TextSecondary)
+                            val filament = tray?.let { trayContent(it) }?.takeIf { it.isNotBlank() } ?: "–"
+                            Text(filament, style = MaterialTheme.typography.bodyLarge, color = SlicyColors.TextSecondary)
                         }
                     }
                 }
@@ -511,18 +541,16 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
                 info = stringResource(R.string.printer_not_developer_mode_info),
             )
         }
-        val storage = state.status.capabilities.storage.takeUnless { it == StorageKind.UNKNOWN }
-            ?: state.status.model.takeIf { it.known }?.storage ?: state.active?.resolvedModel?.storage ?: StorageKind.UNKNOWN
         when (model.storage) {
             StorageState.NONE ->
                 StatusLine(
                     stringResource(R.string.printer_no_storage), line, StatusKind.WARNING,
-                    info = stringResource(R.string.printer_no_storage_info), detail = storageName(storage),
+                    info = stringResource(R.string.printer_no_storage_info), detail = storageName(model.storageKind),
                 )
             StorageState.ABNORMAL, StorageState.READ_ONLY ->
                 StatusLine(
                     stringResource(R.string.printer_bad_storage), line, StatusKind.WARNING,
-                    info = stringResource(R.string.printer_bad_storage_info), detail = storageName(storage),
+                    info = stringResource(R.string.printer_bad_storage_info), detail = storageName(model.storageKind),
                 )
             else -> {}
         }
@@ -540,7 +568,7 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
 
 /** Pause or go on, and stop: side by side where they fit, else below each other. */
 @Composable
-private fun Controls(model: DashboardModel, actions: DashboardActions, onStop: () -> Unit) {
+private fun Controls(model: DashboardModel, actions: DashboardActions, onStop: () -> Unit, top: Dp = 22.dp) {
     if (!model.canStop) return
     val main: @Composable () -> Unit = if (model.canResume) {
         { PillButton(stringResource(R.string.print_resume), actions.onResume, icon = SlicyIcons.Play, large = true) }
@@ -561,7 +589,7 @@ private fun Controls(model: DashboardModel, actions: DashboardActions, onStop: (
         if (model.canPause || model.canResume) listOf(main, stop) else listOf(stop),
         Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 22.dp),
+            .padding(start = 16.dp, end = 16.dp, top = top),
         weights = if (model.canPause || model.canResume) listOf(1.8f, 1f) else listOf(1f),
         spacing = 12.dp,
         rowSpacing = 12.dp,
@@ -570,7 +598,7 @@ private fun Controls(model: DashboardModel, actions: DashboardActions, onStop: (
 
 /** The large number of the page. */
 @Composable
-private fun Percent(value: Int) {
+private fun Percent(value: Int?) {
     Text(
         percentText(value),
         style = percentStyle(),
@@ -584,7 +612,11 @@ private fun Percent(value: Int) {
 private const val PERCENT_SIZE = 70
 private const val PERCENT_LEAST = 40
 
-private fun percentText(value: Int) = buildAnnotatedString {
+internal fun percentText(value: Int?) = buildAnnotatedString {
+    if (value == null) {
+        append("–")
+        return@buildAnnotatedString
+    }
     append(value.toString())
     // the sign keeps its proportion to the number at every size
     withStyle(SpanStyle(fontSize = 0.52.em)) { append("\u2009%") }
@@ -608,13 +640,13 @@ private fun percentStyle() = MaterialTheme.typography.displayLarge.copy(
  * same while the number grows.
  */
 @Composable
-private fun JobAndPercent(percent: Int?, modifier: Modifier = Modifier, job: @Composable () -> Unit) {
+private fun JobAndPercent(model: DashboardModel, modifier: Modifier = Modifier, job: @Composable () -> Unit) {
     val measurer = rememberTextMeasurer()
     val style = percentStyle()
     val least = remember(measurer, style) {
         measurer.measure(percentText(100), style.copy(fontSize = PERCENT_LEAST.sp), maxLines = 1, softWrap = false).size.width
     }
-    val number: @Composable () -> Unit = { if (percent != null) Percent(percent) }
+    val number: @Composable () -> Unit = { if (model.showReadings || model.percent != null) Percent(model.percent) }
     Layout(contents = listOf(job, number), modifier) { (jobs, numbers), constraints ->
         val name = jobs.first()
         val figure = numbers.firstOrNull()
@@ -653,6 +685,8 @@ private fun JobAndPercent(percent: Int?, modifier: Modifier = Modifier, job: @Co
 
 private fun degrees(value: Int?): String = if (value == null) "–" else "$value °C"
 
+private fun fanSpeed(value: Int?): String = if (value == null) "–" else "$value %"
+
 @Composable
 private fun Temperatures(model: DashboardModel) {
     val dual = model.nozzles.size >= 2
@@ -669,7 +703,7 @@ private fun Temperatures(model: DashboardModel) {
         listOf(
             { StatTile(SlicyIcons.Nozzle, nozzleLabel, nozzleValue) },
             { StatTile(SlicyIcons.Bed, bedLabel, degrees(model.bedTemperature)) },
-            { StatTile(SlicyIcons.Fan, fanLabel, model.fanPercent?.let { "$it %" } ?: "–") },
+            { StatTile(SlicyIcons.Fan, fanLabel, fanSpeed(model.fanPercent)) },
         ),
         Modifier
             .fillMaxWidth()
@@ -696,19 +730,49 @@ private fun Divider() {
 private fun PrinterDetails(state: PrintersState, model: DashboardModel) {
     val status = state.status
     PrinterFilaments(status)
+    val dual = model.nozzles.size > 1
+    val source = listOfNotNull(
+        model.activeExtruder?.takeIf { dual }?.let { stringResource(R.string.print_active_nozzle, nozzleName(it)) },
+        model.activeTray?.let { trayName(it.amsId, it.slotId, dual, status) },
+    )
+    val fans = buildList<@Composable () -> Unit> {
+        if (model.hasAuxFan) add {
+            StatTile(SlicyIcons.Fan, stringResource(R.string.print_aux_fan), fanSpeed(model.auxFanPercent))
+        }
+        if (model.hasChamberFan) add {
+            StatTile(SlicyIcons.Fan, stringResource(R.string.print_chamber_fan), fanSpeed(model.chamberFanPercent))
+        }
+    }
+    // Storage problems and their remedies already have a separate warning above.
+    val storage = when (model.storage) {
+        StorageState.NORMAL -> stringResource(R.string.print_storage_detected)
+        StorageState.UNKNOWN -> "–"
+        else -> null
+    }
     val details = listOfNotNull(
-        model.chamberTemperature?.let { stringResource(R.string.print_temperature, stringResource(R.string.print_chamber), it) },
+        if (model.hasChamberSensor) {
+            val chamber = stringResource(R.string.print_chamber)
+            model.chamberTemperature?.let { stringResource(R.string.print_temperature, chamber, it) } ?: "$chamber –"
+        } else null,
+        storage?.let { storageName(model.storageKind) + " · " + it },
         status.firmware.takeIf { it.isNotBlank() }?.let { stringResource(R.string.printer_firmware, it) },
         status.wifiSignal.takeIf { it.isNotBlank() }?.let { stringResource(R.string.printer_wifi, it) },
     )
-    if (details.isNotEmpty()) {
+    if (source.isNotEmpty() || fans.isNotEmpty() || details.isNotEmpty()) {
         SectionTitle(stringResource(R.string.printer_device))
-        Text(
-            details.joinToString(" · "),
-            style = MaterialTheme.typography.bodyMedium,
-            color = SlicyColors.TextSecondary,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (source.isNotEmpty()) {
+                Text(source.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Text)
+            }
+            if (fans.isNotEmpty()) {
+                FitRow(fans, Modifier.fillMaxWidth(), spacing = 10.dp, rowSpacing = 8.dp, divider = { Divider() })
+            }
+            if (details.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (item in details) Text(item, style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
+                }
+            }
+        }
     }
     Spacer(Modifier.height(28.dp))
 }

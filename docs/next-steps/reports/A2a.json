@@ -1,0 +1,90 @@
+{
+  "step": "A2a",
+  "base": "1df4fb120c83f1fed7b9578537e615a2760f4688",
+  "summary": "Show the running job on a lit build plate in the printer tab, with gliding layer progress, a full-screen status overlay and a rotatable finished model in the history detail.",
+  "data_flow": [
+    "SlicyRoot observes printer and history updates even outside the printer tab. UiState retains a JobDisplayTracker across screen recreation so the last layer can survive a failure report with cleared counters.",
+    "JobTracker.current identifies the job by printer and task. A positive plateIndex or the plate number in the G-code filename must agree with the record. Without a reported number the matched local record identifies the plate. Idle uses the newest record on that printer only if it finished and still has a snapshot.",
+    "Preparation starts empty. Heating holds any layers already printed. JobProgress.layer follows the snapshot layer heights through the G1 renderer. Pause preserves progress when the counter disappears. Failure or cancellation freezes the last known layer. Finish fills the whole model.",
+    "A JobSceneCache ViewModel holds at most one decoded dashboard snapshot, keyed by record id, printer serial, plate and file. A cancelled read cannot publish an old job. Serial IO with the snapshot visitor checks length, checksum and geometry before binding. Layer changes reuse the arrays and the view. JobSurface responds to lifecycle pause and resume.",
+    "HistoryJobHero displays the whole model with JobProgress.DONE and an independent viewing angle. Missing or unreadable history data falls back to the original job picture. Snapshot copies share part arrays. Open painted patches retain the winding delivered by the engine even when their signed volume alone would suggest a reversed mesh."
+  ],
+  "a7": "JobDisplay.missing identifies a job without matching local geometry. PrinterStatus.jobPlate gives its reported plate. While loading show JobSceneState.Loading. JobSceneState.toolpaths(paths: ToolpathData, layerHeights: FloatArray = paths.layerZ, bed: Bed = Bed.DEFAULT) returns a Ready scene for DashboardJobHero(scene, display.progress, fullScreen, modifier). Retain one Ready instance per job for layer updates. Other states are Empty, Missing and Failed.",
+  "values": "dashboardModel maps live capabilities, reported identity and saved hints to nozzle order, chamber sensor, part and optional fan readings, active tray and storage. The existing PrinterFilaments displays AMS variants, external and rack spools. A dash means a measurement is unavailable. Time-based percent and layer number are separate printer readings and need not advance at the same rate.",
+  "gestures": "A vertical drag starting in the embedded view scrolls the page. A predominantly horizontal drag past touch slop starts unrestricted orbit. Two fingers pan and zoom. Double tap resets. In full screen a one-finger drag can start in either direction.",
+  "fullscreen": "DashboardTab passes a DashboardModel to HeroFullScreen for percentage, layer and time. The mode and full-screen choice live in UiState. The existing heroLive and hero3d slots share the same toggle, status, close and system back handling.",
+  "strings_added_both_languages": {
+    "state": [
+      "job_3d_loading",
+      "job_3d_missing",
+      "job_3d_error",
+      "print_storage_detected"
+    ],
+    "explanation behind ⓘ": [
+      "job_3d_error_info",
+      "job_3d_missing_info"
+    ],
+    "label or value": [
+      "print_active_nozzle",
+      "print_aux_fan",
+      "print_chamber_fan",
+      "print_layer_unknown"
+    ]
+  },
+  "shared_files": {
+    "ui/AppRoot.kt": "Observe the current job with printer and history state, retain progress and supply the dashboard and history picture slots.",
+    "journey/FakePrinter.kt": "Add per-job progress updates to the local stand-in.",
+    "journey/InfoAuditJourneyTest.kt": "Audit full screen, a foreign job, a missing snapshot and a damaged local snapshot with explanations in both languages.",
+    "docs/next-steps/reports/A2a.json": "Record integration and verification."
+  },
+  "verification": {
+    "app": {
+      "tests": 451,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 73 screens, 100 info boxes opened, 193 engine texts checked",
+      "audit: 73 screens, 101 info boxes opened, 184 engine texts checked"
+    ],
+    "journey": "A real slice sent to a stand-in H2D. The dashboard reports 0, 50 and 100 of 100 layers. At z=4 mm, a 21 by 17 pixel wall patch changes between 0 and 50 percent and stays solid. At z=16 mm it stays wireframe until after 50 percent. Only the active layer glows. The test also checks recreation, closing and backing out, pause, resume, another plate, idle, a foreign job and turning the model on the history page.",
+    "screenshots_reviewed": "Under the slicyShots directory (/workspace/.slicy/screenshots in this run): dashboard-000.png, dashboard-050.png, dashboard-100.png, dashboard-fullscreen.png, dashboard-history.png, dashboard-01-foreign.png. The green model rises under the cyan wireframe. The time, percentage and layer fit the shared overlay. Info audits cover the absent scene and corrupted snapshot. DashboardLookTest also exercises large fonts, long names, sensor values and five-digit layer counts.",
+    "recordings": "DashboardValuesMappingTest exercises MOCK-A1, MOCK-P1PNOAMS, MOCK-X1CMULTIAMS, MOCK-H2C, MOCK-P2S, MOCK-X2D and MOCK-H2D through StatusParser. No recorded data ships in the APK.",
+    "gl": {
+      "tests": 157,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "dashboard_tests": {
+      "DashboardJourneyTest": 1,
+      "JobSurfaceTest": 3,
+      "JobSceneReaderTest": 4,
+      "SmallDashboardLookTest": 1,
+      "SidewaysDashboardLookTest": 1,
+      "JobHeroTest": 5,
+      "DashboardModelTest": 8,
+      "Android9DashboardLookTest": 1,
+      "SmallLargeFontDashboardLookTest": 1,
+      "DashboardLookTest": 1,
+      "JobSceneTest": 10,
+      "DashboardValuesMappingTest": 11,
+      "EnglishDashboardLookTest": 1,
+      "SmallHugeFontDashboardLookTest": 1,
+      "JobDisplayTest": 9
+    },
+    "commands": [
+      ":app:testDebugUnitTest with host library, required EGL rig, slicySamples, slicyStepSamples, sample project, Mosquitto and vsftpd stand-in, screenshots, one JVM per test class and first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "lint": "No errors or warnings.",
+    "api_28": "1844 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 894 different uses of the platform"
+  },
+  "limitations": [
+    "The original reference.png is absent from the supplied repository and attachments. Visual review used the detailed description in BRIEF.md and the earlier dashboard captures. The stand-in shows two nozzle readings, a green cube, actual test temperatures and no operating system bars.",
+    "PrinterStatus represents an omitted percent as zero, indistinguishable from an explicit zero. Without layer data or a positive percentage the UI shows unknown progress. When a total is known a report of layer 0 is valid.",
+    "Robolectric, software OpenGL and a stand-in printer cannot measure GPU speed, real touch feel, Android surface composition, memory pressure or the timing and completeness of real firmware reports. No physical print or phone test."
+  ]
+}

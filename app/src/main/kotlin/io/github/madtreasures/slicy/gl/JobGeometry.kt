@@ -203,7 +203,7 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
                         bottom = min(bottom, world[i * 3 + 2])
                         summit = max(summit, world[i * 3 + 2])
                     }
-                    val inverted = (own.volume < 0.0) != Mat4.mirrors(mesh.matrix)
+                    val inverted = (!mesh.outward && own.volume < 0.0) != Mat4.mirrors(mesh.matrix)
                     made.add(Part(mesh, own.wire, lengthOf(own.wire, mesh.matrix), inverted, footprint, bottom, summit, widthsOf(world, mesh.indices, top)))
                 }
             }

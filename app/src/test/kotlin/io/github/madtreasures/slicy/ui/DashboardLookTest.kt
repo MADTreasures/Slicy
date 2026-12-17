@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.core.SavedPrinter
+import io.github.madtreasures.slicy.gl.JobProgress
 import io.github.madtreasures.slicy.journey.ScreenChecks
 import io.github.madtreasures.slicy.journey.Screens
 import io.github.madtreasures.slicy.printerlink.AmsUnit
@@ -148,10 +149,15 @@ abstract class DashboardLook {
      * The page as the app shows it: below the phone's status bar, above the bar with the four parts.
      * @param localNetworkRefused Android (from version 17 on) does not let the app reach the local network
      */
-    private fun show(name: String, state: PrintersState, localNetworkRefused: Boolean = false) {
+    private fun show(name: String, state: PrintersState, localNetworkRefused: Boolean = false, scene: JobSceneState? = null) {
         mode = HeroMode.MODEL
         fullScreen = false
         page = {
+            val model = dashboardModel(state)
+            val threeD: @Composable () -> Unit = {
+                if (scene == null) EmptyPlateHero(Modifier.fillMaxSize())
+                else DashboardJobHero(scene, JobProgress.NONE, fullScreen, Modifier.fillMaxSize())
+            }
             Column(
                 Modifier
                     .fillMaxSize()
@@ -169,8 +175,9 @@ abstract class DashboardLook {
                             mode,
                             onMode = { mode = it },
                             onClose = { fullScreen = false },
-                            hero3d = { EmptyPlateHero(Modifier.fillMaxSize()) },
+                            hero3d = threeD,
                             heroLive = { NoCameraHero(Modifier.fillMaxSize()) },
+                            model = model,
                         )
                     } else {
                         Dashboard(
@@ -179,6 +186,7 @@ abstract class DashboardLook {
                             mode,
                             onHeroMode = { mode = it },
                             onHeroFullScreen = { fullScreen = true },
+                            hero3d = threeD,
                             localNetworkRefused = localNetworkRefused,
                         )
                     }
@@ -341,7 +349,22 @@ abstract class DashboardLook {
         assertNoButton(pause)
         shot("live-full-screen")
         press(text(R.string.hero_3d))
+        assertShown(text(R.string.print_layer, 1340, 15000))
         shot("model-full-screen")
+        press(text(R.string.hero_fullscreen_close))
+        assertFalse(fullScreen)
+
+        // No snapshot, a long estimate and five digits for the layer count must fit together.
+        val fans = hot.copy(partFanPercent = 80, auxFanPercent = 30, chamberFanPercent = 65)
+        show("missing-3d", online(fans), scene = JobSceneState.Missing)
+        assertShown(text(R.string.job_3d_missing), "80 %")
+        assertShown(text(R.string.print_aux_fan), "30 %", text(R.string.print_chamber_fan), "65 %")
+        assertShown(text(R.string.print_storage_detected))
+        assertNotShown(text(R.string.job_3d_missing_info))
+        press(text(R.string.hero_fullscreen))
+        assertTrue(fullScreen)
+        assertShown(text(R.string.job_3d_missing), text(R.string.print_layer, 1340, 15000))
+        shot("missing-3d-full-screen")
         press(text(R.string.hero_fullscreen_close))
         assertFalse(fullScreen)
 

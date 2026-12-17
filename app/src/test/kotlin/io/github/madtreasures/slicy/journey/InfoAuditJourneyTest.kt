@@ -495,6 +495,37 @@ abstract class InfoAudit : Journey() {
             fake!!.gcodeState = "RUNNING"
             fake!!.publishStatus()
             waitFor("the running print", 30) { printers.status.gcodeState == "RUNNING" }
+            waitFor("the local snapshot") { app.history.state.value.jobs.singleOrNull()?.snapshot?.isFile == true }
+        },
+        AuditScreen("dashboard-3d-full", needsPrinter = true) {
+            press(R.string.hero_fullscreen)
+            assertShown(text(R.string.print_layer, printers.status.layer, printers.status.totalLayers))
+        },
+        AuditScreen("dashboard-3d-missing", needsPrinter = true) {
+            systemBack()
+            assertTab(R.string.tab_printer)
+            fake!!.jobName = "Extern"
+            fake!!.publishStatus()
+            assertShown(text(R.string.job_3d_missing))
+        },
+        AuditScreen("dashboard-3d-missing-full", needsPrinter = true) {
+            press(R.string.hero_fullscreen)
+            assertShown(text(R.string.job_3d_missing))
+        },
+        AuditScreen("dashboard-3d-error", needsPrinter = true) {
+            press(R.string.hero_fullscreen_close)
+            // Read a damaged snapshot once, then restore the fixture for the history walk.
+            val job = app.history.state.value.jobs.single()
+            val snapshot = checkNotNull(job.snapshot)
+            val bytes = snapshot.readBytes()
+            try {
+                snapshot.writeBytes(bytes.copyOf(bytes.size - 1))
+                fake!!.jobName = job.record.printerJobName
+                fake!!.publishStatus()
+                assertShown(text(R.string.job_3d_error))
+            } finally {
+                snapshot.writeBytes(bytes)
+            }
         },
         AuditScreen("stop-question", needsPrinter = true) {
             press(R.string.print_stop_short)

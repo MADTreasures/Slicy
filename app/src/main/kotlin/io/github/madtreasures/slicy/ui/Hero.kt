@@ -3,7 +3,9 @@ package io.github.madtreasures.slicy.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -89,7 +92,7 @@ fun Hero(
     }
 }
 
-/** The picture alone on the whole screen, with the switch and a way back. */
+/** Either picture fills the screen. Both modes share controls and the current printer readings. */
 @Composable
 fun HeroFullScreen(
     mode: HeroMode,
@@ -97,6 +100,7 @@ fun HeroFullScreen(
     onClose: () -> Unit,
     hero3d: @Composable () -> Unit,
     heroLive: @Composable () -> Unit,
+    model: DashboardModel? = null,
 ) {
     Box(
         Modifier
@@ -106,6 +110,14 @@ fun HeroFullScreen(
             .navigationBarsPadding(),
     ) {
         Hero(mode, hero3d, heroLive, Modifier.fillMaxSize())
+        if (model != null) {
+            HeroStatus(
+                model,
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+            )
+        }
         HeroToggle(
             mode,
             onMode,
@@ -124,7 +136,40 @@ fun HeroFullScreen(
     }
 }
 
-// --- what the two places show until the model and the camera arrive ------------------------------
+/** The overlay has no pointer input, so gestures reach the 3D view even through the numbers. */
+@Composable
+private fun HeroStatus(model: DashboardModel, modifier: Modifier = Modifier) {
+    if (model.phase == DashboardPhase.OTHER || model.phase == DashboardPhase.LOADING || model.phase == DashboardPhase.NO_PRINTER) return
+    val shape = RoundedCornerShape(20.dp)
+    val style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TABULAR_NUMBERS)
+    FlowRow(
+        modifier = modifier
+            .background(SlicyColors.Surface.copy(alpha = 0.92f), shape)
+            .border(1.dp, SlicyColors.Outline, shape)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (model.phase != DashboardPhase.PRINTING) {
+            val (color, state) = model.phaseDescription()
+            Text(state, color = color, style = style, textAlign = TextAlign.Center)
+        }
+        if (model.showReadings || model.percent != null) {
+            Text(
+                percentText(model.percent),
+                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR_NUMBERS),
+                color = SlicyColors.Cyan,
+            )
+        }
+        model.layerText()?.let { Text(it, style = style, color = SlicyColors.Text) }
+        if (model.showReadings) {
+            Text(model.remainingText(), style = style, color = SlicyColors.TextSecondary)
+        }
+    }
+}
+
+// --- empty states -------------------------------------------------------------------------------
 
 private const val PLATE_TURN = 0.72 // radians: the plate is seen over one of its corners
 private const val PLATE_TILT = 0.30f // how flat the plate is seen

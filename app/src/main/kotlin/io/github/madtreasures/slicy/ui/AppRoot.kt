@@ -75,7 +75,6 @@ import io.github.madtreasures.slicy.engine.ImportPlate
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.gl.CameraMemory
 import io.github.madtreasures.slicy.core.history.JobHistory
-import io.github.madtreasures.slicy.core.history.JobTracker
 import io.github.madtreasures.slicy.printerlink.PrintJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -157,6 +156,9 @@ class UiState : ViewModel() {
     /** That picture fills the whole screen. */
     var heroFullScreen by mutableStateOf(false)
 
+    /** Keep the last reported layer across a screen change, even if the print fails off the dashboard. */
+    internal val jobDisplay = JobDisplayTracker()
+
     /** From where the plate is looked at. Kept here, so that a visit to another part of the app does not turn it back. */
     val plateCamera = CameraMemory()
 
@@ -190,6 +192,13 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     val heroFullScreen = screen == null && tab == Tab.PRINTER && ui.heroFullScreen
     val painting = state.paint != null
     val barVisible = screen == null && !previewOpen && !heroFullScreen && !painting
+    val display = remember(printerState, historyState) {
+        ui.jobDisplay.update(printerState, historyState, System.currentTimeMillis())
+    }
+    val dashboardScene = dashboardJobScene(
+        display,
+        visible = !painting && screen == null && tab == Tab.PRINTER && ui.heroMode == HeroMode.MODEL,
+    )
     LaunchedEffect(painting) {
         if (!painting) ui.paintCamera = CameraMemory()
     }
@@ -283,13 +292,11 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                 ) {
                     when (tab) {
                         Tab.PRINTER -> {
-                            // the job of the history that the printer works on: its picture stands for the model until there is a 3D view
-                            val job = printerState.active?.let { active ->
-                                JobTracker.current(historyState.jobs, active.serial, printerState.status, System.currentTimeMillis())
-                            }
                             DashboardTab(
                                 printerState, printers, prefs, ui, onOpen = navigator::open,
-                                hero3d = { JobHero(job, Modifier.fillMaxSize()) },
+                                hero3d = {
+                                    DashboardJobHero(dashboardScene, display.progress, ui.heroFullScreen, Modifier.fillMaxSize())
+                                },
                                 profileSwitch = { if (printerState.printers.size == 1 && prefs.profileUntouched) profileSwitch() },
                             )
                         }
@@ -361,6 +368,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                         JobScreen(
                             entry = entry,
                             printerState = printerState,
+                            picture = { job, modifier -> HistoryJobHero(job, modifier) },
                             onBack = navigator::back,
                             onSendAgain = { navigator.open(Screen.SendAgain(screen.id)) },
                             onDelete = {

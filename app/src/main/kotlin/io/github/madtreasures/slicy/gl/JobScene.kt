@@ -15,6 +15,8 @@ class JobMesh(
     val matrix: FloatArray = Mat4.identity(),
     /** ARGB colour of what is printed of the body; 0: the colours of the app, from cyan to purple */
     val color: Int = 0,
+    /** The source guarantees outward winding, even on an open patch with no enclosed volume. */
+    val outward: Boolean = false,
 )
 
 /** What the 3D view of a print job shows, as one unchangeable value. */

@@ -66,6 +66,10 @@ class FakePrinter(config: Properties) : Closeable {
     @Volatile
     private var jobId = ""
 
+    /** A subsequent full-status request (e.g. after rotation) must repeat the last layer. */
+    @Volatile
+    private var progress: JsonObject? = null
+
     private val reportTopic = "device/$serial/report"
     private val versionTemplate = resource("h2d_version.json")
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "fake-printer").apply { isDaemon = true } }
@@ -110,6 +114,7 @@ class FakePrinter(config: Properties) : Closeable {
                 when (command) {
                     NozzleMapping.COMMAND -> if (h2c) return // answered explicitly by answerMapping
                     "project_file" -> {
+                        progress = null
                         gcodeState = "PREPARE"
                         jobName = print.text("subtask_name").orEmpty()
                         jobId = print.text("subtask_id").orEmpty()
@@ -134,7 +139,26 @@ class FakePrinter(config: Properties) : Closeable {
     /** Sends a complete status report, as the printer does when asked and whenever something changes. */
     fun publishStatus() {
         val status = report(gcodeState, jobName, jobId.takeIf { echoesJobId }, printError, template = if (h2c) rackStatus else statusTemplate)
+        progress?.let {
+            publish(JsonObject(mapOf("print" to JsonObject(status + it))))
+            return
+        }
         publish(JsonObject(mapOf("print" to if (a1Mini) miniStatus(status) else status)))
+    }
+
+    /** A complete H2D report. Let the app derive the plate number from the printer's G-code path. */
+    fun publishLayer(state: String, layer: Int, total: Int, minutes: Int, fan: Int, plate: Int = 1) {
+        check(!a1Mini && !h2c)
+        gcodeState = state
+        progress = buildJsonObject {
+            put("layer_num", layer)
+            put("total_layer_num", total)
+            put("mc_percent", layer * 100 / total)
+            put("mc_remaining_time", minutes)
+            put("gcode_file", "Metadata/plate_${plate}.gcode")
+            put("fan_gear", fan * 255 / 100)
+        }
+        publishStatus()
     }
 
     /** Reply to this particular V0 request, even if the user has moved on to another plate. */

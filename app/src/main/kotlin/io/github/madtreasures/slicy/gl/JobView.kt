@@ -6,6 +6,7 @@ import android.opengl.GLSurfaceView
 import android.util.Log
 import android.view.MotionEvent
 import android.view.ViewConfiguration
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -32,6 +33,7 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
     /** the view chooses the viewer's position itself, until a finger chooses another */
     private var framed = true
+    private var cameraMemory: CameraMemory? = null
 
     /** counts up with every new scene and whenever the view leaves the screen: work for an older count is not wanted */
     @Volatile
@@ -57,6 +59,12 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
      * it. Called on the main thread.
      */
     var onFailure: ((String) -> Unit)? = null
+
+    /** Only the plate fits in memory. A screen that has a fallback picture can use it here. */
+    internal var onPlateOnly: (() -> Unit)? = null
+
+    /** In a scrolling screen only a horizontal start or a second finger claims a drag. */
+    internal var allowVerticalScroll = false
 
     /** Works out what is drawn of a scene, on the thread of [Background]; the tests watch it or make it fail. */
     internal var geometryOf: (scene: JobScene, wires: Boolean) -> JobGeometry = { scene, wires -> JobGeometry(scene, wires) }
@@ -200,6 +208,8 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
             if (told != null && !failureTold) {
                 failureTold = true
                 onFailure?.invoke(told.message ?: told.javaClass.simpleName)
+            } else if (shown != null && shown.isEmpty && (wanted.meshes.isNotEmpty() || wanted.toolpaths != null)) {
+                onPlateOnly?.invoke()
             }
         }
     }
@@ -241,7 +251,9 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
         val x = a.layerHeights
         val y = b.layerHeights
         if (x !== y && (x == null || y == null || !x.contentEquals(y))) return false
-        for (i in a.meshes.indices) if (a.meshes[i].color != b.meshes[i].color) return false
+        for (i in a.meshes.indices) {
+            if (a.meshes[i].color != b.meshes[i].color || a.meshes[i].outward != b.meshes[i].outward) return false
+        }
         return true
     }
 
@@ -263,8 +275,23 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
     /** Shows the whole job again, from the side the view starts with. */
     fun resetView() {
+        cameraMemory?.camera = null
         framed = true
         frame()
+    }
+
+    /** A screen keeps this per job through rotation and changes between full screen and the page. */
+    internal fun setScene(newScene: JobScene, memory: CameraMemory?) {
+        setScene(newScene)
+        if (cameraMemory === memory) return
+        cameraMemory = memory
+        val saved = memory?.camera
+        if (saved == null) {
+            resetView()
+        } else {
+            framed = false
+            setCamera(saved)
+        }
     }
 
     private fun frame() {
@@ -274,6 +301,7 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
     private fun setCamera(value: Camera) {
         camera = value
+        if (!framed) cameraMemory?.camera = value
         renderer.camera = value
         requestRender()
     }
@@ -304,7 +332,7 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
+                parent?.requestDisallowInterceptTouchEvent(!allowVerticalScroll)
                 gesture = Gesture.PENDING
                 downX = event.x
                 downY = event.y
@@ -314,6 +342,8 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount >= 2) {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                tapTime = NO_TAP
                 gesture = Gesture.TWO_FINGERS
                 lastX = (event.getX(0) + event.getX(1)) / 2
                 lastY = (event.getY(0) + event.getY(1)) / 2
@@ -322,9 +352,16 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
             MotionEvent.ACTION_MOVE -> when (gesture) {
                 Gesture.PENDING -> if (hypot(event.x - downX, event.y - downY) > slop) {
-                    gesture = Gesture.ORBIT
-                    lastX = event.x
-                    lastY = event.y
+                    tapTime = NO_TAP
+                    if (allowVerticalScroll && abs(event.y - downY) >= abs(event.x - downX)) {
+                        // Keep yielding even if the page has reached its end.
+                        gesture = Gesture.IGNORE
+                    } else {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        gesture = Gesture.ORBIT
+                        lastX = event.x
+                        lastY = event.y
+                    }
                 }
 
                 Gesture.ORBIT -> {
@@ -375,7 +412,10 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
                 gesture = Gesture.NONE
             }
 
-            MotionEvent.ACTION_CANCEL -> gesture = Gesture.NONE
+            MotionEvent.ACTION_CANCEL -> {
+                tapTime = NO_TAP
+                gesture = Gesture.NONE
+            }
         }
         return true
     }

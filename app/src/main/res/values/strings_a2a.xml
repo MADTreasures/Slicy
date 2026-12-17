@@ -1,0 +1,12 @@
+<resources>
+    <string name="job_3d_loading">Loading 3D view…</string>
+    <string name="job_3d_missing">No 3D data for this job</string>
+    <string name="job_3d_missing_info">The 3D view needs a matching model saved on this phone when you sent the job. Check the selected printer and plate.</string>
+    <string name="job_3d_error">3D view unavailable</string>
+    <string name="job_3d_error_info">The model could not be loaded or displayed. The printer can continue printing.</string>
+    <string name="print_aux_fan">Auxiliary fan</string>
+    <string name="print_chamber_fan">Chamber fan</string>
+    <string name="print_layer_unknown">Layer –</string>
+    <string name="print_active_nozzle">%1$s active</string>
+    <string name="print_storage_detected">Detected</string>
+</resources>
