@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,7 @@ import io.github.madtreasures.slicy.core.PendingImport
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.engine.ImportOptions
+import io.github.madtreasures.slicy.engine.ImportPlate
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.gl.CameraMemory
 import io.github.madtreasures.slicy.core.history.JobHistory
@@ -323,7 +325,12 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                 }
                 Screen.Send -> SendScreen(
                     profileSwitch = profileSwitch,
-                    job = remember(state.slice, state.catalog) { SendJob.of(state) },
+                    engineState = state,
+                    // Multiple plates are selected in SendScreen. Avoid constructing every
+                    // history snapshot twice when opening the screen.
+                    job = remember(state.slice, state.catalog, state.scene.plates.size) {
+                        if (state.scene.plates.size <= 1) SendJob.of(state) else null
+                    },
                     catalog = state.catalog,
                     printerState = printerState,
                     printers = printers,
@@ -495,6 +502,44 @@ private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
 }
 
 private const val MAX_IMPORT_SETTINGS = 6
+private const val KEEP_PLATES = -1
+
+/** Import plate numbers are 1-based. Zero combines all geometry on the current plate. */
+internal fun importPlateOptions(selection: Int, scale: Double, filaments: Boolean, settings: Boolean) = ImportOptions(
+    plate = selection.coerceAtLeast(0),
+    keepPlates = selection == KEEP_PLATES,
+    scale = scale,
+    useFilaments = filaments,
+    useSettings = settings,
+)
+
+/** The engine exposes plate overrides for review, but applies just one project profile. */
+@Composable
+private fun PlateOverrides(plates: List<ImportPlate>, selected: Int) {
+    val affected = plates.filter { (selected <= 0 || it.index == selected) && it.settings.isNotEmpty() }
+    if (affected.isEmpty()) return
+    val on = stringResource(R.string.settings_on)
+    val off = stringResource(R.string.settings_off)
+    val heading = stringResource(R.string.import_plate_settings_info)
+    val rows = affected.map { plate ->
+        val title = stringResource(R.string.import_plate, plate.index, plate.objects)
+        val values = plate.settings.joinToString("\n") { setting ->
+            val value = when {
+                setting.display.isNotBlank() -> setting.display
+                setting.isSwitch -> if (setting.value == "1" || setting.value == "true") on else off
+                else -> setting.value
+            }
+            "${setting.label.ifBlank { setting.key }}: $value"
+        }
+        "$title\n$values"
+    }
+    Spacer(Modifier.height(8.dp))
+    StatusLine(
+        stringResource(R.string.import_plate_settings_warning),
+        kind = StatusKind.WARNING,
+        info = (listOf(heading) + rows).joinToString("\n\n"),
+    )
+}
 
 /** Asks how a file with more than plain geometry is put onto the plate. */
 @Composable
@@ -510,10 +555,10 @@ private fun ImportDialog(
     val groups by produceState(emptyMap<String, String>(), pending) {
         onMain { value = localize(shownSettings.mapNotNull { SettingsLayout.groupOf(it.key) }.distinct()) }
     }
-    var plate by remember(pending) { mutableIntStateOf(0) }
-    var useFilaments by remember(pending) { mutableStateOf(true) }
-    var useSettings by remember(pending) { mutableStateOf(true) }
-    var convert by remember(pending) { mutableStateOf(true) }
+    var plate by rememberSaveable(pending) { mutableIntStateOf(if (info.plates.size > 1) KEEP_PLATES else 0) }
+    var useFilaments by rememberSaveable(pending) { mutableStateOf(true) }
+    var useSettings by rememberSaveable(pending) { mutableStateOf(true) }
+    var convert by rememberSaveable(pending) { mutableStateOf(true) }
 
     SlicyDialog(
         title = pending.file.displayName,
@@ -527,7 +572,7 @@ private fun ImportDialog(
                     info.unitHint == "in" -> 25.4
                     else -> 1.0
                 }
-                onConfirm(ImportOptions(plate = plate, scale = scale, useFilaments = useFilaments, useSettings = useSettings))
+                onConfirm(importPlateOptions(plate, scale, useFilaments, useSettings))
             }) { Text(stringResource(R.string.action_add)) }
         },
     ) {
@@ -549,7 +594,10 @@ private fun ImportDialog(
                 if (info.plates.size > 1) {
                     Spacer(Modifier.height(12.dp))
                     Text(stringResource(R.string.import_which_plate), style = MaterialTheme.typography.titleSmall, color = SlicyColors.Text)
-                    val options = listOf(0 to stringResource(R.string.import_all_plates)) + info.plates.map { p ->
+                    val options = listOf(
+                        KEEP_PLATES to stringResource(R.string.import_all_plates),
+                        0 to stringResource(R.string.import_one_plate),
+                    ) + info.plates.map { p ->
                         p.index to stringResource(R.string.import_plate, p.index, p.objects) + if (p.name.isNotBlank()) " · ${p.name}" else ""
                     }
                     for ((index, label) in options) {
@@ -566,6 +614,7 @@ private fun ImportDialog(
                         }
                     }
                 }
+                PlateOverrides(info.plates, plate)
                 if (pending.plateIsEmpty && info.filaments.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     CheckRow(useFilaments, { useFilaments = it }) {

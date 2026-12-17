@@ -174,6 +174,14 @@ kotlin {
     }
 }
 
+// Reuse the engine's synthetic Bambu Studio projects in the app's import journeys.
+// Compile just the fixture builder, only for local unit tests.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    if (name.endsWith("UnitTestKotlin")) {
+        source(rootProject.file("engine/src/test/kotlin/io/github/madtreasures/slicy/engine/TestProjects.kt"))
+    }
+}
+
 dependencies {
     implementation(project(":engine"))
     implementation(project(":printerlink"))

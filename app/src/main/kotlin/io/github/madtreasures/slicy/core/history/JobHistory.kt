@@ -43,20 +43,25 @@ class JobDetails(
     val estimate: JobEstimate,
     /** the plate for the snapshot; null if there is none */
     val snapshot: SnapshotSource? = null,
-    /** the job of the history that this one sends again: its picture and snapshot are taken over */
+    /** the job of the history that this one sends again: its picture and snapshots are taken over */
     val earlier: JobEntry? = null,
+    /** The other printable plates in the same file, by their numbers in the file (from 1). */
+    val otherSnapshots: Map<Int, SnapshotSource> = emptyMap(),
 ) {
     companion object {
         private const val GREY = 0xFF808080.toInt()
 
-        /** The plate that has just been sliced, as it is now: the engine drops the result when the plate changes. */
+        /** The plate chosen for printing, which can differ from the one open in the editor. */
         fun of(state: EngineState, outcome: SliceOutcome): JobDetails {
             val result = outcome.result
             val filaments = state.catalog.projectFilaments
             val colors = IntArray(filaments.size) { Format.parseColor(filaments[it].color) }
+            fun source(slice: SliceOutcome) = snapshotOf(
+                state.scene, state.meshes, colors, slice.layerHeights, slice.result.height.toFloat(), slice.plateIndex + 1,
+            )
             return JobDetails(
                 name = outcome.jobName,
-                plate = 1,
+                plate = outcome.plateIndex + 1,
                 estimate = JobEstimate(
                     timeSeconds = result.timeSeconds,
                     weightGrams = result.weightGrams,
@@ -71,8 +76,15 @@ class JobDetails(
                     printerModelName = result.printerModel,
                     nozzleDiameter = result.nozzleDiameter,
                     fileSize = result.size,
+                    nozzleGrouping = result.nozzleGrouping,
                 ),
-                snapshot = snapshotOf(state.scene, state.meshes, colors, outcome.toolpaths?.layerZ, result.height.toFloat(), plate = 1),
+                snapshot = source(outcome),
+                otherSnapshots = buildMap {
+                    for ((index, other) in state.slices) {
+                        if (index == outcome.plateIndex || index != other.plateIndex || !other.result.printable || other.file != outcome.file) continue
+                        source(other)?.let { put(index + 1, it) }
+                    }
+                },
             )
         }
 
@@ -84,9 +96,20 @@ class JobDetails(
             if (scene.objects.isEmpty() || meshes.size != scene.objects.size) return null
             val bed = scene.bed
             fun flat(points: List<Point2>): FloatArray = FloatArray(points.size * 2) { i -> (if (i % 2 == 0) points[i / 2].x else points[i / 2].y).toFloat() }
-            val copies = scene.objects.flatMapIndexed { i, obj ->
-                obj.instances.map { SnapshotCopy(i, obj.filament, colors.getOrElse(obj.filament - 1) { GREY }, it.matrix.copyOf()) }
+            // Each object contributes one mesh, however many of its copies lie on this plate.
+            // Instance matrices already give coordinates relative to their own plate.
+            val data = ArrayList<SnapshotMesh>()
+            val copies = ArrayList<SnapshotCopy>()
+            scene.objects.forEachIndexed { i, obj ->
+                val instances = obj.instances.filter { it.plate == plate - 1 }
+                if (instances.isEmpty()) return@forEachIndexed
+                val mesh = data.size
+                val body = meshes[i].data
+                data.add(SnapshotMesh(body.positions, body.indices, body.parts))
+                val color = colors.getOrElse(obj.filament - 1) { GREY }
+                for (instance in instances) copies.add(SnapshotCopy(mesh, obj.filament, color, instance.matrix.copyOf()))
             }
+            if (copies.isEmpty()) return null
             val header = SnapshotHeader(
                 plate = plate,
                 bed = SnapshotBed(
@@ -103,11 +126,11 @@ class JobDetails(
                 layerHeights = layerZ?.copyOf() ?: FloatArray(0),
                 totalHeight = height,
                 filamentColors = colors.copyOf(),
-                meshCount = meshes.size,
+                meshCount = data.size,
                 copyCount = copies.size,
             )
-            val data = meshes.map { it.data }
-            return SnapshotSource(header, mesh = { i -> SnapshotMesh(data[i].positions, data[i].indices, data[i].parts) }, copies = copies)
+            val sizes = data.map { Triple(it.positions.size / 3, it.indices.size, it.parts.size / 3) }
+            return SnapshotSource(header, mesh = data::get, copies = copies, byteSize = JobSnapshot.sizeOf(header, sizes, copies.size))
         }
     }
 }
@@ -186,7 +209,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     /**
      * A job is about to be sent: its print file is secured on the history's thread while it is
      * uploaded, as the app removes the file when the plate changes and writes the next one to the
-     * same place. A job that repeats [earlier] secures its picture and snapshot as well. Then
+     * same place. A job that repeats [earlier] secures its picture and snapshots as well. Then
      * [recordSent] once the printer has started it, or [discard].
      */
     fun prepare(printFile: File, earlier: JobEntry? = null): PendingJob {
@@ -227,7 +250,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
             }
             busy.remove(printer.serial)
             val snapshot = details.snapshot?.let { source -> { file: File -> JobSnapshot.write(file, source) } }
-            runCatching { publish(store.complete(staged, record, snapshot)) }
+            runCatching { publish(store.complete(staged, record, snapshot, details.otherSnapshots)) }
             // the printer may have reported the new job before it was in the history
             lastStatus[printer.serial]?.let { follow(printer.serial, it, now) }
         }

@@ -72,7 +72,7 @@
     <string name="import_summary">Objects: %1$d · triangles: %2$s</string>
     <string name="import_made_for">Made for: %1$s</string>
     <string name="import_which_plate">Which plate?</string>
-    <string name="import_all_plates">All plates</string>
+    <string name="import_all_plates">Keep all plates</string>
     <string name="import_plate">Plate %1$d · objects: %2$d</string>
     <string name="import_use_filaments">Use the filaments of the file</string>
     <!-- "1 changed" and "2 changed" read the same, also in German -->

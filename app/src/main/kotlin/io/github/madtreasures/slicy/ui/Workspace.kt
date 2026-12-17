@@ -27,7 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -49,6 +48,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,13 +138,11 @@ fun WorkspaceScreen(
     val outcome = state.slice.takeIf { showPreview }
     val handle = remember { PlateHandle() }
     var glFailure by remember { mutableStateOf<String?>(null) }
-    var menuOpen by remember { mutableStateOf(false) }
-    var confirmClear by remember { mutableStateOf(false) }
-
+    val empty = state.scene.currentIsEmpty
     val layerCount = outcome?.toolpaths?.layerCount ?: 0
-    var layers by remember(outcome?.serial) { mutableIntStateOf(layerCount) }
-    var colorByFilament by remember(outcome?.serial) { mutableStateOf(false) }
-    var hiddenRoles by remember(outcome?.serial) { mutableStateOf(setOf(SliceResult.ROLE_CUSTOM)) }
+    var layers by remember(outcome?.serial, outcome?.plateIndex, layerCount) { mutableIntStateOf(layerCount) }
+    var colorByFilament by remember(outcome?.serial, outcome?.plateIndex) { mutableStateOf(false) }
+    var hiddenRoles by remember(outcome?.serial, outcome?.plateIndex) { mutableStateOf(setOf(SliceResult.ROLE_CUSTOM)) }
 
     val colors = remember(state.catalog.projectFilaments) {
         state.catalog.projectFilaments.map { Format.parseColor(it.color) }.toIntArray()
@@ -175,26 +174,7 @@ fun WorkspaceScreen(
             beside = beside,
             bar = {
                 Column {
-                    if (outcome != null) {
-                        TopBar(stringResource(R.string.preview_title), onBack = onClosePreview)
-                    } else {
-                        TopBar(state.projectName.ifBlank { stringResource(R.string.tab_files) }) {
-                            IconAction(SlicyIcons.Add, stringResource(R.string.action_open_file), onAddFiles)
-                            Box {
-                                IconAction(SlicyIcons.More, stringResource(R.string.action_more), onClick = { menuOpen = true })
-                                SlicyMenu(expanded = menuOpen, onDismiss = { menuOpen = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.action_clear_plate)) },
-                                        enabled = !state.scene.isEmpty,
-                                        onClick = {
-                                            menuOpen = false
-                                            confirmClear = true
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    WorkspaceBar(state, engine, outcome != null, onClosePreview, onAddFiles)
                     profileSwitch()
                 }
             },
@@ -208,7 +188,7 @@ fun WorkspaceScreen(
                     onFailure = { glFailure = it },
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (outcome == null && state.scene.isEmpty) {
+                if (outcome == null && empty) {
                     EmptyPlate(onAddFiles, Modifier.fillMaxSize())
                 }
                 // above the card of the empty plate, which comes close to it where the plate is short
@@ -218,12 +198,12 @@ fun WorkspaceScreen(
                         .padding(6.dp),
                 ) {
                     RoundIconButton(SlicyIcons.ResetView, stringResource(R.string.action_reset_view), onClick = { handle.view?.resetView() })
-                    if (outcome == null && !state.scene.isEmpty) {
+                    if (outcome == null && !empty) {
                         RoundIconButton(SlicyIcons.Arrange, stringResource(R.string.action_arrange), onClick = { engine.arrange() })
                     }
                 }
                 // the limits of the nozzles matter for objects; on the empty plate the card would cover their legend
-                if (outcome == null && !state.scene.isEmpty && state.scene.bed.extruderAreas.size >= 2) {
+                if (outcome == null && !empty && state.scene.bed.extruderAreas.size >= 2) {
                     NozzleLegend(
                         Modifier
                             .align(Alignment.TopStart)
@@ -259,21 +239,14 @@ fun WorkspaceScreen(
                         onSend = { onOpen(Screen.Send) },
                         onSave = onSave,
                         beside = beside,
+                        total = plateTotal(state),
+                        canSave = outcome.result.size > 0,
+                        canSend = state.slices.values.any { it.result.size > 0 && it.result.printable },
                     )
                     selected != null -> ObjectPanel(selected, state, engine)
                     else -> SetupPanel(state, engine, onShowPreview, onOpen)
                 }
             },
-        )
-    }
-
-    if (confirmClear) {
-        ConfirmDialog(
-            title = stringResource(R.string.clear_plate_title),
-            info = stringResource(R.string.clear_plate_info),
-            confirmLabel = stringResource(R.string.action_clear_plate),
-            onDismiss = { confirmClear = false },
-            onConfirm = { engine.clearPlate() },
         )
     }
 }
@@ -419,27 +392,48 @@ private fun NozzleLegend(modifier: Modifier = Modifier) {
 @Composable
 private fun SetupPanel(state: EngineState, engine: EngineRepository, onShowPreview: () -> Unit, onOpen: (Screen) -> Unit) {
     val catalog = state.catalog
+    val multiple = state.scene.plates.size > 1
     // where the room is short, the rows scroll and the button stays in view
     ScrollingPanel(
         Modifier.navigationBarsPadding(),
         buttons = {
-            Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp)) {
+            val current = @Composable {
                 if (state.slice != null) {
-                    PillButton(stringResource(R.string.action_show_result), onClick = onShowPreview, modifier = Modifier.weight(1f))
+                    PillButton(stringResource(R.string.action_show_result), onClick = onShowPreview)
                 } else {
+                    val slice = stringResource(R.string.action_slice)
                     PillButton(
-                        stringResource(R.string.action_slice),
+                        if (multiple) stringResource(R.string.plate_slice) else slice,
                         onClick = { engine.slice() },
-                        modifier = Modifier.weight(1f),
-                        enabled = !state.scene.isEmpty && state.busy == null,
+                        modifier = if (multiple) Modifier.semantics { contentDescription = slice } else Modifier,
+                        enabled = !state.scene.currentIsEmpty && state.busy == null,
                     )
                 }
             }
+            val all = @Composable {
+                PillButton(
+                    stringResource(R.string.plate_slice_all),
+                    onClick = { engine.sliceAll() },
+                    style = PillStyle.SECONDARY,
+                    enabled = !state.scene.isEmpty && state.busy == null,
+                )
+            }
+            FitRow(
+                if (multiple) listOf(current, all) else listOf(current),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
+                spacing = 12.dp,
+                rowSpacing = 8.dp,
+            )
         },
     ) { room ->
         if (!state.scene.allInside) {
-            StatusLine(stringResource(R.string.notice_not_all_inside), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), StatusKind.WARNING)
+            StatusLine(stringResource(R.string.notice_not_all_inside), Modifier.wholeIn(room).padding(start = 16.dp, end = 16.dp, top = 12.dp), StatusKind.WARNING)
+        } else {
+            state.scene.plates.getOrNull(state.scene.currentPlate)?.sliceError?.let { error ->
+                MessageLine(error.message, StatusKind.ERROR, stringResource(R.string.message_error), Modifier.wholeIn(room).padding(horizontal = 16.dp))
+            }
         }
+        OverflowAction(state, engine, room)
         ValueRow(
             label = stringResource(R.string.machine_title),
             value = machineSummary(catalog),
@@ -564,8 +558,10 @@ private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineReposi
 private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepository) {
     var askCopies by remember { mutableStateOf(false) }
     var askScale by remember { mutableStateOf(false) }
+    var askMove by remember { mutableStateOf(false) }
     val index = obj.index
-    val copies = obj.instances.size
+    val here = obj.instances.filter { it.plate == state.scene.currentPlate }
+    val copies = here.size
     val enabled = state.busy == null
 
     // where the room is short, the tools scroll below the name, which stays with its ways out
@@ -575,7 +571,7 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
             .padding(bottom = 8.dp),
         head = { ObjectTitle(obj, enabled, engine) },
     ) { room ->
-        if (obj.instances.any { !it.inside }) {
+        if (here.any { !it.inside }) {
             StatusLine(
                 stringResource(R.string.object_outside),
                 Modifier
@@ -585,6 +581,7 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
                 info = stringResource(R.string.object_outside_info),
             )
         }
+        OverflowAction(state, engine, room)
 
         Row(
             Modifier
@@ -615,6 +612,7 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Chip(stringResource(R.string.plate_move), onClick = { askMove = true }, enabled = enabled)
             Chip(stringResource(R.string.object_lay_flat), onClick = { engine.autoOrient(index) }, enabled = enabled)
             for ((axis, name) in listOf(0 to "X", 1 to "Y", 2 to "Z")) {
                 Chip(stringResource(R.string.object_rotate, name, 90), onClick = { engine.rotate(index, axis, 90.0) }, enabled = enabled)
@@ -655,6 +653,12 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
         }
     }
 
+    if (askMove) {
+        MoveToPlateDialog(obj, state, onDismiss = { askMove = false }) { instance, target ->
+            askMove = false
+            engine.moveToPlate(index, instance, target)
+        }
+    }
     if (askCopies) {
         TextInputDialog(
             title = stringResource(R.string.object_copies),
@@ -670,7 +674,7 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
         )
     }
     if (askScale) {
-        val current = (obj.instances.firstOrNull()?.scale?.x ?: 1.0) * 100
+        val current = (here.firstOrNull { it.index == state.selectedInstance }?.scale?.x ?: 1.0) * 100
         TextInputDialog(
             title = stringResource(R.string.object_scale),
             initial = Format.mm(current),
@@ -711,6 +715,9 @@ internal fun PreviewPanel(
     onSend: () -> Unit,
     onSave: () -> Unit,
     beside: Boolean = false,
+    total: String = "",
+    canSave: Boolean = true,
+    canSend: Boolean = outcome.result.printable,
 ) {
     val result = outcome.result
     val paths = outcome.toolpaths
@@ -758,8 +765,8 @@ internal fun PreviewPanel(
         buttons = {
             FitRow(
                 listOf(
-                    { PillButton(save, onClick = onSave, style = PillStyle.SECONDARY) },
-                    { PillButton(send, onClick = onSend, enabled = result.printable) },
+                    { PillButton(save, onClick = onSave, style = PillStyle.SECONDARY, enabled = canSave) },
+                    { PillButton(send, onClick = onSend, enabled = canSend) },
                 ),
                 Modifier
                     .fillMaxWidth()
@@ -776,6 +783,9 @@ internal fun PreviewPanel(
                 Stat(stringResource(R.string.preview_time), Format.duration(result.timeSeconds), Modifier.wholeIn(room))
                 Stat(stringResource(R.string.preview_filament), Format.grams(result.weightGrams), Modifier.wholeIn(room))
                 Stat(stringResource(R.string.preview_layers), result.layers.toString(), Modifier.wholeIn(room))
+            }
+            if (total.isNotEmpty()) {
+                Text(total, Modifier.wholeIn(room).padding(bottom = 6.dp), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Cyan)
             }
             // what the engine has to say comes in its own words; long messages wait behind their ⓘ
             val line = Modifier

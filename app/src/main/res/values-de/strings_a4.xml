@@ -1,0 +1,49 @@
+<resources>
+    <string name="import_one_plate">Alles auf eine Platte</string>
+    <string name="import_plate_settings_warning">Plattenoptionen entfallen.</string>
+    <string name="import_plate_settings_info">Slicy verwendet ein Druckprofil für das ganze Projekt. Diese Einstellungen aus der Datei gelten nur für einzelne Platten. Prüfe sie vor dem Slicen.</string>
+
+    <string name="plate_add">Platte hinzufügen</string>
+    <string name="plate_menu">Plattenaktionen</string>
+    <string name="plate_number">Platte %1$d</string>
+    <string name="plate_overview">Plattenübersicht</string>
+    <string name="plate_empty">Leer</string>
+    <string name="plate_loaded">Mit Objekten</string>
+    <string name="plate_sliced">Gesliced</string>
+    <string name="plate_problem">Nicht druckbar</string>
+    <string name="plate_outside">Außerhalb des Druckbereichs</string>
+    <string name="plate_rename">Platte umbenennen</string>
+    <string name="plate_delete">Platte löschen</string>
+    <string name="plate_delete_title">Diese Platte löschen?</string>
+    <string name="plate_delete_info">Mit der Platte werden alle Kopien auf dieser Platte gelöscht. Kopien auf anderen Platten bleiben erhalten. Die übrigen Platten werden neu nummeriert.</string>
+    <string name="plate_arrange">Platte anordnen</string>
+    <string name="plate_arrange_all">Alle Platten anordnen</string>
+    <string name="plate_arrange_all_title">Alle Platten neu anordnen?</string>
+    <string name="plate_arrange_all_info">Slicy füllt zuerst die erste Platte und verteilt die übrigen Objekte auf die folgenden Platten. Bei Bedarf kommen neue Platten hinzu. Leere Platten nach der ersten werden entfernt.</string>
+    <string name="plate_move">Auf Platte …</string>
+    <string name="plate_new">Neue Platte</string>
+    <string name="plate_this_copy">Ausgewählte Kopie</string>
+    <string name="plate_all_copies">Alle Kopien auf allen Platten</string>
+    <string name="plate_pending_copies">Kopien ohne Platz: %1$d</string>
+    <string name="plate_move_outside">Rest verteilen</string>
+    <string name="plate_move_outside_info">Slicy verteilt Kopien ohne Platz und Objekte, die vollständig neben dieser Platte liegen, auf neue Platten. Objekte, die nur teilweise über den Rand ragen, bleiben an ihrem Platz.</string>
+    <string name="plate_slice">Platte slicen</string>
+    <string name="plate_slice_all">Alle slicen</string>
+    <string name="plate_total">Gesliced %1$d/%2$d · Gesamt %3$s · %4$s</string>
+
+    <string name="slicing_plate_progress">Platte %1$d von %2$d</string>
+
+    <string name="send_plates">Druckplatte</string>
+    <string name="send_plates_info">Die Datei enthält alle druckbaren Platten, die du gesliced hast. Der Drucker startet die gewählte Platte. Für die nächste Platte nimmst du den fertigen Druck ab, wählst die andere Platte und sendest den Auftrag erneut.</string>
+    <string name="send_unsliced">Nicht gesliced</string>
+    <string name="send_unsliced_info">Lege bei Bedarf Objekte auf die leere Platte. Slice die Platte in „Dateien“, bevor du sie an den Drucker sendest.</string>
+    <string name="send_unprintable">Nicht druckbar</string>
+    <string name="send_unprintable_info">Für diese Platte liegt kein druckbares Ergebnis vor. Prüfe die Meldungen in „Dateien“, behebe die Probleme und slice die Platte erneut.</string>
+    <string name="send_mapping_wait">Warte auf Düsenzuordnung</string>
+    <string name="send_mapping_wait_info">Der Drucker wählt die Hotends für diese Platte aus. Wenn du die Platte, die Spulen oder die Druckoptionen änderst, fragt Slicy den Drucker erneut.</string>
+    <string name="send_mapping_failed">Düsenzuordnung fehlgeschlagen</string>
+    <string name="send_mapping_failed_info">Der Drucker hat keine gültige Düsenzuordnung bestätigt. Prüfe die Hotends, die Spulen und die Verbindung zum Drucker. Versuche es dann erneut.</string>
+    <string name="send_mapping_retry">Erneut versuchen</string>
+
+    <string name="job_plate_number">Platte %1$d</string>
+</resources>

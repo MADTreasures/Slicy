@@ -23,6 +23,7 @@ import io.github.madtreasures.slicy.core.modelName
 import io.github.madtreasures.slicy.engine.EngineSession
 import io.github.madtreasures.slicy.engine.SettingType
 import io.github.madtreasures.slicy.engine.SettingsLayout
+import io.github.madtreasures.slicy.engine.TestProjects
 import io.github.madtreasures.slicy.printerlink.PrintJob
 import java.io.File
 import java.util.Properties
@@ -120,8 +121,19 @@ abstract class InfoAudit : Journey() {
             press(R.string.about_title)
             assertShown(text(R.string.about_privacy_title))
         },
+        AuditScreen("import-plates") {
+            val project = File(folder.root, "Trio.3mf").also { TestProjects.threePlates(it) }
+            checks.names += project.name
+            deliver(view(project))
+            waitFor("a three-plate project", 60) { engine.pendingImport?.info?.plates?.size == 3 }
+            assertShown(text(R.string.import_all_plates))
+            assertShown(text(R.string.import_one_plate))
+            assertShown(text(R.string.import_plate_settings_warning))
+        },
         // a model arrives; it was drawn in metres
         AuditScreen("import-question") {
+            pressInDialog(R.string.action_cancel)
+            waitFor("the discarded project") { engine.pendingImport == null }
             deliver(view(model))
             waitFor("the question about the unit", 60) { engine.pendingImport != null }
             assertShown(text(R.string.import_unit_meters))
@@ -223,10 +235,54 @@ abstract class InfoAudit : Journey() {
             press(R.string.process_profile)
             waitFor("the profiles", 15) { exists(dialogWith(R.string.process_profile)) }
         },
-        AuditScreen("preview") {
+        AuditScreen("plate-strip") {
             pressInDialog(R.string.action_cancel)
             press(R.string.action_back)
             assertTab(R.string.tab_files)
+            press(R.string.plate_add)
+            waitFor("empty plate two") { engine.scene.currentPlate == 1 && engine.busy == null }
+            assertShown(text(R.string.plate_number, 2))
+        },
+        AuditScreen("plate-actions") {
+            press(R.string.plate_menu)
+            assertShown(text(R.string.plate_rename))
+        },
+        AuditScreen("plate-overview") {
+            press(R.string.plate_overview)
+            waitFor("the plate list") { exists(dialogWith(R.string.plate_overview)) }
+            assertShown(text(R.string.plate_empty))
+        },
+        AuditScreen("plate-rename") {
+            pressInDialog(R.string.action_cancel)
+            press(R.string.plate_menu)
+            press(R.string.plate_rename)
+            waitFor("the plate name field") { exists(hasSetTextAction() and hasAnyAncestor(isDialog())) }
+        },
+        AuditScreen("plate-arrange-all") {
+            pressInDialog(R.string.action_cancel)
+            press(R.string.plate_menu)
+            press(R.string.plate_arrange_all)
+            waitFor("the rearrangement question") { exists(dialogWith(R.string.plate_arrange_all_title)) }
+        },
+        AuditScreen("plate-delete") {
+            pressInDialog(R.string.action_cancel)
+            press(R.string.plate_menu)
+            press(R.string.plate_delete)
+            waitFor("the deletion question") { exists(dialogWith(R.string.plate_delete_title)) }
+        },
+        AuditScreen("plate-move") {
+            pressInDialog(R.string.action_cancel)
+            press(text(R.string.plate_number, 1))
+            waitFor("the first plate") { engine.scene.currentPlate == 0 && engine.busy == null }
+            tapPlate(0.5f, 0.5f)
+            waitFor("the original object") { engine.selectedObject == 0 }
+            press(R.string.plate_move)
+            assertShown(text(R.string.plate_new))
+        },
+        AuditScreen("preview") {
+            pressInDialog(R.string.action_cancel)
+            press(R.string.action_deselect)
+            waitFor("no selection") { engine.selectedObject == -1 }
             press(R.string.action_slice)
             waitFor("the sliced plate", 900) { engine.slice != null && engine.busy == null }
             assertShown(text(R.string.preview_title))
@@ -289,6 +345,7 @@ abstract class InfoAudit : Journey() {
             assertShown(text(R.string.preview_title))
             press(R.string.action_send)
             assertShown(text(R.string.send_filaments))
+            assertShown(text(R.string.send_plates))
         },
         AuditScreen("spools", needsPrinter = true) {
             val used = engine.slice!!.result.filaments.first { it.usedGrams > 0.0 }

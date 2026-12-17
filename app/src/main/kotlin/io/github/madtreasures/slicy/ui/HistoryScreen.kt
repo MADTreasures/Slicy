@@ -296,6 +296,8 @@ fun HistoryScreen(history: HistoryState, onOpen: (Screen) -> Unit, onClear: () -
 @Composable
 private fun jobName(record: JobRecord): String = record.name.ifBlank { stringResource(R.string.job_unnamed) }
 
+private val JobRecord.showPlateNumber: Boolean get() = plate > 1 || otherSnapshotBytes.isNotEmpty()
+
 /** What a job used, in one line: time, weight. */
 private fun estimateLine(record: JobRecord): String =
     listOf(Format.duration(record.estimate.timeSeconds), Format.grams(record.estimate.weightGrams)).joinToString(" · ")
@@ -315,6 +317,9 @@ private fun JobRow(entry: JobEntry, time: String, onClick: () -> Unit) {
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(jobName(record), style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text)
+            if (record.showPlateNumber) {
+                Text(stringResource(R.string.job_plate_number, record.plate), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
+            }
             Text(listOf(record.printer.name, time).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
             Text(estimateLine(record), style = MaterialTheme.typography.bodyMedium, color = SlicyColors.TextSecondary)
             OutcomeChip(record.outcome, Modifier.padding(top = 4.dp))
@@ -367,6 +372,7 @@ fun JobScreen(
         if (entry.snapshot == null) {
             StatusLine(stringResource(R.string.job_no_scene), lineModifier, info = stringResource(R.string.job_no_scene_info))
         }
+        if (record.showPlateNumber) ValueRow(stringResource(R.string.job_plate_number, record.plate), "")
 
         val dateTime = remember(locale) { DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT, locale) }
         ValueRow(
@@ -379,7 +385,7 @@ fun JobScreen(
             stringResource(R.string.printer_title),
             listOf(record.printer.name, record.printer.serial).filter { it.isNotBlank() }.distinct().joinToString(" · "),
         )
-        ValueRow(stringResource(R.string.job_plate), record.plate.toString())
+        if (!record.showPlateNumber) ValueRow(stringResource(R.string.job_plate), record.plate.toString())
         ValueRow(
             stringResource(R.string.job_estimate),
             listOf(Format.duration(estimate.timeSeconds), Format.grams(estimate.weightGrams), Format.meters(estimate.lengthMeters)).joinToString(" · "),

@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.journey
 import io.github.madtreasures.slicy.printerlink.LanGuard
 import io.github.madtreasures.slicy.printerlink.MqttClient
 import io.github.madtreasures.slicy.printerlink.MqttListener
+import io.github.madtreasures.slicy.printerlink.NozzleMapping
 import io.github.madtreasures.slicy.printerlink.PrinterTrustManager
 import java.io.Closeable
 import java.io.File
@@ -17,10 +18,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Plays the part of the printer at the MQTT broker that scripts/lan-testserver.sh starts: it
- * answers as an H2D by default or as a single-nozzle A1 mini with an AMS lite.
+ * answers as an H2D by default, a single-nozzle A1 mini with an AMS lite or an H2C with a rack.
  */
 class FakePrinter(config: Properties) : Closeable {
     val host: String = config.getProperty("host")
@@ -29,10 +34,14 @@ class FakePrinter(config: Properties) : Closeable {
     val certificate: String = config.getProperty("certSha256")
     val storage = File(config.getProperty("ftpRoot"))
 
-    // A single broker, identity and certificate stand in for either model. Set this before
+    // A single broker, identity and certificate stand in for each model. Set this before
     // connecting the app so get_version and subsequent status reports describe the same model.
     @Volatile
     var a1Mini = false
+
+    /** The test controls when (and whether) this H2C answers a mapping request. */
+    @Volatile
+    var h2c = false
 
     /** everything the app has asked for, in order */
     val requests = CopyOnWriteArrayList<JsonObject>()
@@ -88,11 +97,18 @@ class FakePrinter(config: Properties) : Closeable {
         val info = root["info"] as? JsonObject
         val print = root["print"] as? JsonObject
         when {
-            info?.text("command") == "get_version" -> publish(if (a1Mini) miniVersion else versionTemplate)
+            info?.text("command") == "get_version" -> publish(
+                when {
+                    h2c -> rackVersion
+                    a1Mini -> miniVersion
+                    else -> versionTemplate
+                },
+            )
             root["pushing"] is JsonObject -> publishStatus()
             print != null -> {
                 val command = print.text("command").orEmpty()
                 when (command) {
+                    NozzleMapping.COMMAND -> if (h2c) return // answered explicitly by answerMapping
                     "project_file" -> {
                         gcodeState = "PREPARE"
                         jobName = print.text("subtask_name").orEmpty()
@@ -117,8 +133,22 @@ class FakePrinter(config: Properties) : Closeable {
 
     /** Sends a complete status report, as the printer does when asked and whenever something changes. */
     fun publishStatus() {
-        val status = report(gcodeState, jobName, jobId.takeIf { echoesJobId }, printError)
+        val status = report(gcodeState, jobName, jobId.takeIf { echoesJobId }, printError, template = if (h2c) rackStatus else statusTemplate)
         publish(JsonObject(mapOf("print" to if (a1Mini) miniStatus(status) else status)))
+    }
+
+    /** Reply to this particular V0 request, even if the user has moved on to another plate. */
+    fun answerMapping(request: JsonObject, vararg positions: Int) {
+        require(h2c && request.text("command") == NozzleMapping.COMMAND && "fila_info" in request)
+        val answer = buildJsonObject {
+            put("command", NozzleMapping.COMMAND)
+            put("sequence_id", request.getValue("sequence_id"))
+            put("result", "success")
+            put("type", "auto")
+            put("version", 0)
+            put("mapping", JsonArray(positions.map { JsonPrimitive(it) }))
+        }
+        publish(JsonObject(mapOf("print" to answer)))
     }
 
     /** The printer ends the job it works on, and says so. */
@@ -148,6 +178,25 @@ class FakePrinter(config: Properties) : Closeable {
         ) as JsonObject
     }
 
+    private val rackVersion by lazy {
+        Json.parseToJsonElement(
+            """{"info":{"command":"get_version","sequence_id":"1003","module":[
+                {"name":"ota","product_name":"Bambu Lab H2C","project_name":"O1C2","sn":"$serial","sw_ver":"01.01.00.00"}]}}""",
+        ).jsonObject
+    }
+
+    // Reuse printerlink's H2C fixture, loading a second PLA colour in place of the PETG.
+    // The user can then change spools without choosing a material incompatible with the slice.
+    private val rackStatus by lazy {
+        val status = resource("h2c_status.json").getValue("print").jsonObject
+        val ams = status.getValue("ams").jsonObject
+        val unit = ams.getValue("ams").jsonArray.single().jsonObject
+        val trays = unit.getValue("tray").jsonArray.toMutableList()
+        trays[1] = JsonObject(trays[0].jsonObject + mapOf("id" to JsonPrimitive("1"), "tray_color" to JsonPrimitive("00AE42FF")))
+        val loaded = JsonObject(unit + ("tray" to JsonArray(trays)))
+        JsonObject(status + ("ams" to JsonObject(ams + ("ams" to JsonArray(listOf(loaded))))))
+    }
+
     // Earlier families report one nozzle in the top-level fields, without the H2D's device
     // tree or capability bitsets. Only slot 2 is loaded, so the start must include its number.
     private fun miniStatus(status: JsonObject): JsonObject {
@@ -173,7 +222,14 @@ class FakePrinter(config: Properties) : Closeable {
          * and its id (null: the id of the template), the error code of the job and the entries of the
          * printer's list of messages ([hms]: attr and code each).
          */
-        fun report(gcodeState: String, jobName: String, jobId: String? = null, printError: Long = 0, hms: List<Pair<Long, Long>> = emptyList()): JsonObject {
+        fun report(
+            gcodeState: String,
+            jobName: String,
+            jobId: String? = null,
+            printError: Long = 0,
+            hms: List<Pair<Long, Long>> = emptyList(),
+            template: JsonObject = statusTemplate,
+        ): JsonObject {
             val idle = gcodeState == "IDLE"
             val changes = mutableMapOf<String, JsonElement>(
                 "command" to JsonPrimitive("push_status"),
@@ -191,7 +247,7 @@ class FakePrinter(config: Properties) : Closeable {
             if (hms.isNotEmpty()) {
                 changes["hms"] = JsonArray(hms.map { (attr, code) -> JsonObject(mapOf("attr" to JsonPrimitive(attr), "code" to JsonPrimitive(code))) })
             }
-            return JsonObject(statusTemplate + changes)
+            return JsonObject(template + changes)
         }
     }
 

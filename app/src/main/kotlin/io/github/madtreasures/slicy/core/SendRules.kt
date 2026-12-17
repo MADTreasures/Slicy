@@ -5,8 +5,10 @@ import io.github.madtreasures.slicy.printerlink.CalibrationChoice
 import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_LEFT
 import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_RIGHT
 import io.github.madtreasures.slicy.printerlink.FilamentSource
+import io.github.madtreasures.slicy.printerlink.FilamentTray
 import io.github.madtreasures.slicy.printerlink.JobFilament
 import io.github.madtreasures.slicy.printerlink.NOZZLE_RIGHT
+import io.github.madtreasures.slicy.printerlink.PrintOptions
 import io.github.madtreasures.slicy.printerlink.PrinterCapabilities
 import io.github.madtreasures.slicy.printerlink.PrinterModels
 import io.github.madtreasures.slicy.printerlink.PrinterStatus
@@ -39,7 +41,9 @@ internal object SendRules {
 
     /** A single extruder is numbered 1 in the slice but 0 in the printer's status. */
     fun filaments(job: JobEstimate, dual: Boolean): List<JobFilament> =
-        job.filaments.filter { it.usedGrams > 0.0 || it.usedMeters > 0.0 }.ifEmpty { job.filaments }.map {
+        job.filaments.filter {
+            it.usedGrams > 0.0 || it.usedMeters > 0.0 || job.nozzleGrouping?.nozzlesByFilament?.containsKey(it.index) == true
+        }.ifEmpty { job.filaments }.map {
             JobFilament(it.index, it.type, it.color, it.id, if (dual) slicerExtruderToNozzle(it.extruder) else NOZZLE_RIGHT)
         }
 
@@ -49,6 +53,13 @@ internal object SendRules {
         val spool = status.externalSpools.singleOrNull() ?: return status
         if (spool.amsId != EXTERNAL_SPOOL_LEFT) return status
         return status.copy(externalSpools = listOf(spool.copy(amsId = EXTERNAL_SPOOL_RIGHT)))
+    }
+
+    /** Rack inlets feed the changer on the right of an H2C, or the only extruder of an H3C/P3C. */
+    fun trays(status: PrinterStatus, nozzleId: Int): List<FilamentTray> {
+        val trays = status.traysForNozzle(nozzleId)
+        if (!requiresMapping(status.capabilities) || (status.isDualNozzle && nozzleId != NOZZLE_RIGHT)) return trays
+        return trays + status.rackSpools
     }
 
     fun diameterMismatch(job: JobEstimate, status: PrinterStatus): Double? {
@@ -68,8 +79,16 @@ internal object SendRules {
         job: JobEstimate?,
         sources: Map<Int, FilamentSource>,
         confirmedStatus: PrinterStatus = status,
+        rack: RackConfirmation? = null,
+        plate: Int = 1,
+        options: PrintOptions = PrintOptions(),
+        connectionId: Long = 0,
     ): Boolean {
-        if (!printer.model.known || requiresMapping(printer) || requiresMapping(status.capabilities)) return false
+        if (!printer.model.known || plate < 1) return false
+        if (requiresMapping(printer) || requiresMapping(status.capabilities)) {
+            if (job == null || rack == null || !rack.approved() || printer != status.capabilities) return false
+            if (rack.request != RackRequest.of(connectionId, status, plate, job, sources, options)) return false
+        } else if (rack != null) return false
         if (status.model.known && status.model != printer.model) return false
         if (!status.isReadyForJob || status.acceptsLanCommands == false) return false
         when (status.storage) {
@@ -83,7 +102,7 @@ internal object SendRules {
         return filaments(job, printer.isDualNozzle).all { filament ->
             val source = sources[filament.index] ?: return@all false
             val previous = confirmed.tray(source.amsId, source.slotId) ?: return@all false
-            val tray = slots.traysForNozzle(filament.nozzleId).firstOrNull {
+            val tray = trays(slots, filament.nozzleId).firstOrNull {
                 it.amsId == source.amsId && it.slotId == source.slotId && (it.loaded || it.isExternal)
             } ?: return@all false
             // Manual choices may differ from the project. The same slot must still hold

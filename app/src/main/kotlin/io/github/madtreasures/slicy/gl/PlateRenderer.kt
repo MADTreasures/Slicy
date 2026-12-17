@@ -31,7 +31,16 @@ class RenderInput(
     val dark: Boolean = true,
     /** ARGB colour of the screen around the view, which the view starts from */
     val background: Int = Palette.BACKGROUND,
-)
+) {
+    // Plate coordinates overlap. Drawing, shadows, selection and picking must all see
+    // exactly the same copies, keeping the engine's original object and instance indices.
+    internal val visibleCopies = scene.objects.map { obj ->
+        if (scene.plates.size <= 1) obj.instances else obj.instances.filter { it.plate == scene.currentPlate }
+    }
+    internal val visibleMeshes = if (scene.plates.size <= 1) meshes else meshes.filterIndexed { index, _ ->
+        !visibleCopies.getOrNull(index).isNullOrEmpty()
+    }
+}
 
 /** An object that follows the finger, before the engine knows about its new place. */
 class DragOffset(val objectIndex: Int, val instanceIndex: Int, val dx: Float, val dy: Float)
@@ -148,7 +157,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
 
     private fun draw(stage: Stage, input: RenderInput) {
         stage.look(camera, width, height, density)
-        syncMeshes(input.meshes, outlines)
+        syncMeshes(input.visibleMeshes, outlines)
         syncPaths(input)
 
         val bed = input.scene.bed
@@ -183,9 +192,9 @@ class PlateRenderer : GLSurfaceView.Renderer {
     /** Under every object the plate is a little darker; around the selected one, and around one that does not fit, it is lit. */
     private fun drawShadows(stage: Stage, input: RenderInput) {
         GLES30.glDepthMask(false)
-        for ((index, obj) in input.scene.objects.withIndex()) {
+        for ((index, copies) in input.visibleCopies.withIndex()) {
             val selected = index == input.selectedObject
-            for (instance in obj.instances) {
+            for (instance in copies) {
                 findShift(index, instance.index)
                 val minX = instance.min.x.toFloat() + shift[0]
                 val minY = instance.min.y.toFloat() + shift[1]
@@ -195,7 +204,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
                 Gl.blendOver()
                 stage.spot(minX, minY, maxX, maxY, (0.22f * smaller).coerceIn(2f, 9f), 0xFF000000.toInt(), 0.55f, ring = false)
                 if (selected || !instance.inside) {
-                    val chosen = selected && (instance.index == input.selectedInstance || obj.instances.size == 1)
+                    val chosen = selected && (instance.index == input.selectedInstance || copies.size == 1)
                     Gl.blendLight()
                     stage.spot(
                         minX, minY, maxX, maxY, (0.3f * smaller).coerceIn(4f, 14f),
@@ -212,7 +221,8 @@ class PlateRenderer : GLSurfaceView.Renderer {
         val program = meshProgram ?: return
         program.use()
         program.set("u_up", stage.up[0], stage.up[1], stage.up[2])
-        for ((index, obj) in input.scene.objects.withIndex()) {
+        for ((index, copies) in input.visibleCopies.withIndex()) {
+            if (copies.isEmpty()) continue
             val mesh = input.meshes.getOrNull(index) ?: continue
             val body = bodies[mesh.id] ?: continue
             val data = mesh.data
@@ -224,7 +234,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
                 GLES30.glStencilFunc(GLES30.GL_ALWAYS, 1, 0xFF)
                 GLES30.glStencilOp(GLES30.GL_KEEP, GLES30.GL_KEEP, GLES30.GL_REPLACE)
             }
-            for (instance in obj.instances) {
+            for (instance in copies) {
                 findShift(index, instance.index)
                 var model = instance.matrix
                 if (shift[0] != 0f || shift[1] != 0f) model = Mat4.multiply(Mat4.translation(shift[0], shift[1], 0f), model)
@@ -232,7 +242,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
                 program.matrix("u_model", model)
                 program.matrix("u_mv", modelView)
                 program.matrix("u_mvp", Mat4.multiply(stage.projection, modelView))
-                val chosen = selected && (instance.index == input.selectedInstance || obj.instances.size == 1)
+                val chosen = selected && (instance.index == input.selectedInstance || copies.size == 1)
                 program.set("u_glow", if (!selected || !instance.inside) 0f else if (chosen) 1f else 0.4f)
                 for (part in 0 until data.partCount) {
                     var argb = input.filamentColors.getOrElse(data.partFilament(part) - 1) { DEFAULT_OBJECT_COLOR }
@@ -249,7 +259,8 @@ class PlateRenderer : GLSurfaceView.Renderer {
 
     /** A line of light around every copy of the selected object: bright around the chosen one. */
     private fun drawSelection(stage: Stage, input: RenderInput) {
-        val obj = input.scene.objects.getOrNull(input.selectedObject) ?: return
+        val copies = input.visibleCopies.getOrNull(input.selectedObject) ?: return
+        if (copies.isEmpty()) return
         val mesh = input.meshes.getOrNull(input.selectedObject) ?: return
         val lines = outline(stage, mesh.id) ?: return
         Gl.blendLight()
@@ -259,11 +270,11 @@ class PlateRenderer : GLSurfaceView.Renderer {
             GLES30.glStencilFunc(GLES30.GL_NOTEQUAL, 1, 0xFF)
             GLES30.glStencilOp(GLES30.GL_KEEP, GLES30.GL_KEEP, GLES30.GL_KEEP)
         }
-        for (instance in obj.instances) {
+        for (instance in copies) {
             findShift(input.selectedObject, instance.index)
             var model = instance.matrix
             if (shift[0] != 0f || shift[1] != 0f) model = Mat4.multiply(Mat4.translation(shift[0], shift[1], 0f), model)
-            val chosen = instance.index == input.selectedInstance || obj.instances.size == 1
+            val chosen = instance.index == input.selectedInstance || copies.size == 1
             stage.lines(
                 lines, if (instance.inside) Palette.SELECTION else Palette.OUTSIDE,
                 core = 1.3f, reach = 6.5f, glow = 0.4f, strength = if (chosen) 1f else 0.4f, model = model, mode = 2, bias = 0.4f,

@@ -13,8 +13,10 @@ import io.github.madtreasures.slicy.printerlink.FtpException
 import io.github.madtreasures.slicy.printerlink.LanGuard
 import io.github.madtreasures.slicy.printerlink.LinkProblem
 import io.github.madtreasures.slicy.printerlink.LinkState
+import io.github.madtreasures.slicy.printerlink.NozzleMappingResult
 import io.github.madtreasures.slicy.printerlink.PrintJob
 import io.github.madtreasures.slicy.printerlink.PrintOptions
+import io.github.madtreasures.slicy.printerlink.PrinterCapabilities
 import io.github.madtreasures.slicy.printerlink.PrinterDiscovery
 import io.github.madtreasures.slicy.printerlink.PrinterEndpoint
 import io.github.madtreasures.slicy.printerlink.PrinterSession
@@ -39,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -97,6 +100,8 @@ data class PrintersState(
     val discoveryFailed: Boolean = false,
     val discovered: List<DiscoveredPrinter> = emptyList(),
     val send: SendState? = null,
+    /** Changes on each connection, including a reconnect within the same session. */
+    val connectionId: Long = 0,
 ) {
     val active: SavedPrinter? get() = printers.firstOrNull { it.id == activeId }
     val isOnline: Boolean get() = link is LinkState.Online
@@ -172,7 +177,9 @@ class PrinterRepository(
         created.addListener(object : SessionListener {
             override fun onLinkState(state: LinkState) {
                 if (session !== created) return
-                mutableState.update { it.copy(link = state) }
+                mutableState.update {
+                    it.copy(link = state, connectionId = if (state is LinkState.Online && !it.isOnline) it.connectionId + 1 else it.connectionId)
+                }
                 // what the printer reports after a gap does not show what happened in it
                 if (state !is LinkState.Online) history?.onLinkLost(printer.serial)
             }
@@ -375,6 +382,21 @@ class PrinterRepository(
 
     // --- sending a job --------------------------------------------------------------------------
 
+    /** Cancel an obsolete request promptly, including on reconnect to the same printer. */
+    internal suspend fun requestNozzleMapping(request: RackRequest): RackConfirmation = withContext(Dispatchers.IO) {
+        val current = session
+        fun connected(): Boolean = current != null && session === current && current.linkState is LinkState.Online &&
+            mutableState.value.connectionId == request.connectionId && current.capabilities == request.printer
+        val answer = if (current == null || !connected()) NozzleMappingResult.Disconnected else try {
+            current.requestNozzleMapping(request.context, request.sources, request.options, timeoutMs = 15_000) {
+                !isActive || !connected()
+            }
+        } catch (_: IOException) {
+            NozzleMappingResult.Disconnected
+        }
+        RackConfirmation(request, if (connected()) answer else NozzleMappingResult.Disconnected)
+    }
+
     /**
      * Uploads the print file to the printer's storage and starts the print.
      *
@@ -392,10 +414,12 @@ class PrinterRepository(
         plate: Int = 1,
         details: JobDetails? = null,
         confirmedStatus: PrinterStatus = state.value.status,
+        rack: RackConfirmation? = null,
     ) {
         val current = session ?: return
         if (mutableState.value.send?.inProgress == true) return
-        val printer = mutableState.value.active
+        val connection = mutableState.value
+        val printer = connection.active
         val remoteName = PrintJob.remoteFileName(jobName)
         val total = file.length()
         cancelSend.set(false)
@@ -410,12 +434,18 @@ class PrinterRepository(
                     it.copy(send = SendState(if (problem == null) SendPhase.DONE else SendPhase.FAILED, total, total, problem, detail, remoteName))
                 }
             }
+            fun canStart(capabilities: PrinterCapabilities): Boolean =
+                current === session && current.linkState is LinkState.Online &&
+                    connection.connectionId == mutableState.value.connectionId &&
+                    (details == null || details.plate == plate) &&
+                    SendRules.canStart(
+                        capabilities, current.status, details?.estimate, sources, confirmedStatus,
+                        rack, plate, options, connection.connectionId,
+                    )
             try {
                 // The printer's version, rack support or available spools may have changed since
                 // the screen was drawn. Never upload an incompatible job, even on a direct call.
-                if (current !== session || current.linkState !is LinkState.Online ||
-                    !SendRules.canStart(current.capabilities, current.status, details?.estimate, sources, confirmedStatus)
-                ) {
+                if (!canStart(current.capabilities)) {
                     finish(SendProblem.SETUP_CHANGED)
                     return@launch
                 }
@@ -437,16 +467,14 @@ class PrinterRepository(
                 WorkService.update(token, remoteName, -1)
                 val jobId = PrintJob.newJobId()
                 val capabilities = current.capabilities
-                if (current !== session || current.linkState !is LinkState.Online ||
-                    !SendRules.canStart(capabilities, current.status, details?.estimate, sources, confirmedStatus)
-                ) {
+                if (!canStart(capabilities)) {
                     finish(SendProblem.SETUP_CHANGED)
                     return@launch
                 }
                 val result = current.startPrint(jobId) { sequenceId ->
                     PrintJob.startCommand(
                         sequenceId, remoteName, filamentCount, sources, options,
-                        printer = capabilities, jobId = jobId, plateIndex = plate,
+                        printer = capabilities, jobId = jobId, plateIndex = plate, nozzleMapping = rack?.mapping,
                     )
                 }
                 when (result) {

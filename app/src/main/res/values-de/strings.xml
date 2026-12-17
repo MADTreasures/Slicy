@@ -70,7 +70,7 @@
     <string name="import_summary">Objekte: %1$d · Dreiecke: %2$s</string>
     <string name="import_made_for">Erstellt für: %1$s</string>
     <string name="import_which_plate">Welche Platte?</string>
-    <string name="import_all_plates">Alle Platten</string>
+    <string name="import_all_plates">Alle Platten übernehmen</string>
     <string name="import_plate">Platte %1$d · Objekte: %2$d</string>
     <string name="import_use_filaments">Filamente der Datei übernehmen</string>
     <string name="import_use_settings">Druckeinstellungen der Datei übernehmen (%1$d geändert)</string>

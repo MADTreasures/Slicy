@@ -40,23 +40,37 @@ class SendJob(
     val fileName: String = PrintJob.remoteFileName(jobName)
 
     companion object {
+        /** Zero-based engine index. Only the currently exported printable plates can start. */
+        internal fun selectable(state: EngineState, plateIndex: Int): Boolean {
+            if (state.scene.plates.getOrNull(plateIndex)?.sliced != true) return false
+            val slice = state.slices[plateIndex] ?: return false
+            return slice.plateIndex == plateIndex && slice.result.printable && slice.result.size > 0
+        }
+
+        internal fun selectedPlate(state: EngineState, preferred: Int): Int? {
+            val indices = state.scene.plates.map { it.index }.filter { selectable(state, it) }
+            return preferred.takeIf { it in indices } ?: state.scene.currentPlate.takeIf { it in indices } ?: indices.firstOrNull()
+        }
+
         /** The plate that has just been sliced; null if there is no result. */
-        fun of(state: EngineState): SendJob? {
-            val outcome = state.slice ?: return null
+        fun of(state: EngineState, plateIndex: Int = state.scene.currentPlate): SendJob? {
+            val multiple = state.scene.plates.size > 1
+            if (multiple && !selectable(state, plateIndex)) return null
+            val outcome = state.slices[plateIndex] ?: state.slice?.takeIf { it.plateIndex == plateIndex } ?: return null
             val result = outcome.result
             return SendJob(
-                key = outcome.serial,
+                key = if (multiple) outcome.serial to plateIndex else outcome.serial,
                 file = outcome.file,
                 jobName = outcome.jobName,
                 timeSeconds = result.timeSeconds,
                 weightGrams = result.weightGrams,
                 size = result.size,
-                printable = result.printable,
+                printable = result.printable && result.size > 0,
                 printerModelId = result.printerModelId,
                 nozzleDiameter = result.nozzleDiameter,
                 filaments = result.filaments,
                 filamentCount = state.catalog.projectFilaments.size,
-                plate = 1,
+                plate = plateIndex + 1,
                 details = JobDetails.of(state, outcome),
                 fromPlate = true,
             )

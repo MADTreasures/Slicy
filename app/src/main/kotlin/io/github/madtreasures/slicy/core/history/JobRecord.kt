@@ -1,13 +1,20 @@
 package io.github.madtreasures.slicy.core.history
 
+import io.github.madtreasures.slicy.engine.EngineSession
+import io.github.madtreasures.slicy.engine.NozzleGrouping
+import io.github.madtreasures.slicy.engine.SliceNozzle
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 /** How a job went, as far as the app saw it. */
 enum class JobOutcome {
@@ -78,6 +85,8 @@ data class JobEstimate(
     val nozzleDiameter: Double = 0.0,
     /** bytes */
     val fileSize: Long = 0,
+    /** The plate's logical nozzles. A rack printer maps these to its current hotends again on each reprint. */
+    val nozzleGrouping: NozzleGrouping? = null,
 )
 
 /** One job that was sent to a printer and started there. */
@@ -107,6 +116,8 @@ data class JobRecord(
     val cancelSeen: Boolean = false,
     /** the size of the job's snapshot as it was written; 0 if it has none or the size is not known */
     val snapshotBytes: Long = 0,
+    /** Size at write time of each other plate's snapshot, by 1-based plate number. */
+    val otherSnapshotBytes: Map<Int, Long> = emptyMap(),
 ) {
     /** The name of the job as the printer reports it ("subtask_name"): the file name without its ending. */
     val printerJobName: String get() = fileName.removeSuffix(PRINT_FILE_ENDING)
@@ -138,6 +149,7 @@ data class JobRecord(
                     "printer_model_name" to JsonPrimitive(estimate.printerModelName),
                     "nozzle_mm" to JsonPrimitive(finite(estimate.nozzleDiameter)),
                     "file_size" to JsonPrimitive(estimate.fileSize),
+                    "nozzle_grouping" to (estimate.nozzleGrouping?.toJson() ?: JsonNull),
                     "filaments" to JsonArray(
                         estimate.filaments.map {
                             JsonObject(
@@ -164,6 +176,9 @@ data class JobRecord(
             "id_seen" to JsonPrimitive(idSeen),
             "cancel_seen" to JsonPrimitive(cancelSeen),
             "snapshot_bytes" to JsonPrimitive(snapshotBytes),
+            "other_snapshot_bytes" to buildJsonObject {
+                for ((plate, bytes) in otherSnapshotBytes) put(plate.toString(), bytes)
+            },
         ),
     ).toString()
 
@@ -185,12 +200,13 @@ data class JobRecord(
             val p = o["printer"] as? JsonObject ?: return null
             val e = o["estimate"] as? JsonObject ?: JsonObject(emptyMap())
             val outcome = o.text("outcome")?.let { name -> JobOutcome.entries.firstOrNull { it.name == name } } ?: return null
+            val plate = o.int("plate")?.takeIf { it >= 1 } ?: 1
             JobRecord(
                 id = id,
                 name = o.text("name").orEmpty(),
                 sentAt = sentAt,
                 printer = JobPrinter(p.text("id").orEmpty(), p.text("name").orEmpty(), p.text("model").orEmpty(), p.text("serial").orEmpty()),
-                plate = o.int("plate")?.takeIf { it >= 1 } ?: 1,
+                plate = plate,
                 estimate = JobEstimate(
                     timeSeconds = e.long("time_s") ?: 0,
                     weightGrams = e.double("weight_g") ?: 0.0,
@@ -202,6 +218,7 @@ data class JobRecord(
                     printerModelName = e.text("printer_model_name").orEmpty(),
                     nozzleDiameter = e.double("nozzle_mm") ?: 0.0,
                     fileSize = e.long("file_size") ?: 0,
+                    nozzleGrouping = (e["nozzle_grouping"] as? JsonObject)?.grouping(),
                     filaments = (e["filaments"] as? JsonArray).orEmpty().mapNotNull { element ->
                         val f = element as? JsonObject ?: return@mapNotNull null
                         JobFilamentUse(
@@ -224,6 +241,50 @@ data class JobRecord(
                 idSeen = o.flag("id_seen"),
                 cancelSeen = o.flag("cancel_seen"),
                 snapshotBytes = o.long("snapshot_bytes")?.coerceAtLeast(0) ?: 0,
+                otherSnapshotBytes = buildMap {
+                    val sizes = o["other_snapshot_bytes"] as? JsonObject ?: return@buildMap
+                    for ((key, value) in sizes) {
+                        val number = key.toIntOrNull() ?: continue
+                        val bytes = (value as? JsonPrimitive)?.longOrNull ?: continue
+                        if (number in 1..EngineSession.MAX_PLATES && number != plate && bytes > 0) put(number, bytes)
+                    }
+                },
+            )
+        }.getOrNull()
+
+        private fun NozzleGrouping.toJson() = buildJsonObject {
+            fun nozzles(items: List<SliceNozzle>) = JsonArray(items.map {
+                buildJsonObject {
+                    put("diameter", it.diameter)
+                    put("volume_type", it.volumeType)
+                    put("extruder_id", it.extruderId)
+                    put("group_id", it.groupId)
+                }
+            })
+            put("used_logic_nozzles", nozzles(usedLogicNozzles))
+            put("nozzles_by_filament", buildJsonObject {
+                for ((index, items) in nozzlesByFilament) put(index.toString(), nozzles(items))
+            })
+            put("filament_change_sequence", JsonArray(filamentChangeSequence.map { JsonPrimitive(it) }))
+            put("support_dynamic_nozzle_map", supportDynamicNozzleMap)
+        }
+
+        /** A damaged grouping must never become a partial mapping request. Keep the rest of the job. */
+        private fun JsonObject.grouping(): NozzleGrouping? = runCatching {
+            fun nozzles(list: JsonElement?) = (list as JsonArray).map { element ->
+                val item = element as JsonObject
+                SliceNozzle(
+                    item.text("diameter")!!, item.int("volume_type")!!,
+                    item.int("extruder_id")!!, item.int("group_id")!!,
+                )
+            }
+            NozzleGrouping(
+                usedLogicNozzles = nozzles(this["used_logic_nozzles"]),
+                nozzlesByFilament = (this["nozzles_by_filament"] as JsonObject).entries.associate { (key, value) ->
+                    key.toInt() to nozzles(value)
+                },
+                filamentChangeSequence = (this["filament_change_sequence"] as JsonArray).map { (it as JsonPrimitive).content.toInt() },
+                supportDynamicNozzleMap = (this["support_dynamic_nozzle_map"] as JsonPrimitive).boolean,
             )
         }.getOrNull()
 

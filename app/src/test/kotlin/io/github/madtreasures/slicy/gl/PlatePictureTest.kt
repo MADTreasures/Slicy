@@ -1,6 +1,8 @@
 package io.github.madtreasures.slicy.gl
 
 import io.github.madtreasures.slicy.engine.Bed
+import io.github.madtreasures.slicy.engine.Scene
+import io.github.madtreasures.slicy.engine.ScenePlate
 import io.github.madtreasures.slicy.engine.WipeTower
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,6 +72,25 @@ class PlatePictureTest {
     )
 
     // --- the plate ------------------------------------------------------------------------------
+
+    @Test
+    fun theActivePlateAloneContributesObjectsShadowsAndOutlines() {
+        val bed = TestModels.squareBed(180.0)
+        val cube = TestModels.cube(36f)
+        val positions = listOf(TestModels.placed(46f, 50f), TestModels.placed(120f, 125f))
+        val copies = positions.mapIndexed { index, matrix -> TestModels.Copy(matrix, plate = index) }
+        val (scene, meshes) = TestModels.scene(bed, listOf(cube to copies))
+        val plates = positions.indices.map { ScenePlate(it, "", 1, 1, listOf(1), true, null, false) }
+        for ((plate, matrix) in positions.withIndex()) {
+            val current = Scene(bed, scene.objects, true, listOf(1), scene.triangles, null, plates, plate)
+            val input = RenderInput(current, meshes, colors, selectedObject = 0, selectedInstance = plate)
+            assertEquals(plate, input.visibleCopies.single().single().index)
+            val actual = GlRig.keep(draw(input), "plate-current-${plate + 1}")
+            val (single, oneMesh) = TestModels.scene(bed, listOf(cube to listOf(TestModels.Copy(matrix))))
+            val expected = draw(RenderInput(single, oneMesh, colors, selectedObject = 0))
+            assertTrue("another plate is visible", expected.difference(actual) < 0.0001f)
+        }
+    }
 
     @Test
     fun platesOfEverySizeHaveAGlowingEdge() {

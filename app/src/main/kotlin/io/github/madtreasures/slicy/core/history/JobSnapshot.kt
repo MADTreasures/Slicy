@@ -79,6 +79,8 @@ class SnapshotSource(
     /** called once per mesh, in order, while the file is written; [SnapshotHeader.meshCount] of them */
     val mesh: (Int) -> SnapshotMesh,
     val copies: List<SnapshotCopy>,
+    /** Known size for checking free space without reading the meshes a second time. */
+    val byteSize: Long? = null,
 )
 
 /**

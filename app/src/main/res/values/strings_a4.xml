@@ -1,0 +1,50 @@
+<resources>
+    <string name="import_one_plate">Combine on one plate</string>
+    <string name="import_plate_settings_warning">Plate overrides skipped.</string>
+    <string name="import_plate_settings_info">Slicy uses one print profile for the entire project. These settings from the file only apply to individual plates. Check them before slicing.</string>
+
+    <!-- Build plates in Files -->
+    <string name="plate_add">Add plate</string>
+    <string name="plate_menu">Plate actions</string>
+    <string name="plate_number">Plate %1$d</string>
+    <string name="plate_overview">All plates</string>
+    <string name="plate_empty">Empty</string>
+    <string name="plate_loaded">Objects on plate</string>
+    <string name="plate_sliced">Sliced</string>
+    <string name="plate_problem">Not printable</string>
+    <string name="plate_outside">Outside the print area</string>
+    <string name="plate_rename">Rename plate</string>
+    <string name="plate_delete">Delete plate</string>
+    <string name="plate_delete_title">Delete this plate?</string>
+    <string name="plate_delete_info">All copies on this plate will be removed along with the plate. Copies on other plates will stay. The remaining plates will be renumbered.</string>
+    <string name="plate_arrange">Arrange plate</string>
+    <string name="plate_arrange_all">Arrange all plates</string>
+    <string name="plate_arrange_all_title">Rearrange all plates?</string>
+    <string name="plate_arrange_all_info">Slicy fills the first plate, then places the remaining objects on subsequent plates. It adds plates as needed and removes empty plates after the first one.</string>
+    <string name="plate_move">Move to plate…</string>
+    <string name="plate_new">New plate</string>
+    <string name="plate_this_copy">Selected copy</string>
+    <string name="plate_all_copies">All copies on all plates</string>
+    <string name="plate_pending_copies">Copies without a place: %1$d</string>
+    <string name="plate_move_outside">Split across plates</string>
+    <string name="plate_move_outside_info">Slicy places copies that did not fit and objects completely outside this plate on new plates. Objects that only partly extend beyond the edge stay where they are.</string>
+    <string name="plate_slice">Slice plate</string>
+    <string name="plate_slice_all">Slice all</string>
+    <string name="plate_total">Sliced %1$d/%2$d · Total %3$s · %4$s</string>
+
+    <string name="slicing_plate_progress">Plate %1$d of %2$d</string>
+
+    <string name="send_plates">Plate to print</string>
+    <string name="send_plates_info">The file contains all printable plates that have been sliced. The printer starts the selected plate. To print another plate, select it and send the job again after removing the finished print.</string>
+    <string name="send_unsliced">Not sliced</string>
+    <string name="send_unsliced_info">Add objects to this plate if it is empty. Then slice it in Files before sending it to the printer.</string>
+    <string name="send_unprintable">Cannot print</string>
+    <string name="send_unprintable_info">This plate has no printable output. Check the slicing messages in Files, correct any problems and slice the plate again.</string>
+    <string name="send_mapping_wait">Waiting for nozzle assignment</string>
+    <string name="send_mapping_wait_info">The printer is choosing the hotends for this plate. Changing the plate, spools or print options starts a new request.</string>
+    <string name="send_mapping_failed">Nozzle assignment failed</string>
+    <string name="send_mapping_failed_info">The printer did not confirm a usable nozzle assignment. Check the hotends, spools and printer connection, then try again.</string>
+    <string name="send_mapping_retry">Try again</string>
+
+    <string name="job_plate_number">Plate %1$d</string>
+</resources>

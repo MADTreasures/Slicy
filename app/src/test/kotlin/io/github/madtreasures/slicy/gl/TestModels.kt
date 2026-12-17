@@ -617,7 +617,7 @@ object TestModels {
     )
 
     /** One copy of [shape] on the plate: where, and whether it fits. */
-    class Copy(val matrix: FloatArray, val inside: Boolean = true)
+    class Copy(val matrix: FloatArray, val inside: Boolean = true, val plate: Int = 0)
 
     /** What the engine would say about these objects on this plate. */
     fun scene(bed: Bed, objects: List<Pair<Shape, List<Copy>>>, tower: WipeTower? = null): Pair<Scene, List<ObjectMesh>> {
@@ -633,6 +633,7 @@ object TestModels {
                     i, copy.inside, copy.matrix,
                     Vec3(low[0].toDouble(), low[1].toDouble(), low[2].toDouble()), Vec3(high[0].toDouble(), high[1].toDouble(), high[2].toDouble()),
                     Vec3(copy.matrix[12].toDouble(), copy.matrix[13].toDouble(), copy.matrix[14].toDouble()), Vec3.ZERO, Vec3.ONE,
+                    plate = copy.plate,
                 )
             }
             sceneObjects.add(

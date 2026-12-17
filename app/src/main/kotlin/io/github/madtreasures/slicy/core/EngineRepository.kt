@@ -11,6 +11,7 @@ import io.github.madtreasures.slicy.engine.ImportInfo
 import io.github.madtreasures.slicy.engine.ImportOptions
 import io.github.madtreasures.slicy.engine.MeshData
 import io.github.madtreasures.slicy.engine.PrinterModel
+import io.github.madtreasures.slicy.engine.ProgressListener
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.SettingInfo
 import io.github.madtreasures.slicy.engine.SettingsLayout
@@ -51,7 +52,11 @@ class SliceOutcome(
     val toolpaths: ToolpathData?,
     val file: File,
     val jobName: String,
+    /** Shared by all plates of a slicing run. Selecting a plate does not start another run. */
     val serial: Long,
+    val plateIndex: Int = 0,
+    /** History needs the heights even after another plate has taken over the preview. */
+    val layerHeights: FloatArray? = toolpaths?.layerZ,
 )
 
 /** A file that was read and waits for the user's decision how to put it onto the plate. */
@@ -87,6 +92,10 @@ data class EngineState(
     val projectName: String = "",
     /** counts up whenever presets or settings may have changed */
     val settingsVersion: Int = 0,
+    /** Valid slices, indexed by their 0-based project plate. Only [slice] holds full tool paths. */
+    val slices: Map<Int, SliceOutcome> = emptyMap(),
+    /** Copies that did not fit when increasing the number on this plate. */
+    val pendingCopies: Int = 0,
 )
 
 /**
@@ -104,11 +113,13 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     private val incoming = ArrayDeque<Uri>()
     private val meshIds = AtomicLong()
     private var sliceSerial = 0L
+    private var overflowObject = -1
     private var started = false
     // Accessed only on the engine thread, like the nozzle inventory itself.
     private var hotends = HotendSettings()
 
     private val outputFile: File get() = File(File(app.filesDir, "output"), "plate.gcode.3mf")
+    private val stagingFile: File get() = File(outputFile.parentFile, "pending.gcode.3mf")
 
     private class Snapshot(
         val scene: Scene,
@@ -128,6 +139,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 val resources = withContext(Dispatchers.IO) {
                     ImportFiles.clearCache(app)
                     outputFile.delete()
+                    stagingFile.delete()
                     ResourceInstaller.install(app)
                 }
                 val saved = prefs.selections
@@ -220,26 +232,23 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         )
     }
 
-    private fun apply(snapshot: Snapshot, invalidate: Boolean = true) {
+    private fun apply(snapshot: Snapshot, slices: Map<Int, SliceOutcome>) {
         snapshot.selections?.let {
             // Opening plain geometry does not count as editing the initial profile.
             if (!prefs.profileUntouched || mutableState.value.catalog != snapshot.catalog) prefs.selections = it
         }
         mutableState.update { old ->
-            val selected = old.selectedObject.takeIf { it in snapshot.scene.objects.indices } ?: -1
-            val instances = snapshot.scene.objects.getOrNull(selected)?.instances?.size ?: 0
             old.copy(
                 scene = snapshot.scene,
                 meshes = snapshot.meshes,
                 catalog = snapshot.catalog,
-                selectedObject = selected,
-                selectedInstance = old.selectedInstance.takeIf { it in 0 until instances } ?: 0,
-                slice = if (invalidate) null else old.slice,
+                slice = slices[snapshot.scene.currentPlate],
+                slices = slices,
+                pendingCopies = 0,
                 projectName = if (snapshot.scene.isEmpty) "" else old.projectName,
                 settingsVersion = old.settingsVersion + 1,
-            )
+            ).selectCopy(if (snapshot.scene.currentPlate == old.scene.currentPlate) old.selectedObject else -1, old.selectedInstance)
         }
-        if (invalidate) outputFile.delete()
     }
 
     /**
@@ -250,20 +259,63 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         reload: (Int) -> Boolean = { false },
         removed: Int = -1,
         persist: Boolean = false,
+        selectOnly: Boolean = false,
+        removedPlate: Int = -1,
+        slicing: Slicing? = null,
         block: EngineSession.() -> Unit,
     ) {
-        val old = mutableState.value.meshes.let { list -> if (removed in list.indices) list.filterIndexed { i, _ -> i != removed } else list }
-        val snapshot = SlicerEngine.run {
+        val before = mutableState.value
+        val old = before.meshes.let { list -> if (removed in list.indices) list.filterIndexed { i, _ -> i != removed } else list }
+        var archiveError: Throwable? = null
+        val (snapshot, slices) = SlicerEngine.run {
             val failure = try {
                 block()
                 null
             } catch (e: Throwable) {
                 e
             }
-            takeSnapshot(old, reload, persist, failure)
+            // Even a failed slice cannot have changed the object meshes. In particular, avoid
+            // allocating all of them again after cancellation or an out-of-memory error.
+            val snapshot = if (slicing != null || selectOnly) Snapshot(scene(), old, catalog(), null, failure)
+            else takeSnapshot(old, reload, persist, failure)
+            val scene = snapshot.scene
+            val output = outputFile
+            fun reusable() = (selectOnly || (slicing != null && isCancelling())) && scene.matchesArchive(before.slices, output.length())
+            val size = try {
+                if (reusable()) output.length() else updateArchive(scene, slicing, failure)
+            } catch (e: Throwable) {
+                archiveError = e
+                // The printer file may have been ready before we were asked to cancel the export.
+                if (reusable()) {
+                    output.length()
+                } else {
+                    output.delete()
+                    0L
+                }
+            } finally {
+                stagingFile.delete()
+            }
+            val name = before.projectName.ifBlank { app.getString(R.string.app_name) }
+            val dropped = if (scene.plates.size < before.scene.plates.size) removedPlate else -1
+            val previous = when {
+                dropped < 0 && scene.plates.size < before.scene.plates.size -> emptyMap()
+                slicing?.all == false && failure == null && !isCancelling() -> before.slices - scene.currentPlate
+                else -> before.slices
+            }
+            if (slicing != null && failure == null && !isCancelling()) sliceSerial++
+            val outcomes = try {
+                scene.sliceOutcomes(previous, dropped, output, size, name, sliceSerial) { plate ->
+                    previewPaths(plate, slicing)
+                }
+            } finally {
+                if (slicing != null) releaseToolpaths()
+            }
+            snapshot to outcomes
         }
-        apply(snapshot)
+        apply(snapshot, slices)
         snapshot.failure?.let { throw it }
+        archiveError?.let { throw it }
+        if (slicing != null && mutableState.value.busy?.cancelling == true) throw EngineException(EngineException.CANCELED, "")
     }
 
     /** Starts a task unless another one is running. Returns false if it was not started. */
@@ -355,7 +407,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
             }
             val plateIsEmpty = mutableState.value.scene.isEmpty
             val hasChoices = if (info.isProject) {
-                info.plates.size > 1 || (plateIsEmpty && (info.filaments.isNotEmpty() || info.settings.isNotEmpty()))
+                info.plates.size > 1 || info.plates.any { it.settings.isNotEmpty() } ||
+                    (plateIsEmpty && (info.filaments.isNotEmpty() || info.settings.isNotEmpty()))
             } else {
                 info.unitHint.isNotEmpty()
             }
@@ -404,29 +457,125 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
             val name = file.displayName.substringBeforeLast('.').ifBlank { file.displayName }
             mutableState.update { it.copy(projectName = name) }
         }
-        if (!mutableState.value.scene.allInside) notify(Notice.Message(R.string.notice_not_all_inside))
+        // Files shows the warning next to the move action until everything fits.
     }
 
     // --- plate ----------------------------------------------------------------------------------
 
     fun select(objectIndex: Int, instanceIndex: Int = 0) {
-        mutableState.update { state ->
-            val valid = objectIndex in state.scene.objects.indices
-            state.copy(selectedObject = if (valid) objectIndex else -1, selectedInstance = if (valid) instanceIndex.coerceAtLeast(0) else 0)
+        mutableState.update { it.selectCopy(objectIndex, instanceIndex).copy(pendingCopies = 0) }
+    }
+
+    fun addPlate() {
+        task(BusyKind.WORKING) { change { addPlate() } }
+    }
+
+    fun selectPlate(index: Int) {
+        if (index == mutableState.value.scene.currentPlate) return
+        task(BusyKind.WORKING) { change(selectOnly = true) { selectPlate(index) } }
+    }
+
+    fun renamePlate(index: Int, name: String) {
+        task(BusyKind.WORKING) { change { renamePlate(index, name) } }
+    }
+
+    fun removePlate(index: Int) {
+        task(BusyKind.WORKING) {
+            select(-1)
+            change(removedPlate = index) { removePlate(index) }
         }
+    }
+
+    fun moveToPlate(objectIndex: Int, instanceIndex: Int = EngineSession.ALL_COPIES, plate: Int = EngineSession.NEW_PLATE) {
+        task(BusyKind.ARRANGING) {
+            var target = plate
+            change { target = moveToPlate(objectIndex, instanceIndex, plate) }
+            if (mutableState.value.scene.plates.getOrNull(target)?.allInside == false) notify(Notice.Message(R.string.notice_not_all_inside))
+        }
+    }
+
+    fun arrangeAll() {
+        task(BusyKind.ARRANGING) {
+            var fits = true
+            change { fits = arrangeAll() }
+            if (!fits) notify(Notice.Message(R.string.notice_arrange_no_room))
+        }
+    }
+
+    fun moveOutsideToNewPlates() {
+        task(BusyKind.ARRANGING) {
+            val state = mutableState.value
+            val index = overflowObject
+            var fits = true
+            change {
+                fits = if (state.pendingCopies > 0) {
+                    placeCopiesOnNewPlates(state.scene, index, state.pendingCopies)
+                } else {
+                    moveOutsideToNewPlates() > 0
+                }
+            }
+            if (!fits || !mutableState.value.scene.allInside) notify(Notice.Message(R.string.notice_arrange_no_room))
+        }
+    }
+
+    /** setInstanceCount discards copies that do not fit. Recreate just that remainder. */
+    private fun EngineSession.placeCopiesOnNewPlates(scene: Scene, index: Int, count: Int): Boolean {
+        val copies = scene.objects[index].instances
+        val source = copies.first { it.plate == scene.currentPlate }
+        val first = copies.first()
+        var nextInstance = copies.size
+        var remaining = count
+        var plates = scene.plates.size
+        try {
+            while (remaining > 0 && plates < EngineSession.MAX_PLATES) {
+                val added = addPlate()
+                // On an empty plate the engine clones the first copy in the project. If the
+                // original plate's copy differs, give the new plate its own template first.
+                if (source.scale != first.scale || source.rotation != first.rotation) {
+                    if (setInstanceCount(index, 1) == 0) {
+                        removePlate(added)
+                        break
+                    }
+                    setInstanceTransform(index, nextInstance, source.offset, source.rotation, source.scale)
+                }
+                val made = setInstanceCount(index, remaining)
+                if (made == 0) {
+                    removePlate(added)
+                    break
+                }
+                nextInstance += made
+                remaining -= made
+                plates++
+            }
+        } finally {
+            selectPlate(scene.currentPlate)
+        }
+        return remaining == 0
     }
 
     fun removeObject(index: Int) {
         task(BusyKind.WORKING) {
-            mutableState.update { it.copy(selectedObject = -1) }
-            change(removed = index) { removeObject(index) }
+            select(-1)
+            val scene = mutableState.value.scene
+            val shared = scene.objects.getOrNull(index)?.instances?.any { it.plate != scene.currentPlate } == true
+            change(removed = if (shared) -1 else index) { removeObject(index) }
         }
     }
 
     fun clearPlate() {
         task(BusyKind.WORKING) {
-            mutableState.update { it.copy(selectedObject = -1) }
-            change(reload = { true }) { clearScene() }
+            select(-1)
+            val scene = mutableState.value.scene
+            change {
+                if (scene.plates.size <= 1) {
+                    clearScene()
+                } else {
+                    // Removing the last copy also removes its object, shifting later indices down.
+                    for (obj in scene.objects.asReversed()) {
+                        if (obj.instances.any { it.plate == scene.currentPlate }) removeObject(obj.index)
+                    }
+                }
+            }
         }
     }
 
@@ -435,7 +584,11 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         task(BusyKind.ARRANGING) {
             var made = wanted
             change { made = setInstanceCount(index, wanted) }
-            if (made < wanted) notify(Notice.Message(R.string.notice_copies_limited, listOf(made)))
+            if (made < wanted) {
+                overflowObject = index
+                mutableState.update { it.copy(pendingCopies = wanted - made) }
+                notify(Notice.Message(R.string.notice_copies_limited, listOf(made)))
+            }
         }
     }
 
@@ -447,14 +600,17 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         task(BusyKind.ARRANGING) { change { autoOrient(index) } }
     }
 
-    /** Sets the size of all copies of an object relative to the size in the file. */
+    /** Sets the size of all copies on this plate relative to the size in the file. */
     fun setScale(index: Int, factor: Double) {
-        val obj = mutableState.value.scene.objects.getOrNull(index) ?: return
+        val scene = mutableState.value.scene
+        val obj = scene.objects.getOrNull(index) ?: return
         if (!(factor > 0.0) || factor.isNaN() || factor.isInfinite()) return
         val scale = Vec3(factor, factor, factor)
         task(BusyKind.WORKING) {
             change {
-                for (instance in obj.instances) setInstanceTransform(index, instance.index, instance.offset, instance.rotation, scale)
+                for (instance in obj.instances) {
+                    if (instance.plate == scene.currentPlate) setInstanceTransform(index, instance.index, instance.offset, instance.rotation, scale)
+                }
                 dropToBed(index)
             }
         }
@@ -574,34 +730,109 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
 
     // --- slicing --------------------------------------------------------------------------------
 
-    fun slice() {
+    fun slice() = runSlice(all = false)
+
+    fun sliceAll() = runSlice(all = true)
+
+    private fun runSlice(all: Boolean) {
         val accepted = task(BusyKind.SLICING) {
-            mutableState.update { it.copy(slice = null) }
-            val output = outputFile
-            output.delete()
             val token = WorkService.begin(app, app.getString(R.string.work_slicing))
             try {
-                val (result, toolpaths) = SlicerEngine.run {
-                    val result = slice(output) { percent, message ->
-                        progress(percent, message)
-                        WorkService.update(token, message, percent)
+                val run = Slicing(all, token, mutableState.value.scene)
+                var problem: EngineException? = null
+                change(slicing = run) {
+                    if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
+                    if (all) {
+                        val results = sliceAll(run.listener)
+                        val scene = scene()
+                        val plate = scene.plateAfterSliceAll()
+                        if (plate != scene.currentPlate) selectPlate(plate)
+                        // Some errors (for instance, no room for the G-code) do not stay on the plate.
+                        results.plates.firstNotNullOfOrNull { it.error }?.let {
+                            problem = EngineException(it.code, it.message)
+                        }
+                    } else {
+                        // slice() always writes plate 1. Its file is only usable as-is for a single plate.
+                        slice(stagingFile, run.listener)
                     }
-                    val paths = try {
-                        toolpaths()
-                    } catch (e: Throwable) {
-                        null // the preview needs more memory than there is
-                    }
-                    releaseToolpaths()
-                    Pair(result, paths)
                 }
-                val name = mutableState.value.projectName.ifBlank { app.getString(R.string.app_name) }
-                val outcome = SliceOutcome(result, toolpaths, output, name, ++sliceSerial)
-                mutableState.update { it.copy(slice = outcome) }
+                problem?.let { report(it) }
             } finally {
                 WorkService.end(token)
             }
         }
         if (!accepted) notify(Notice.Message(R.string.notice_busy))
+    }
+
+    private fun isCancelling() = mutableState.value.busy?.cancelling == true
+
+    private inner class Slicing(val all: Boolean, private val token: Int, scene: Scene) {
+        private val nonempty = scene.plates.filterNot { it.isEmpty }
+        private val plateCount = scene.plates.size
+        private val sliceShare = if (all || plateCount > 1) 85 else 100
+        private val position = Regex("""^.*? \((\d+)/\d+\)(?:: (.*))?$""")
+
+        private fun show(percent: Int, message: String) {
+            progress(percent, message)
+            WorkService.update(token, message, percent)
+        }
+
+        val listener = ProgressListener { percent, message ->
+            // The native progress prefix carries the ordinal among nonempty plates. Display the
+            // actual plate number, even when some earlier plates were skipped.
+            val match = if (all) position.matchEntire(message) else null
+            val plate = match?.groupValues?.get(1)?.toIntOrNull()?.let { nonempty.getOrNull(it - 1) }
+            val text = if (match == null || plate == null) message else {
+                val title = app.getString(R.string.slicing_plate_progress, plate.index + 1, plateCount)
+                val stage = match.groupValues[2]
+                if (stage.isBlank()) title else "$title · $stage"
+            }
+            show(if (percent < 0) -1 else percent * sliceShare / 100, text)
+        }
+
+        val exporting = ProgressListener { percent, message ->
+            show(if (percent < 0) -1 else sliceShare + percent * (100 - sliceShare) / 100, message)
+        }
+
+        fun reading(plate: Int) {
+            if (plateCount > 1) show(-1, app.getString(R.string.slicing_plate_progress, plate + 1, plateCount))
+        }
+    }
+
+    /** Replace the shared file only once it is complete. It also contains the unsliced model of
+     * every plate, so even an edit to an unsliced plate can require a new export. */
+    private fun EngineSession.updateArchive(scene: Scene, run: Slicing?, failure: Throwable?): Long {
+        val output = outputFile
+        val pending = stagingFile
+        val single = scene.plates.size == 1
+        val ready = single && run?.all == false && failure == null
+        if (isCancelling() || (!ready && scene.plates.none { it.sliced && it.summary?.printable == true })) {
+            output.delete()
+            return 0
+        }
+        if (!ready) {
+            // The engine selects precisely the plates with valid, printable slices, retaining
+            // their project numbers in the archive. A partial result is useful after a failure.
+            pending.delete()
+            exportPlates(pending, withModel = !single, progress = run?.exporting)
+        }
+        if (pending.length() == 0L || !pending.renameTo(output)) {
+            throw EngineException(EngineException.EXPORT, app.getString(R.string.error_export))
+        }
+        return output.length()
+    }
+
+    private fun EngineSession.previewPaths(plate: Int, run: Slicing?): ToolpathData? {
+        if (isCancelling()) return null
+        return try {
+            run?.reading(plate)
+            loadPlateToolpaths(plate)
+            toolpaths()
+        } catch (e: Throwable) {
+            null // A missing preview must not prevent printing the valid G-code.
+        } finally {
+            releaseToolpaths()
+        }
     }
 
     /** Stops the running slicing. */
@@ -614,7 +845,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
 
     /** Writes the print file to a place that the user picked. */
     suspend fun exportTo(uri: Uri): Boolean {
-        val file = mutableState.value.slice?.file ?: return false
+        val state = mutableState.value
+        val file = state.slices.values.firstOrNull { it.result.size > 0 }?.file ?: return false
         return withContext(Dispatchers.IO) {
             try {
                 val output = app.contentResolver.openOutputStream(uri, "w") ?: return@withContext false

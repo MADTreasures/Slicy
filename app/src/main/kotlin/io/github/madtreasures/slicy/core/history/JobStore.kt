@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.core.history
 
+import io.github.madtreasures.slicy.engine.EngineSession
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -23,7 +24,12 @@ data class JobEntry(
     val printFile: File?,
     /** the snapshot of the plate (see [JobSnapshot]); null if there is none or it has been dropped */
     val snapshot: File?,
-)
+    /** Snapshots of the other plates that are still on disk, by 1-based plate number. */
+    val otherSnapshots: Map<Int, File> = emptyMap(),
+) {
+    /** The plate being printed may have been started on the printer itself. */
+    fun snapshotForPlate(plate: Int): File? = if (plate == record.plate) snapshot else otherSnapshots[plate]
+}
 
 /**
  * The jobs that were sent, in the app's private storage, one folder per job:
@@ -31,7 +37,8 @@ data class JobEntry(
  * history/<id>/job.json         the record
  * history/<id>/thumbnail.png    the picture of the plate, from the print file
  * history/<id>/print.gcode.3mf  the print file, for sending it again
- * history/<id>/scene.bin        the snapshot of the plate (JobSnapshot)
+ * history/<id>/scene.bin        the snapshot of the started plate (JobSnapshot)
+ * history/<id>/scene_<n>.bin    each other printable plate of the same file (n from 1)
  * ```
  * A new job is put together in `history/.new-<id>/` and renamed to `<id>` once it is whole; its
  * files are on the storage before its record is written, and the record before the folder is
@@ -43,8 +50,8 @@ data class JobEntry(
  *
  * What is kept ([Limits]): the newest 200 records with their pictures; print files for the newest
  * jobs, at most 5 and at most 500 MB together; snapshots of the newest jobs, at most 300 MB
- * together. A file that does not fit is dropped together with those of all older jobs; the record
- * stays and says so.
+ * together. Within a job the started plate comes first, then the others in plate order. A file
+ * that does not fit is dropped together with those of all older jobs; the record stays.
  *
  * Not thread-safe: one thread works with it ([JobHistory]'s).
  *
@@ -67,6 +74,7 @@ class JobStore(
     /** A job that is being put together. */
     class Staged internal constructor(val id: String, internal val dir: File) {
         val printFile: File get() = File(dir, PRINT_FILE)
+        internal val otherPlates = mutableSetOf<Int>()
     }
 
     private var entries: List<JobEntry> = emptyList()
@@ -126,12 +134,18 @@ class JobStore(
         printFile = File(dir, PRINT_FILE).takeIf { it.isFile },
         // a snapshot that is not whole, or not the one that was written, is no snapshot
         snapshot = File(dir, SNAPSHOT).takeIf { JobSnapshot.looksWhole(it, record.snapshotBytes) },
+        otherSnapshots = buildMap {
+            for ((plate, size) in record.otherSnapshotBytes.toSortedMap()) {
+                val file = otherSnapshot(dir, plate)
+                if (JobSnapshot.looksWhole(file, size)) put(plate, file)
+            }
+        },
     )
 
     /**
      * Starts a new job and secures its print file right away: the app writes the next print file
      * to the same place, and removes the old one when the plate changes. A job that repeats
-     * [earlier] secures its picture and snapshot as well, which may be removed in the meantime.
+     * [earlier] secures its picture and snapshots as well, which may be removed in the meantime.
      */
     fun begin(id: String, printFile: File?, earlier: JobEntry? = null): Staged {
         synchronized(staging) { staging.add(id) }
@@ -145,6 +159,9 @@ class JobStore(
             }
             earlier?.thumbnail?.let { runCatching { linkOrCopy(it, File(dir, THUMBNAIL)) } }
             earlier?.snapshot?.let { runCatching { linkOrCopy(it, File(dir, SNAPSHOT)) } }
+            for ((plate, file) in earlier?.otherSnapshots.orEmpty()) {
+                runCatching { linkOrCopy(file, otherSnapshot(dir, plate)) }.onSuccess { staged.otherPlates.add(plate) }
+            }
             return staged
         } catch (e: Exception) {
             abandon(Staged(id, dir))
@@ -159,7 +176,15 @@ class JobStore(
      * @param snapshot writes the snapshot into the file it is given, and makes sure that it is on the
      *   storage before it returns; null if there is none (a job sent again keeps that of the job it repeats)
      */
-    fun complete(staged: Staged, record: JobRecord, snapshot: ((File) -> Unit)? = null): List<JobEntry> {
+    fun complete(staged: Staged, record: JobRecord, snapshot: ((File) -> Unit)? = null): List<JobEntry> =
+        complete(staged, record, snapshot, emptyMap())
+
+    internal fun complete(
+        staged: Staged,
+        record: JobRecord,
+        snapshot: ((File) -> Unit)?,
+        otherSnapshots: Map<Int, SnapshotSource>,
+    ): List<JobEntry> {
         try {
             require(record.id == staged.id) { "the record belongs to another job" }
             val dir = staged.dir
@@ -172,9 +197,13 @@ class JobStore(
                 runCatching { snapshot(scene) }.onFailure { scene.delete() }
             }
             // the record says how large its snapshot is: a file of another size is not that snapshot
-            val whole = record.copy(snapshotBytes = if (JobSnapshot.looksWhole(scene)) scene.length() else 0)
-            if (whole.snapshotBytes == 0L) scene.delete()
-            writeRecord(dir, whole)
+            val size = if (JobSnapshot.looksWhole(scene)) scene.length() else 0L
+            if (size == 0L) scene.delete()
+            val completed = record.copy(
+                snapshotBytes = size,
+                otherSnapshotBytes = saveOtherPlates(staged, record.plate, otherSnapshots, limits.snapshotBytes - size),
+            )
+            val whole = writeRecord(dir, completed)
             val target = File(root, whole.id)
             if (target.exists()) throw IOException("$target exists")
             if (!dir.renameTo(target)) throw IOException("cannot rename $dir")
@@ -188,6 +217,33 @@ class JobStore(
         }
     }
 
+    /** Bound the staging folder too: avoid writing up to 36 complete copies of a large shared mesh. */
+    private fun saveOtherPlates(staged: Staged, sent: Int, sources: Map<Int, SnapshotSource>, space: Long): Map<Int, Long> {
+        var remaining = space
+        val sizes = mutableMapOf<Int, Long>()
+        for (plate in (staged.otherPlates + sources.keys).sorted()) {
+            val file = otherSnapshot(staged.dir, plate)
+            val source = sources[plate]
+            if (plate == sent || plate !in 1..EngineSession.MAX_PLATES || remaining <= 0) {
+                file.delete()
+                continue
+            }
+            if (source != null) {
+                file.delete() // never overwrite a hard link to a previous job
+                if (source.header.plate != plate || (source.byteSize ?: 0L) > remaining) continue
+                runCatching { JobSnapshot.write(file, source) }.onFailure { file.delete() }
+            }
+            val size = file.length()
+            if (size <= remaining && JobSnapshot.looksWhole(file)) {
+                sizes[plate] = size
+                remaining -= size
+            } else {
+                file.delete()
+            }
+        }
+        return sizes
+    }
+
     /** Gives up a job that was started with [begin]. */
     fun abandon(staged: Staged) {
         deleteTree(staged.dir)
@@ -197,8 +253,8 @@ class JobStore(
     /** Writes the changed record of a job that is in the history. */
     fun update(record: JobRecord): List<JobEntry> {
         val entry = entries.firstOrNull { it.record.id == record.id } ?: return entries
-        writeRecord(File(root, record.id), record)
-        entries = entries.map { if (it === entry) it.copy(record = record) else it }
+        val saved = writeRecord(File(root, record.id), record)
+        entries = entries.map { if (it === entry) it.copy(record = saved) else it }
         return entries
     }
 
@@ -235,6 +291,16 @@ class JobStore(
         var printFull = false
         var snapshotBytes = 0L
         var snapshotsFull = false
+        fun keepSnapshot(file: File): Boolean {
+            val size = file.length()
+            if (!snapshotsFull && snapshotBytes + size <= limits.snapshotBytes) {
+                snapshotBytes += size
+                return true
+            }
+            snapshotsFull = true
+            file.delete()
+            return false
+        }
         return sorted.take(limits.records).map { entry ->
             var kept = entry
             entry.printFile?.let { file ->
@@ -248,15 +314,10 @@ class JobStore(
                     kept = kept.copy(printFile = null)
                 }
             }
-            entry.snapshot?.let { file ->
-                val size = file.length()
-                if (!snapshotsFull && snapshotBytes + size <= limits.snapshotBytes) {
-                    snapshotBytes += size
-                } else {
-                    snapshotsFull = true
-                    file.delete()
-                    kept = kept.copy(snapshot = null)
-                }
+            if (entry.snapshot != null && !keepSnapshot(entry.snapshot)) kept = kept.copy(snapshot = null)
+            if (entry.otherSnapshots.isNotEmpty()) {
+                val others = entry.otherSnapshots.filterValues(::keepSnapshot)
+                if (others.size != entry.otherSnapshots.size) kept = kept.copy(otherSnapshots = others)
             }
             kept
         }
@@ -274,8 +335,15 @@ class JobStore(
         if (!linked) writeAtomically(target) { out -> source.inputStream().use { copy(it, out) } }
     }
 
-    private fun writeRecord(dir: File, record: JobRecord) {
-        writeAtomically(File(dir, RECORD)) { it.write(record.toJson().toByteArray(Charsets.UTF_8)) }
+    private fun writeRecord(dir: File, record: JobRecord): JobRecord {
+        val bytes = record.toJson().toByteArray(Charsets.UTF_8)
+        // Extremely long filament change sequences can exceed the record limit. Keep the
+        // job readable and block rack reprints instead of passing on a truncated sequence.
+        if (bytes.size > MAX_RECORD_BYTES && record.estimate.nozzleGrouping != null) {
+            return writeRecord(dir, record.copy(estimate = record.estimate.copy(nozzleGrouping = null)))
+        }
+        writeAtomically(File(dir, RECORD)) { it.write(bytes) }
+        return record
     }
 
     companion object {
@@ -283,6 +351,8 @@ class JobStore(
         const val THUMBNAIL = "thumbnail.png"
         const val PRINT_FILE = "print.gcode.3mf"
         const val SNAPSHOT = JobSnapshot.FILE_NAME
+
+        private fun otherSnapshot(dir: File, plate: Int) = File(dir, "scene_$plate.bin")
 
         private const val NEW = ".new-"
         private const val GONE = ".gone-"

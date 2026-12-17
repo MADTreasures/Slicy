@@ -1,0 +1,140 @@
+{
+  "step": "A4",
+  "base": "5b036a32220ccecce5d8497a926df55c68cefb00",
+  "summary": "Projects can contain up to 36 build plates. Files shows the current plate. The print archive can hold multiple printable plates, and one LAN start addresses one plate.",
+  "workspace": [
+    "A single unnamed plate has an add-plate icon. Multiple plates or a named plate get a scrolling strip. The active chip stays visible and opens the same menu as the overflow button. An overview lists statuses, estimates and totals. States distinguish empty, occupied, sliced, outside and failed plates.",
+    "Adding selects the new plate. Deleting a plate requires confirmation. Its copies go with it and the previous plate becomes current, or the new first one if the old first was removed. The last plate cannot be deleted. Clearing and object removal only affect the current plate.",
+    "Move a selected copy or all its copies to an existing or new plate. Moving retains the source plate. Offer new plates for fully outside objects and overflow copies. A partially outside object stays available for manual correction.",
+    "Arrange all requires confirmation. The engine fills earlier plates first, creates more as necessary and removes newly empty plates except plate 1. It keeps the current plate when possible and otherwise uses the deletion rule.",
+    "The engine owns plates, instances and validity. State survives rotation in the application repository. After process death the profile is restored, but like the single-plate editor, an unsaved scene must be opened again.",
+    "GPU uploads, rendering, shadows, picking and outlines use only copies on the current plate with original indices. A switch ends any in-progress drag."
+  ],
+  "slicing": [
+    "The normal action slices the current plate. Slice all reuses valid results, skips empty plates and records errors independently. Progress in WorkService names the plate. Cancelling stops the operation. A failed nonempty plate remains current for inspection, an empty current plate switches to the first sliced one if available.",
+    "Engine fingerprints govern per-plate invalidation. A changed profile invalidates all results. Keep full tool paths only for the visible plate, loading others on demand. Retain small layer-height arrays for history within snapshot limits.",
+    "Use the original single-plate file when possible. For multiple plates, exportPlates(withModel=true) writes a shared archive with all geometry for reimport and G-code only for valid printable plates. Staging prevents an incomplete archive from being sent. Reusing the archive on a selection change requires matching plate numbers, summaries and length.",
+    "Import defaults to preserving the original plates and names. They replace an empty scene or append to an existing project with the first imported plate current. Combining, choosing a single plate and opening plain geometry target the current plate. File-specific per-plate settings are listed behind ⓘ and are not applied."
+  ],
+  "send": [
+    "Use the current printable plate by default, then the first printable alternative. Show unavailable plates and why. A different selection on Send does not change the editor. Upload the shared archive once per send. LAN starts only Metadata/plate_<n>.gcode using the selected one-based file number. There is no automatic sequence of starts.",
+    "Nozzle grouping is taken from the selected slice or retained estimate. Requests bind to the connection, capabilities, plate, nozzle context, spools, nozzle inventory and options. A change, retry or reprint requires fresh state. The send button waits for a verified mapping or an explicit NotNeeded response when the context allows one. Recheck before upload and before start. Timeouts, incomplete reports and unknown or inconsistent mappings stay blocked."
+  ],
+  "history": [
+    "Plate numbers in the archive, command and record count from 1. Time, mass, layer heights, included copies and Metadata/plate_<n>.png belong to the started plate. The list and detail identify the plate on multi-plate jobs. Reprints retain the recorded plate and nozzle grouping but never reuse an old mapping.",
+    "scene.bin holds the sent plate. Each retained sibling has scene_<n>.bin with a byte count in other_snapshot_bytes of the same job.json. JobEntry.snapshotForPlate(n) looks them up without creating history entries for jobs never started. The shared 300 MiB cap prioritizes recent jobs and the sent plate before siblings. Old format-1 records load without siblings.",
+    "If the grouping is malformed or would put a record over 256 KiB, the job stays readable without a grouping. Reprinting to a rack printer then stays blocked."
+  ],
+  "strings_added_both_languages": {
+    "value": [
+      "plate_number",
+      "plate_pending_copies",
+      "plate_total",
+      "job_plate_number"
+    ],
+    "state": [
+      "plate_empty",
+      "plate_loaded",
+      "plate_sliced",
+      "slicing_plate_progress",
+      "send_mapping_wait"
+    ],
+    "short warning": [
+      "plate_problem",
+      "plate_outside",
+      "import_plate_settings_warning",
+      "send_unsliced",
+      "send_unprintable",
+      "send_mapping_failed"
+    ],
+    "explanation behind ⓘ": [
+      "import_plate_settings_info",
+      "plate_arrange_all_info",
+      "plate_delete_info",
+      "plate_move_outside_info",
+      "send_mapping_failed_info",
+      "send_mapping_wait_info",
+      "send_plates_info",
+      "send_unprintable_info",
+      "send_unsliced_info"
+    ],
+    "label or action": [
+      "import_one_plate",
+      "plate_add",
+      "plate_all_copies",
+      "plate_arrange",
+      "plate_arrange_all",
+      "plate_arrange_all_title",
+      "plate_delete",
+      "plate_delete_title",
+      "plate_menu",
+      "plate_move",
+      "plate_move_outside",
+      "plate_new",
+      "plate_overview",
+      "plate_rename",
+      "plate_slice",
+      "plate_slice_all",
+      "plate_this_copy",
+      "send_mapping_retry",
+      "send_plates"
+    ]
+  },
+  "strings_changed": {
+    "en": {
+      "import_all_plates": {
+        "old": "All plates",
+        "new": "Keep all plates"
+      }
+    },
+    "de": {
+      "import_all_plates": {
+        "old": "Alle Platten",
+        "new": "Alle Platten übernehmen"
+      }
+    }
+  },
+  "shared_files": {
+    "app/build.gradle.kts": "Compile the existing synthetic TestProjects fixture from the engine for unit tests only.",
+    "ui/AppRoot.kt": "Import choices, plate-specific warnings and wiring for the send screen.",
+    "journey/FakePrinter.kt": "Add H2C version, status and controllable mapping answers.",
+    "journey/InfoAuditJourneyTest.kt": "Add multi-plate import, strip, actions, overview, rename, arrange-all and delete confirmations, move and send choices in both languages. Every new *_info is included by Explanations.names().",
+    "gl/TestModels.kt and gl/PlatePictureTest.kt": "Verify isolation of visible copies with real GLES and separate reference renders.",
+    "docs/next-steps/reports/A4.json": "Record implementation and verification."
+  },
+  "verification": {
+    "app": {
+      "tests": 352,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 55 screens, 72 info boxes opened, 193 engine texts checked",
+      "audit: 55 screens, 73 info boxes opened, 184 engine texts checked"
+    ],
+    "commands": [
+      ":app:testDebugUnitTest with the host engine, required software EGL rig, local sample project and status samples, isolated Mosquitto and vsftpd stand-in, and full screenshot capture. Fork one JVM per test class, first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "journeys": [
+      "Fit two 200 mm cubes on separate plates, move one copy, rename plate 2 and delete plate 3 with confirmation. Slice two plates, preview plate 2, save through the document picker and reimport the exported archive in all three modes.",
+      "Send plate 2 from preview 1, compare uploaded bytes and G-code entry, verify history estimates, distinct thumbnail, both snapshots and a reprint of plate 2.",
+      "Simulate H2C silence, timeout and retry, then plate and spool switches and a stale answer. Start plate 2 with the fresh mapping and require a new answer for its history reprint."
+    ],
+    "screenshots_reviewed": [
+      "The selected chip remains visible when the strip scrolls. The menu distinguishes local and project actions. Moving one copy and moving all copies have separate controls. The import dialog defaults to keeping all plates.",
+      "Plate 2 selected and unsliced plate 3 unavailable. The two-cube history thumbnail and estimate match plate 2. The rack timeout has a visible retry and an info button.",
+      "Robolectric captures Compose controls without the GL surface. Software EGL renders plate-current-1 and plate-current-2 separately and compares each to a single-plate reference. Only the active copy casts a shadow and gets an outline."
+    ],
+    "lint": "No errors or warnings.",
+    "api_28": "1581 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 834 different uses of the platform",
+    "additional_release_check": "Intermediate arm64 release 2.0.0 (2) for a fresh install. API 28 check of 833 platform uses passed, v2 signature verified with the new private key, original library bytes match, 16 KiB alignment verified. The APK, checksum and signing files are excluded from Git.",
+    "regressions": "A very large font in small landscape mode exposed ellipsis on the overflow action. Shortened the label and allowed wrapping, then repeated the targeted layout test and the entire suite. Two early failures for malformed rack data passed after the guards and the matching tests were built together."
+  },
+  "open_issues": [
+    "No physical phone, no real print of plate N and no live rack printer response. Verify actual hotend selection, firmware variations, performance and memory pressure on large projects on real equipment.",
+    "Selecting a sibling snapshot for a job started later at the printer is left to dashboard and foreign-job matching. A missing or trimmed snapshot does not prevent a print."
+  ]
+}

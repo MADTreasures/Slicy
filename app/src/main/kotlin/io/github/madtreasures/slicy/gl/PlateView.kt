@@ -127,6 +127,11 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
 
     fun setInput(newInput: RenderInput) {
         val sceneChanged = newInput.scene !== input.scene
+        if (newInput.scene.currentPlate != input.scene.currentPlate) {
+            // A pointer that went down on the previous plate must not drag a copy here.
+            gesture = Gesture.IGNORE
+            pendingDrag = null
+        }
         input = newInput
         renderer.input = newInput
         if (sceneChanged) {
@@ -255,8 +260,8 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
         if (input.preview || width <= 0 || height <= 0) return null
         val ray = camera.ray(x, y, width, height)
         var best: Hit? = null
-        for ((index, obj) in input.scene.objects.withIndex()) {
-            for (instance in obj.instances) {
+        for ((index, copies) in input.visibleCopies.withIndex()) {
+            for (instance in copies) {
                 val distance = ray.hitBox(
                     instance.min.x.toFloat(), instance.min.y.toFloat(), instance.min.z.toFloat(),
                     instance.max.x.toFloat(), instance.max.y.toFloat(), instance.max.z.toFloat(),
