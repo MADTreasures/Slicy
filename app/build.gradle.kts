@@ -204,6 +204,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)
+    // Local TLS camera servers and generated RTP clips used by the Live tests.
+    testImplementation(testFixtures(project(":printerlink")))
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.compose.ui.test.junit4)
     // the 3D views are drawn on the PC with Mesa's software renderer; without it those tests are skipped

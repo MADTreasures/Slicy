@@ -279,7 +279,7 @@ fun LinkStatus(
 
 /** Shows a certificate that the app cannot check by itself, for the user to decide. */
 @Composable
-private fun CertificateDialog(certificate: CertificateInfo, ip: String, changed: Boolean, onDismiss: () -> Unit, onAccept: () -> Unit) {
+internal fun CertificateDialog(certificate: CertificateInfo, ip: String, changed: Boolean, onDismiss: () -> Unit, onAccept: () -> Unit) {
     SlicyDialog(
         title = stringResource(if (changed) R.string.certificate_changed_title else R.string.certificate_title),
         info = stringResource(if (changed) R.string.certificate_changed_info else R.string.certificate_info, ip),

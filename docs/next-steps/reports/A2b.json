@@ -1,0 +1,117 @@
+{
+  "step": "A2b",
+  "base": "e685a99da1f782844d8ce748b1f6c5b340186d61",
+  "summary": "Live on the printer page and in immersive full screen. JPEG pictures and H.264 or H.265 over the existing TLS camera client. No recording or network dependency added.",
+  "lifecycle": [
+    "One viewer per active printer connection. The root combines the tab, mode and navigation with the visible bounds of the picture. The activity must be resumed, screen interactive, keyguard unlocked and printer online. Screen-off and lifecycle events stop the stream. The normal view and full screen share the controller.",
+    "Viewer replacement invalidates callbacks. Open, update, shutdown and trust operations run on one worker, including CameraStream.close, which can block. A reconnect can keep a dimmed, labelled last frame for up to three seconds. Terminal errors and printer switches clear it.",
+    "Changing to full screen hides system bars while keeping swipe access. Leaving restores the previous bars. The common status overlay follows rotation and supports both close and back."
+  ],
+  "trust": [
+    "Use SavedPrinter.toEndpoint and the current printer model. CameraStream enforces private IPv4 and TLS to the configured printer. The UI never connects to a host in a status report. Only an unknown or changed certificate can be accepted in the shared CertificateDialog. Serial mismatch cannot be overridden.",
+    "CameraPins stores a separate fingerprint keyed by a hash of the serial with Android Keystore AES-GCM and authenticated serial hash. A temporarily unavailable key permits only in-memory approval. Removing the last entry for a serial, editing a serial and starting up with an obsolete entry remove the old approval. Stale certificate prompts cannot approve another session."
+  ],
+  "pictures": [
+    "JPEG uses BitmapFactory on the delivery thread, header and allocation limits, two mutable buffers with reuse after software drawing, and coalesced publication to the UI. All frame data stays in memory.",
+    "VideoInput maps parameter sets to MediaFormat buffers. AVC uses csd-0 SPS and csd-1 PPS. HEVC uses csd-0 containing VPS, SPS and PPS. The decoder receives Annex-B access units, key flags and the original presentation timestamps even for reordered pictures. Rendering is immediate.",
+    "MediaCodecList selects a decoder for the format. Decode goes to a TextureView surface with letterboxing and output crop dimensions. A new surface, codec, size or parameter set requires a fresh key frame. Pending video is bounded to 30 pictures and 16 MiB on the decoder worker. On a stall try again at a key frame, with a visible playback error on repeated failure or unsupported codecs."
+  ],
+  "states": "Only show LIVE after decoding. Show connecting, no camera, LAN live disabled, wrong code, refused login, unknown or changed certificate, serial mismatch, unreachable, unsupported protocol, decoder failure, non-local address or stopped with a short translated status and an info button. Offer a retry for access, connectivity and playback issues. Reuse the existing no-picture title.",
+  "strings_added_both_languages": {
+    "explanation behind ⓘ": [
+      "camera_absent_info",
+      "camera_access_code_info",
+      "camera_cert_changed_info",
+      "camera_cert_unknown_info",
+      "camera_connecting_info",
+      "camera_decoder_info",
+      "camera_disabled_info",
+      "camera_not_local_info",
+      "camera_refused_info",
+      "camera_serial_mismatch_info",
+      "camera_stopped_info",
+      "camera_unreachable_info",
+      "camera_unsupported_info"
+    ],
+    "state or value": [
+      "camera_absent",
+      "camera_access_code",
+      "camera_cert_changed",
+      "camera_cert_unknown",
+      "camera_connecting",
+      "camera_decoder",
+      "camera_disabled",
+      "camera_live",
+      "camera_not_local",
+      "camera_refused",
+      "camera_serial_mismatch",
+      "camera_stale",
+      "camera_stopped",
+      "camera_unreachable",
+      "camera_unsupported"
+    ]
+  },
+  "shared_files": {
+    "app/build.gradle.kts": "Expose the printerlink test fixtures to app tests only.",
+    "core/PrinterRepository.kt": "Remove stale camera pins when the printer list changes or is loaded.",
+    "ui/PrinterScreens.kt": "Share the existing certificate dialog within the module.",
+    "ui/AppRoot.kt": "Observe camera visibility and supply the Live slot.",
+    "journey/FakePrinter.kt": "Report controlled camera status in integration tests.",
+    "journey/InfoAuditJourneyTest.kt": "Exercise the disabled camera in the tab and in full screen in both languages.",
+    "docs/next-steps/reports/A2b.json": "Record implementation and verification."
+  },
+  "verification": {
+    "app": {
+      "tests": 485,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 75 screens, 101 info boxes opened, 193 engine texts checked",
+      "audit: 75 screens, 102 info boxes opened, 184 engine texts checked"
+    ],
+    "camera_tests": {
+      "CameraPictureTest": 8,
+      "EnglishCameraLookTest": 1,
+      "CameraLookTest": 1,
+      "VideoClipTest": 2,
+      "CameraNoticeTest": 2,
+      "CameraJourneyTest": 1,
+      "CameraControllerTest": 6,
+      "VideoDecoderTest": 8,
+      "CameraPinsTest": 5,
+      "CameraTest": 16
+    },
+    "ffmpeg_decode": [
+      "Camera input h264 480x270 decoded 25 frames",
+      "Camera input h264 320x240 decoded 1 frames",
+      "Camera input h264 480x270 decoded 50 frames",
+      "Camera input hevc 352x198 decoded 25 frames",
+      "Camera input hevc 320x240 decoded 1 frames",
+      "Camera input hevc 352x198 decoded 50 frames"
+    ],
+    "gl": {
+      "tests": 157,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "camera_info": "CameraLookTest and EnglishCameraLookTest open all 13 explanations in both languages, including the certificate dialog, large type and a landscape interruption. The main info audit visits the disabled state in the tab and in full screen.",
+    "journey": "A simulated A1 mini reports a camera with a different certificate. No login before approval. Check cancellation, acceptance, two successive JPEG targets, aspect ratio, full screen and back without reconnecting. The server sees a disconnect on scroll, tab, 3D, background, disabled camera and a change to RTSPS. Distinguish refused JPEG login from RTSP 401. No new files in app files or cache. Deleting the printer removes the camera pin.",
+    "decoder": "The TLS camera fixture streams 50 pictures per codec. Compare MediaFormat, csd, input, flags and timestamps. Decode the exact input bytes with ffmpeg, then repeat after dropping the initial key frame and on a 320x240 size change. On Android, a quarter second with no input buffer or over 32 inputs without output triggers recovery on a new key frame.",
+    "rig": "Test process in a disposable LAN container with ports 6000 and 322 available, with read access to both disposable TLS keys in the test certificate directory.",
+    "screenshots_reviewed": "In /workspace/.slicy/screenshots under slicyShots, camera-01-certificate.png, camera-02-jpeg.png, camera-03-fullscreen.png, camera-04-disabled.png, camera-05-access-code.png and camera-interrupted-de.png and camera-interrupted-en.png. The circular test target keeps its proportions in both modes. Live and interrupted indicators do not overlap the controls.",
+    "commands": [
+      ":app:testDebugUnitTest with host library, required EGL rig, slicySamples, slicyStepSamples, sample project, Mosquitto, vsftpd, TLS camera fixtures, ffmpeg, ffprobe and screenshots. One JVM per test class and first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "lint": "No errors or warnings.",
+    "api_28": "1925 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 967 different uses of the platform"
+  },
+  "limitations": [
+    "Robolectric does not decode with Android MediaCodec. The codec interface is recorded and its exact input decoded with ffmpeg. Verify codec selection, hardware decoding, TextureView output, frame latency, system bar changes and power use on a phone.",
+    "No physical printer test. Check camera certificates and access refusal behaviour with actual firmware. A JPEG connection closed after login cannot identify a wrong code unambiguously, unlike a repeated RTSP 401."
+  ]
+}

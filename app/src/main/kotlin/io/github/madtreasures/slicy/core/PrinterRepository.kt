@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.core
 import android.app.Application
 import android.net.wifi.WifiManager
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.core.camera.CameraPins
 import io.github.madtreasures.slicy.core.history.JobDetails
 import io.github.madtreasures.slicy.core.history.JobHistory
 import io.github.madtreasures.slicy.core.history.JobPrinter
@@ -122,6 +123,7 @@ class PrinterRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storeWriter = Dispatchers.IO.limitedParallelism(1)
+    private val cameraPins = CameraPins(app)
 
     /** Opening and closing sockets must not happen on the main thread, and must happen in order. */
     private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "slicy-printers").apply { isDaemon = true } }
@@ -139,7 +141,9 @@ class PrinterRepository(
 
     init {
         scope.launch {
-            val printers = withContext(Dispatchers.IO) { store.load() }
+            val printers = withContext(Dispatchers.IO) {
+                store.load().also { cameraPins.keepOnly(it.map(SavedPrinter::serial)) }
+            }
             val active = prefs.activePrinterId.takeIf { id -> printers.any { it.id == id } } ?: printers.firstOrNull()?.id.orEmpty()
             mutableState.update { it.copy(loaded = true, printers = printers, activeId = active) }
             if (visible) openSession()
@@ -223,6 +227,7 @@ class PrinterRepository(
 
     /** One after the other, so that the list that was saved last is the one that stays. */
     private fun persist(printers: List<SavedPrinter>) {
+        cameraPins.keepOnly(printers.map(SavedPrinter::serial))
         io.launch(storeWriter) { store.save(printers) }
     }
 

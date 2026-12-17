@@ -16,6 +16,7 @@ import javax.net.ssl.TrustManager
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -69,6 +70,19 @@ class FakePrinter(config: Properties) : Closeable {
     /** A subsequent full-status request (e.g. after rotation) must repeat the last layer. */
     @Volatile
     private var progress: JsonObject? = null
+
+    @Volatile
+    private var cameraReport: JsonElement? = null
+
+    /** The camera report is merged across updates. Explicit null restores the model default. */
+    var cameraUrl: String?
+        get() = (cameraReport as? JsonObject)?.text("rtsp_url")
+        set(value) {
+            cameraReport = if (value == null) JsonNull else buildJsonObject {
+                put("ipcam_dev", "1")
+                put("rtsp_url", value)
+            }
+        }
 
     private val reportTopic = "device/$serial/report"
     private val versionTemplate = resource("h2d_version.json")
@@ -139,6 +153,11 @@ class FakePrinter(config: Properties) : Closeable {
     /** Sends a complete status report, as the printer does when asked and whenever something changes. */
     fun publishStatus() {
         val status = report(gcodeState, jobName, jobId.takeIf { echoesJobId }, printError, template = if (h2c) rackStatus else statusTemplate)
+        cameraReport?.let {
+            val current = if (a1Mini) miniStatus(status) else status
+            publish(JsonObject(mapOf("print" to JsonObject(current + progress.orEmpty() + ("ipcam" to it)))))
+            return
+        }
         progress?.let {
             publish(JsonObject(mapOf("print" to JsonObject(status + it))))
             return

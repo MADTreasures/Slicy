@@ -1,11 +1,13 @@
 package io.github.madtreasures.slicy.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -18,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -29,9 +32,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import io.github.madtreasures.slicy.R
 import kotlin.math.cos
 import kotlin.math.min
@@ -102,10 +110,12 @@ fun HeroFullScreen(
     heroLive: @Composable () -> Unit,
     model: DashboardModel? = null,
 ) {
+    if (mode == HeroMode.LIVE) ImmersiveCamera()
     Box(
         Modifier
             .fillMaxSize()
             .background(SlicyColors.Background)
+            .displayCutoutPadding()
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -133,6 +143,27 @@ fun HeroFullScreen(
                 .align(Alignment.TopEnd)
                 .padding(top = 6.dp, end = 10.dp),
         )
+    }
+}
+
+/** Let Android follow rotation. Swiping from an edge still reveals the bars temporarily. */
+@Composable
+private fun ImmersiveCamera() {
+    val window = LocalActivity.current?.window ?: return
+    val view = LocalView.current
+    DisposableEffect(window, view) {
+        val bars = WindowCompat.getInsetsController(window, view)
+        val behavior = bars.systemBarsBehavior
+        val insets = ViewCompat.getRootWindowInsets(view)
+        val status = WindowInsetsCompat.Type.statusBars()
+        val navigation = WindowInsetsCompat.Type.navigationBars()
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(status or navigation)
+        onDispose {
+            bars.systemBarsBehavior = behavior
+            if (insets?.isVisible(status) != false) bars.show(status)
+            if (insets?.isVisible(navigation) != false) bars.show(navigation)
+        }
     }
 }
 

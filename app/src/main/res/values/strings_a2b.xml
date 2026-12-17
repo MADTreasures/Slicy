@@ -1,0 +1,30 @@
+<resources>
+    <string name="camera_live">LIVE</string>
+    <string name="camera_stale">Last frame</string>
+    <string name="camera_connecting">Connecting to camera…</string>
+    <string name="camera_connecting_info">Slicy connects directly to your printer over Wi-Fi and waits for the first picture. The image stays on your phone and is never saved.</string>
+    <string name="camera_absent">Camera unavailable</string>
+    <string name="camera_absent_info">The printer has no camera or it is not ready. Check the camera on the printer. Slicy will try again when the printer reports that it is ready.</string>
+    <string name="camera_disabled">LAN live view off</string>
+    <string name="camera_disabled_info">On the printer display, open the camera settings and turn on “LAN Only Liveview”. The picture will appear here once the printer enables it.</string>
+    <string name="camera_access_code">Wrong access code</string>
+    <string name="camera_access_code_info">The camera rejected the access code. Check the code shown on the printer display and update it in the printer settings in Slicy.</string>
+    <string name="camera_refused">Camera refused access</string>
+    <string name="camera_refused_info">Close other live views of this printer. Some cameras allow only one viewer at a time. If the camera still refuses access, check the printer access code in Slicy.</string>
+    <string name="camera_cert_unknown">Unknown certificate</string>
+    <string name="camera_cert_unknown_info">The camera can have its own certificate. Check the fingerprint and accept it only if you are sure it belongs to your printer. Slicy remembers it separately for this camera.</string>
+    <string name="camera_cert_changed">Certificate changed</string>
+    <string name="camera_cert_changed_info">The camera certificate differs from the one you accepted. Another device may be answering. Check the fingerprint before accepting the new certificate.</string>
+    <string name="camera_serial_mismatch">Wrong serial number</string>
+    <string name="camera_serial_mismatch_info">The camera certificate belongs to a different printer. Slicy has stopped the connection. Check the IP address and serial number in your printer settings.</string>
+    <string name="camera_unreachable">Camera unreachable</string>
+    <string name="camera_unreachable_info">Check that the printer is on and connected to your Wi-Fi network. Slicy will try to reconnect. The last frame may remain visible briefly.</string>
+    <string name="camera_unsupported">Unsupported stream</string>
+    <string name="camera_unsupported_info">Slicy needs an encrypted connection and a supported picture format. Check the camera settings on your printer and whether a firmware update is available.</string>
+    <string name="camera_decoder">Playback error</string>
+    <string name="camera_decoder_info">Your phone could not display the picture. Try connecting again. If the problem persists, your phone may not support the camera format or resolution.</string>
+    <string name="camera_not_local">Address outside LAN</string>
+    <string name="camera_not_local_info">Slicy only connects to printers on your local network. Check the IP address on the printer display and in the printer settings in Slicy.</string>
+    <string name="camera_stopped">Stream stopped</string>
+    <string name="camera_stopped_info">The camera runs only while Live is visible, your screen is on and Slicy is connected to the printer. Check the printer connection if the picture does not return.</string>
+</resources>

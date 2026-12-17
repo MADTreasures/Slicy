@@ -195,10 +195,10 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     val display = remember(printerState, historyState) {
         ui.jobDisplay.update(printerState, historyState, System.currentTimeMillis())
     }
-    val dashboardScene = dashboardJobScene(
-        display,
-        visible = !painting && screen == null && tab == Tab.PRINTER && ui.heroMode == HeroMode.MODEL,
-    )
+    val dashboardVisible = !painting && screen == null && tab == Tab.PRINTER
+    val dashboardScene = dashboardJobScene(display, visible = dashboardVisible && ui.heroMode == HeroMode.MODEL)
+    // Keep a single camera connection when the picture moves between the tab and full screen.
+    val camera = rememberLiveCamera(printerState, visible = dashboardVisible && ui.heroMode == HeroMode.LIVE)
     LaunchedEffect(painting) {
         if (!painting) ui.paintCamera = CameraMemory()
     }
@@ -297,6 +297,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                                 hero3d = {
                                     DashboardJobHero(dashboardScene, display.progress, ui.heroFullScreen, Modifier.fillMaxSize())
                                 },
+                                heroLive = { CameraHero(camera, ui.heroFullScreen, Modifier.fillMaxSize()) },
                                 profileSwitch = { if (printerState.printers.size == 1 && prefs.profileUntouched) profileSwitch() },
                             )
                         }

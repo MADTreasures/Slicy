@@ -437,7 +437,22 @@ abstract class InfoAudit : Journey() {
             assertTab(R.string.tab_printer)
             checks.names += listOf("Bambu Lab H2D")
         },
+        AuditScreen("camera-disabled", needsPrinter = true) {
+            fake!!.cameraUrl = "disable"
+            fake!!.publishStatus()
+            waitFor("the printer to switch off LAN live view") { printers.status.camera.liveViewDisabled }
+            press(R.string.hero_live)
+            assertShown(text(R.string.camera_disabled))
+        },
+        AuditScreen("camera-disabled-full", needsPrinter = true) {
+            press(R.string.hero_fullscreen)
+            assertShown(text(R.string.camera_disabled))
+        },
         AuditScreen("printer-settings", needsPrinter = true) {
+            systemBack()
+            press(R.string.hero_3d)
+            fake!!.cameraUrl = null
+            fake!!.publishStatus()
             press(R.string.printer_settings)
             assertShown(text(R.string.printer_saved))
         },
