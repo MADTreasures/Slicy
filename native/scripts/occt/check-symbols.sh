@@ -9,13 +9,12 @@
 #    without the decorations the C libraries add: leading underscores, the "_chk" of fortified
 #    functions and symbol versions, so __recv_chk counts as recv and __res_init as res_init.
 # 2. With an imports list: every C name the libraries need from outside (referred to, defined
-#    in none of them) has to be on that list of reviewed names. Mangled C++ names (_Z...) are
-#    not listed: they are the C++ runtime's, which has no network functions; whatever the
-#    runtime itself needs from the C library is checked where the runtime is linked.
+#    in none of them) has to be on that list of reviewed names. Mangled C++ names (_Z...) must
+#    demangle to C++ runtime names. Check the runtime's own imports after the final link.
 #
 # Writes <report>.undefined.txt (every reference, as "library:object: U name") and
-# <report>.imports.txt (the names needed from outside). Exit status: 0 passed, 1 a check
-# failed, 2 the symbols could not be listed.
+# <report>.imports.txt (the names needed from outside). With an imports list, also writes
+# <report>.demangled.txt. Exit status: 0 passed, 1 a check failed, 2 a tool failed.
 set -euo pipefail
 
 if [ $# -lt 4 ]; then
@@ -71,8 +70,30 @@ rm -f "$REPORT.referred.txt" "$REPORT.defined-names.txt" "$REPORT.defined.txt"
 
 UNLISTED=""
 if [ "$IMPORTS" != "-" ]; then
-    UNLISTED="$(grep -v '^_Z' "$REPORT.imports.txt" \
-        | comm -23 - <(sed 's/#.*//' "$IMPORTS" | tr -s '[:space:]' '\n' | sed '/^$/d' | sort -u) || true)"
+    # Use the NDK tool beside llvm-nm, or GNU c++filt for the host self-test.
+    case "$NM" in
+        *llvm-nm) CXXFILT="${NM%-nm}-cxxfilt" ;;
+        *) CXXFILT=c++filt ;;
+    esac
+    "$CXXFILT" < "$REPORT.imports.txt" > "$REPORT.demangled.txt" || exit 2
+    # Match only the start of the demangled name. A function in another namespace
+    # can take arguments from std::. A name the demangler leaves intact fails too.
+    UNLISTED="$(awk '
+        FILENAME == ARGV[1] {
+            sub(/#.*/, "")
+            for (i = 1; i <= NF; i++) allowed[$i] = 1
+            next
+        }
+        FILENAME == ARGV[2] { raw[++count] = $0; next }
+        { name = raw[++seen] }
+        name !~ /^_Z/ { if (!(name in allowed)) print name; next }
+        # llvm-cxxfilt prints the return type of function templates and the
+        # adjustment thunk prefix of iostream destructors before their namespace.
+        /^void std::__ndk1::__sort</ { next }
+        /^(non-)?virtual thunk to std::__ndk1::basic_(io|i|o)stream</ { next }
+        !/^((typeinfo( name)?|vtable|VTT) for )?(std::|__cxxabiv1::|operator (new|delete)(\[\])?\()/ { print name }
+        END { if (seen != count) exit 2 }
+    ' "$IMPORTS" "$REPORT.imports.txt" "$REPORT.demangled.txt")" || exit 2
 fi
 
 status=0
@@ -82,11 +103,11 @@ if [ -n "$FOUND" ]; then
     status=1
 fi
 if [ -n "$UNLISTED" ]; then
-    echo "error: the libraries need names from outside that are not in $IMPORTS:" >&2
+    echo "error: unapproved imports (C list: $IMPORTS, C++ runtime names only):" >&2
     echo "$UNLISTED" | sed 's/^/  /' >&2
     echo "       Find out what each of them does ($REPORT.undefined.txt says which object" >&2
-    echo "       refers to it). Add it to the list only if it neither reaches the network nor" >&2
-    echo "       starts a program." >&2
+    echo "       refers to it). Only add reviewed C names that neither reach the network nor" >&2
+    echo "       start a program. Remove any unexpected C++ dependency." >&2
     status=1
 fi
 exit "$status"

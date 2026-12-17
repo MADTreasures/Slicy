@@ -769,6 +769,24 @@ jboolean n_enable_support_for_enforcers(JNIEnv *env, jclass)
     return guarded(env, [&]() -> jboolean { return engine().enable_support_for_enforcers() ? JNI_TRUE : JNI_FALSE; });
 }
 
+// The isolated STEP worker loads this library without ever creating an engine.
+void n_step_convert(JNIEnv *env, jclass, jint input_fd, jint output_fd, jstring options, jobject listener)
+{
+    guarded(env, [&] { slicy::step_convert(input_fd, output_fd, to_utf8(env, options), make_progress(env, listener)); });
+}
+
+void n_step_convert_paths(JNIEnv *env, jclass, jstring input, jstring output, jstring options, jobject listener)
+{
+    guarded(env, [&] {
+        slicy::step_convert(to_utf8(env, input), to_utf8(env, output), to_utf8(env, options), make_progress(env, listener));
+    });
+}
+
+void n_step_cancel(JNIEnv *, jclass)
+{
+    slicy::step_cancel();
+}
+
 #define SLICY_STR "Ljava/lang/String;"
 #define SLICY_LISTENER "Lio/github/madtreasures/slicy/engine/ProgressListener;"
 
@@ -845,6 +863,10 @@ const JNINativeMethod kMethods[] = {
     SLICY_NATIVE("nativeRemoveFilament", "(II)V", n_remove_filament),
     SLICY_NATIVE("nativeReorderFilaments", "([I)V", n_reorder_filaments),
     SLICY_NATIVE("nativeEnableSupportForEnforcers", "()Z", n_enable_support_for_enforcers),
+    // isolated STEP worker
+    SLICY_NATIVE("nativeStepConvert", "(II" SLICY_STR SLICY_LISTENER ")V", n_step_convert),
+    SLICY_NATIVE("nativeStepConvertPaths", "(" SLICY_STR SLICY_STR SLICY_STR SLICY_LISTENER ")V", n_step_convert_paths),
+    SLICY_NATIVE("nativeStepCancel", "()V", n_step_cancel),
 };
 
 jclass global_class(JNIEnv *env, const char *name)

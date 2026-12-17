@@ -17,9 +17,9 @@
 #   * the patches in native/scripts/occt/ (README.md there says what they do and why).
 #
 # A build is checked before it is installed (native/scripts/occt/check-symbols.sh): no object
-# file may refer to a network function, and on Android the libraries may need nothing from
-# outside that native/scripts/occt/android-imports.txt does not list. A build that fails a
-# check is not installed.
+# file may refer to a network function. On Android, external C symbols must be listed in
+# native/scripts/occt/android-imports.txt and mangled C++ imports must demangle to allowed
+# standard library or runtime names. A build that fails a check is not installed.
 #
 # Results:
 #   native/.work/src/OCCT              the patched sources (about 350 MB)

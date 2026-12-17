@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Cross-compiles the third party libraries needed by the slicing engine for Android.
 #
+#   native/scripts/fetch-sources.sh
 #   native/scripts/build-android-deps.sh [abi]        (default abi: arm64-v8a)
+#   native/scripts/build-android.sh [abi]             (also builds OCCT for STEP)
 #
 # Everything is downloaded from the projects' official locations, checked against the
 # pinned checksums / commits below, and installed as static libraries into
 #   native/.work/android/<abi>/prefix
+# OCCT has its own checked prefix next to this one, managed by build-occt.sh.
 #
 # Environment:
+#   SLICY_WORK_DIR                    sources and dependencies (default native/.work)
 #   ANDROID_HOME / ANDROID_NDK_HOME   Android SDK / NDK location
 #   SLICY_ANDROID_API                 minimum Android API level (default 28)
 #   JOBS                              parallel build jobs (default: number of CPUs)
@@ -15,6 +19,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="${SLICY_WORK_DIR:-$ROOT/.work}"
+case "$WORK" in /*) ;; *) WORK="$PWD/$WORK" ;; esac
 ABI="${1:-arm64-v8a}"
 API="${SLICY_ANDROID_API:-28}"
 JOBS="${JOBS:-$(nproc)}"

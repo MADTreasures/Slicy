@@ -7,13 +7,15 @@
 #   * for Android (through the NDK toolchain, used by Gradle): libslicy.so with the JNI bridge
 #   * for the host (Linux): the `slicy_cli` test tool, used to verify slicing on a PC
 #
-# Expected layout (created by native/scripts/fetch-sources.sh):
+# Expected layout (created by native/scripts/fetch-sources.sh and build-occt.sh):
 #   SLICY_BBS_DIR  -> patched Bambu Studio checkout
-# Third party libraries are found through CMAKE_PREFIX_PATH / CMAKE_FIND_ROOT_PATH.
+#   SLICY_OCCT_DIR -> checked static OCCT installation for the target platform
+# Other libraries are found through CMAKE_PREFIX_PATH / CMAKE_FIND_ROOT_PATH.
 cmake_minimum_required(VERSION 3.22)
 project(slicy_native LANGUAGES C CXX)
 
 set(SLICY_BBS_DIR "${CMAKE_CURRENT_LIST_DIR}/.work/src/BambuStudio" CACHE PATH "Patched Bambu Studio source tree")
+set(SLICY_OCCT_DIR "" CACHE PATH "OCCT prefix from native/scripts/build-occt.sh")
 option(SLICY_BUILD_CLI "Build the slicy_cli command line test tool" ON)
 option(SLICY_BUILD_JNI "Build the JNI bridge (libslicy.so)" ${ANDROID})
 
@@ -108,6 +110,19 @@ if (NOT TARGET cereal)
 endif ()
 find_package(NLopt 1.4 REQUIRED)
 
+# Use only the static archives checked by build-occt.sh, in Bambu Studio's link order.
+# The OCCT package otherwise adds definitions to every target in this directory.
+if (NOT EXISTS "${SLICY_OCCT_DIR}/.built")
+    message(FATAL_ERROR "Missing OCCT installation. Use native/scripts/build-host.sh or build-android.sh.")
+endif ()
+add_library(slicy_occt INTERFACE)
+foreach (_toolkit TKXDESTEP TKSTEP TKSTEP209 TKSTEPAttr TKSTEPBase TKXCAF TKXSBase TKVCAF
+                  TKCAF TKLCAF TKCDF TKV3d TKService TKMesh TKBO TKPrim TKHLR TKShHealing
+                  TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
+    target_link_libraries(slicy_occt INTERFACE "${SLICY_OCCT_DIR}/lib/lib${_toolkit}.a")
+endforeach ()
+target_link_libraries(slicy_occt INTERFACE Threads::Threads ${CMAKE_DL_LIBS})
+
 # libnoise (fuzzy skin noise patterns)
 find_path(SLICY_NOISE_INCLUDE_DIR NAMES noise.h PATH_SUFFIXES libnoise noise REQUIRED)
 find_library(SLICY_NOISE_LIBRARY NAMES noise_static libnoise_static noise REQUIRED)
@@ -147,7 +162,7 @@ add_library(slicy_support STATIC
     "${LIBDIR}/slic3r/Utils/ColorSpaceConvert.cpp"
 )
 target_link_libraries(slicy_support PRIVATE boost_headeronly)
-target_link_libraries(libslic3r slicy_support)
+target_link_libraries(libslic3r slicy_support slicy_occt)
 
 # ---------------------------------------------------------------------------------------
 # Slicy core
@@ -163,6 +178,8 @@ add_library(slicy_core STATIC
     src/core/engine_slice.cpp
     src/core/logging.cpp
     src/core/logging.hpp
+    src/core/step.cpp
+    src/core/step_result.cpp
     src/core/thumbnail.cpp
     src/core/thumbnail.hpp
     src/core/translations.cpp
@@ -173,9 +190,19 @@ target_link_libraries(slicy_core PUBLIC libslic3r libslic3r_cgal libnest2d)
 # painting
 target_sources(slicy_core PRIVATE src/core/engine_paint.cpp)
 
+# Model.hpp includes STEP.hpp throughout the engine. Only the reader and its callers
+# need the full Step class and OCCT headers. Match the OCCT inline function definitions.
+set_source_files_properties(
+    "${LIBDIR}/libslic3r/Model.cpp" "${LIBDIR}/libslic3r/Format/STEP.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core/step.cpp"
+    TARGET_DIRECTORY libslic3r slicy_core
+    PROPERTIES COMPILE_DEFINITIONS "SLICY_STEP_READER;OCC_CONVERT_SIGNALS"
+               INCLUDE_DIRECTORIES "${SLICY_OCCT_DIR}/include/opencascade")
+
 if (SLICY_BUILD_CLI)
     add_executable(slicy_cli src/cli/main.cpp)
     target_link_libraries(slicy_cli PRIVATE slicy_core)
+    target_link_options(slicy_cli PRIVATE -Wl,--gc-sections)
     # test hooks (project export for the painting tests)
     target_sources(slicy_cli PRIVATE src/cli/engine_testing.cpp src/cli/engine_testing.hpp)
     if (ANDROID)

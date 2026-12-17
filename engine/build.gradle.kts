@@ -30,10 +30,15 @@ tasks.test {
     //   -PslicyResources=<resource directory>         (native/.work/resources)
     //   -PslicyModels=<directory with test models>    (optional, enables the tests that need files)
     //   -PslicyCli=<slicy_cli of the same build>       (optional; default: slicy_cli next to libslicy.so)
+    //   -PslicyStepSamples=<directory with STEP tests> (default: native/tests/data/step)
+    //   -PslicyArmCli=<static arm64 slicy_cli>         (also run the STEP fixtures under QEMU)
+    //   -PslicyQemu=<path or command>                  (default: qemu-aarch64-static)
     val hostLib = providers.gradleProperty("slicyHostLib").orNull
     val resources = providers.gradleProperty("slicyResources").orNull
     val models = providers.gradleProperty("slicyModels").orNull
     val cli = providers.gradleProperty("slicyCli").orNull
+    val stepSamples = rootProject.file(providers.gradleProperty("slicyStepSamples").getOrElse("native/tests/data/step"))
+    val armCli = providers.gradleProperty("slicyArmCli").orNull
     if (hostLib != null) {
         systemProperty("java.library.path", hostLib)
         systemProperty("slicy.hostLib", hostLib)
@@ -41,6 +46,16 @@ tasks.test {
     if (resources != null) systemProperty("slicy.resources", resources)
     if (models != null) systemProperty("slicy.models", models)
     if (cli != null) systemProperty("slicy.cli", cli)
+    systemProperty("slicy.stepSamples", stepSamples)
+    // The child JVM that reads damaged STEP files needs the test runtime, not the Gradle worker's launcher.
+    systemProperty("slicy.testClasspath", classpath.asPath)
+    inputs.dir(stepSamples).withPropertyName("slicyStepSamples")
+    if (armCli != null) {
+        val executable = rootProject.file(armCli)
+        systemProperty("slicy.armCli", executable)
+        systemProperty("slicy.qemu", providers.gradleProperty("slicyQemu").getOrElse("qemu-aarch64-static"))
+        inputs.file(executable).withPropertyName("slicyArmCliFile")
+    }
     inputs.property("slicyHostLib", hostLib ?: "")
     inputs.property("slicyResources", resources ?: "")
     inputs.property("slicyModels", models ?: "")

@@ -1,7 +1,7 @@
 # Names the OCCT libraries for Android may need from outside. native/scripts/build-occt.sh
 # checks every build against this list (with check-symbols.sh). Each name was looked at:
-# none of them reaches the network or starts a program. Mangled C++ names (_Z...) are not
-# listed, they belong to the C++ runtime.
+# none of them reaches the network or starts a program. check-symbols.sh checks mangled
+# names (_Z...) separately against the C++ runtime namespaces and operators.
 #
 # A build that needs a name that is not here stops. Find out what the name does before adding
 # it; <build directory>/occt.undefined.txt says which object file refers to it.

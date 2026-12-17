@@ -1,5 +1,6 @@
 // Engine: the objects on the plate (import, placement, arrangement).
 #include "engine_impl.hpp"
+#include "step.hpp"
 #include "translations.hpp"
 
 #include <algorithm>
@@ -182,6 +183,16 @@ const char *const PLATE_SETTING_KEYS[] = {
     "other_layers_print_sequence_nums", "spiral_mode", "filament_map_mode", "filament_map", "filament_volume_map",
 };
 
+bool is_step(const std::string &path)
+{
+    return boost::algorithm::iends_with(path, ".step") || boost::algorithm::iends_with(path, ".stp");
+}
+
+bool is_step_result(const std::string &path)
+{
+    return boost::algorithm::iends_with(path, ".slicystep");
+}
+
 // Reads a model file. plate_id > 0 restricts a project file to the objects of one plate.
 void read_model_file(const std::string &path, int plate_id, const ProgressFn &progress, Model &model, PlateDataPtrs &plates,
                      DynamicPrintConfig &config, bool &is_project)
@@ -217,8 +228,20 @@ void read_model_file(const std::string &path, int plate_id, const ProgressFn &pr
     };
 
     try {
-        model = Model::read_from_file(path, &config, &substitutions, strategy, &plates, &project_presets, &is_bbl_project, &file_version,
-                                      project_progress, stl_progress, nullptr, plate_id);
+        if (is_step_result(path)) {
+            read_step_result(path, model);
+        } else if (is_step(path)) {
+#ifdef __ANDROID__
+            throw Error("STEP conversion requires an isolated process", "file");
+#else
+            read_trusted_step(path, model, progress);
+#endif
+        } else {
+            model = Model::read_from_file(path, &config, &substitutions, strategy, &plates, &project_presets, &is_bbl_project, &file_version,
+                                          project_progress, stl_progress, nullptr, plate_id);
+        }
+    } catch (const Error &) {
+        throw;
     } catch (const std::exception &e) {
         for (Preset *preset : project_presets)
             delete preset;
@@ -1368,7 +1391,8 @@ std::string Engine::open_file(const std::string &path, const ProgressFn &progres
             out["process"] = opt->value;
         if (const auto *opt = imp->config.option<ConfigOptionFloat>("layer_height"))
             out["layer_height"] = opt->value;
-    } else {
+    } else if (!is_step(path) && !is_step_result(path)) {
+        // STEP has explicit units. OCCT already converts them to millimetres.
         if (imp->model.looks_like_saved_in_meters())
             imp->unit_hint = "m";
         else if (imp->model.looks_like_imperial_units())

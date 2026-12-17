@@ -44,11 +44,12 @@ the script makes sure that the prefix holds exactly the libraries it checked; if
 removes the prefix again.
 
 1. The libraries have to be exactly the 26 the engine links.
-2. `test-check-symbols.sh` tries the next check on two objects it compiles with the compiler
-   of the build: one calls network functions the way OCCT's code would, which the C library
-   then hands out under other names (`__recv_chk`, `__res_init`, ...), the other one is
-   harmless. Every reference of the first has to be reported and the second has to pass, so
-   the check is known to work with that compiler, archiver and `nm`.
+2. `test-check-symbols.sh` compiles three objects with the compiler of the build.
+   The first calls network functions the way OCCT's code would. The C library gives
+   some of them other names (`__recv_chk`, `__res_init`, ...). The check must report every
+   reference and let the harmless second object pass.
+   A third object checks that both an external C++ call with a `std::` argument and an
+   invalid mangled name fail the import check.
 3. `check-symbols.sh` lists every name the libraries refer to, with the object that refers
    to it, in `occt.undefined.txt`, and the names they need from outside in `occt.imports.txt`
    (both in `native/.work/host/build/` or `native/.work/android/<abi>/build/`). It fails
@@ -59,13 +60,18 @@ removes the prefix again.
    * for Android, if the libraries need a C name from outside that `android-imports.txt`
      does not list. The list holds the 194 names OCCT 7.6.0 for arm64-v8a needs from
      Android's libc, libm, libdl and liblog, from the C++ runtime and from the compiler's
-     helper functions, each one looked at. Mangled C++ names come from the C++ runtime and
-     are not listed. For the PC there is no such list, its C library differs between
-     distributions.
+     helper functions, each one looked at. For the PC there is no such list, its C library
+     differs between distributions.
+   * for Android, if a mangled C++ import fails to demangle to a C++ runtime name. The NDK's
+     `llvm-cxxfilt` writes `occt.demangled.txt` in the order of `occt.imports.txt`. The check
+     accepts `std::`, `__cxxabiv1::`, operators new and delete and the corresponding type
+     information, vtables and VTTs. This includes the NDK's `std::__ndk1::__sort`
+     templates with a leading `void` and its standard stream adjustment thunks.
 
 When a newer OCCT, a new patch or another ABI needs another name, the check stops and names
-it. Find out what it is for (`occt.undefined.txt` names the object) and add it to the list
-only if it neither reaches the network nor starts a program. A change of the check scripts or
+it. Find out what it is for (`occt.undefined.txt` names the object). Add C names to the list
+only if they neither reach the network nor start a program. The list cannot approve C++
+names. Remove any unexpected C++ dependency instead. A change of the check scripts or
 of the list makes the next run of the script check the installed build again, without
 compiling anything.
 
@@ -125,23 +131,22 @@ everything the user was doing with it.
 
 So the import has to read STEP files in a process of its own that may crash:
 
-* a `Service` in a process of its own (`android:process`), best also with
-  `android:isolatedProcess="true"`: such a process has no permissions (no network) and cannot
-  reach the app's files;
-* the app hands it the file as a `ParcelFileDescriptor` and gets the meshes back through a
-  pipe or shared memory (`SharedMemory`, from API 27). OCCT can read from a stream:
-  `STEPCAFControl_Reader::ChangeReader().ReadStream(name, stream)`. `STEP.cpp` reads by path
-  (`isUtf8File()`, `ReadFile()`, and for GBK files it writes `temp.step` into the temporary
-  directory), which has to change for that;
-* if the process dies, the app reports that the file could not be read, and the next file
-  gets a new process;
-* a thread with a larger stack moves the limit of the nesting (roughly 8000 levels per MiB)
-  but does not remove it, and the check of the file (`ModelCheckList()`) can be a cheap first
-  filter, not a protection;
-* catch `Standard_Failure` (not derived from `std::exception`) and `...` around `ReadFile()`,
-  `Transfer()`, `getNamedSolids()` and the meshing all the same: `Step::load()` runs them in
-  a `boost::thread` without a handler around them, and an exception that leaves a thread's
-  function ends the process.
+* In the app, call `StepConverter.convert` in a non-exported `Service` with its own
+  `android:process` and `android:isolatedProcess="true"`. It has no permissions and no
+  access to the app's private paths.
+* Hand the service two `ParcelFileDescriptor`s for separate regular files. It reads the
+  input with `STEPCAFControl_Reader::ChangeReader().ReadStream(name, stream)` and writes
+  a versioned `.slicystep` result (see `native/src/core/step_result.cpp`). Upstream Bambu Studio
+  02.09.02.65 reads by path (`isUtf8File()` and `ReadFile()`). It never calls
+  `StepPreProcessor::preprocess()`, so the GBK conversion that writes `temp.step` never runs.
+* Pass the result to `EngineSession.openFile` only after success. If the process dies,
+  discard the output, report a file error and start a new process for the next file.
+* On a PC use `slicy_cli step-convert input.step output.slicystep` as a child process.
+  Direct host imports are reserved for trusted fixtures.
+
+The headless patch transports exceptions from the loader and meshing threads through a
+future. The caller catches OCCT's `Standard_Failure` separately from C++ standard exceptions.
+Only process isolation contains fatal signals.
 
 Tests of the import with the files of `native/tests/data/step/bad/` expect an error report
 and a process that survives; on the PC each file is read in a child process.
@@ -150,5 +155,5 @@ and a process that survives; on the PC each file is read in a child process.
 
 OCCT reads names with letters outside ASCII correctly, but `STEP.cpp` of Bambu Studio
 02.09.02.65 turns them into numbers or replacement characters on Linux and Android ("Würfel"
-becomes "2"): `native/tests/data/step/README.md`, section "Names", says why and what the
-import has to do instead.
+becomes "2"). The headless patch converts OCCT's UTF-16 directly to UTF-8 and validates
+the result. See `native/tests/data/step/README.md`, section "Names", for examples.

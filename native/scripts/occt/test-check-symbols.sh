@@ -62,9 +62,15 @@ cat > "$TMP/harmless.c" << 'EOF'
 #include <stdio.h>
 #include <string.h>
 extern void runtime_function(void) __asm__("_ZNSt6thread6detachEv");
+extern void ndk_sort(void) __asm__("_ZNSt6__ndk16__sortIRNS_6__lessIiiEEPiEEvT0_S5_T_");
+extern void ndk_stream(void) __asm__("_ZTv0_n24_NSt6__ndk113basic_istreamIcNS_11char_traitsIcEEED0Ev");
+extern void ndk_iostream(void) __asm__("_ZThn16_NSt6__ndk114basic_iostreamIcNS_11char_traitsIcEEED1Ev");
 size_t harmless(char* d, const char* s, size_t n)
 {
     runtime_function();
+    ndk_sort();
+    ndk_stream();
+    ndk_iostream();
     memmove(d, s, n);
     printf("%s\n", d);
     return strlen(d);
@@ -111,6 +117,22 @@ run 1 "an import not listed" "$TMP/imports.txt" "$TMP/libharmless.a"
 grep -Eq "^  $missing\$" "$TMP/out.txt" || { cat "$TMP/out.txt" >&2; fail "$missing was not reported"; }
 echo "ok: list of imports applied ($missing reported when missing)"
 
-# 4. Files in which nm finds nothing do not pass.
+# 4. An external C++ function with a std:: argument and an invalid mangled
+# name must both fail, even when every C name is listed.
+cat > "$TMP/external.c" << 'EOF'
+extern void asio_connect(void) __asm__("_ZN4asio6detail10socket_ops7connectEiPKvmRNSt3__110error_codeE");
+extern void invalid(void) __asm__("_Zinvalid");
+void external(void) { asio_connect(); invalid(); }
+EOF
+"${CC[@]}" -O2 -c "$TMP/external.c" -o "$TMP/external.o"
+names "$TMP/external.o" > "$TMP/names.txt"
+grep -v '^_Z' "$TMP/names.txt" > "$TMP/imports.txt" || true
+run 1 "external C++ function" "$TMP/imports.txt" "$TMP/external.o"
+for name in _ZN4asio6detail10socket_ops7connectEiPKvmRNSt3__110error_codeE _Zinvalid; do
+    grep -Fxq "  $name" "$TMP/out.txt" || { cat "$TMP/out.txt" >&2; fail "$name was not reported"; }
+done
+echo "ok: external C++ and invalid mangled names reported"
+
+# 5. Files in which nm finds nothing do not pass.
 run 2 "empty library" - "$TMP/libempty.a"
 echo "ok: empty library is an error"

@@ -29,6 +29,7 @@ namespace {
 void usage()
 {
     std::puts(
+        "usage: slicy_cli step-convert <input.step> <output.slicystep> [<options json>]\n"
         "usage: slicy_cli --resources <dir> --data <dir> [--lang <code>] [--log <0-5>] [--threads <n>] [--quiet] [--keep-going] <command>...\n"
         "\n"
         "commands (executed in order):\n"
@@ -394,6 +395,21 @@ bool paint_command(const std::string &cmd, Args &args, slicy::Engine &engine)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && std::strcmp(argv[1], "step-convert") == 0) {
+        if (argc != 4 && argc != 5) {
+            usage();
+            return 2;
+        }
+        try {
+            slicy::step_convert(argv[2], argv[3], argc == 5 ? argv[4] : "{}", [](int percent, const std::string &) {
+                std::fprintf(stderr, "[%d%%]\n", percent);
+            });
+            return 0;
+        } catch (const slicy::Error &e) {
+            std::fprintf(stderr, "error [%s]: %s\n", e.code().c_str(), e.what());
+            return 1;
+        }
+    }
     slicy::InitOptions options;
     bool               quiet        = false;
     bool               keep_going   = false; // report errors of single commands and carry on (for tests)

@@ -60,6 +60,16 @@ struct InitOptions
 // Progress of a long running operation. percent is 0..100 or -1 for "unknown".
 using ProgressFn = std::function<void(int percent, const std::string &message)>;
 
+// Standalone STEP conversion. Run in a disposable process: malformed CAD files can
+// crash OCCT. No Engine, presets or data directory required. One conversion at a time.
+// FDs are borrowed, distinct regular files. Read from byte zero, replace the output.
+// Only import the .slicystep result after success. Options (JSON, all optional):
+// linear_deflection (mm, 0.003), angle_deflection (radians, 0.5), split_compound (false).
+void step_convert(int input_fd, int output_fd, const std::string &options_json, const ProgressFn &progress = nullptr);
+void step_convert(const std::string &input_path, const std::string &output_path,
+                  const std::string &options_json, const ProgressFn &progress = nullptr);
+void step_cancel(); // From any thread. Conversion reports "canceled", other failures "file".
+
 // Geometry of one object for display, in object coordinates (before the instance
 // transformation): indexed triangles. `parts` gives the index ranges of the individual
 // model parts (or painted colour regions) together with the 1-based filament they are
@@ -215,7 +225,8 @@ public:
     void reset_settings(const std::string &scope);
 
     // --- scene ---------------------------------------------------------------------------
-    // Reads an STL / 3MF / OBJ file and keeps it as the pending import. Returns a description:
+    // Reads STL / 3MF / OBJ or a converted .slicystep file and keeps it as the pending import.
+    // Direct .step / .stp is for trusted host test fixtures only. Returns a description:
     // {"project": bool, "objects": 5, "plates": [{"index": 1, "name": "", "objects": 3, "settings": [...]}],
     //  "filaments": [{"color": "#RRGGBB", "type": "PLA", "preset": "..."}],
     //  "settings": [{"key": "...", "label": "...", "value": "..."}], "unit_hint": "" | "m" | "in"}

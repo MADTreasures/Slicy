@@ -96,6 +96,11 @@ internal object NativeEngine {
     @JvmStatic external fun nativeRemoveFilament(filament: Int, replacement: Int)
     @JvmStatic external fun nativeReorderFilaments(order: IntArray)
     @JvmStatic external fun nativeEnableSupportForEnforcers(): Boolean
+
+    // Separate process only, without nativeInit. nativeStepCancel can run on any thread.
+    @JvmStatic external fun nativeStepConvert(input: Int, output: Int, optionsJson: String, listener: ProgressListener?)
+    @JvmStatic external fun nativeStepConvertPaths(input: String, output: String, optionsJson: String, listener: ProgressListener?)
+    @JvmStatic external fun nativeStepCancel()
 }
 
 /**
@@ -134,6 +139,14 @@ class EngineException(val code: String, message: String) : RuntimeException(mess
 fun interface ProgressListener {
     /** [percent] is 0..100 or -1 if unknown. */
     fun onProgress(percent: Int, message: String)
+}
+
+/** Native code calls back from its own threads, where nobody could handle an exception. */
+internal fun ProgressListener.guarded() = ProgressListener { percent, message ->
+    try {
+        onProgress(percent, message)
+    } catch (_: Throwable) {
+    }
 }
 
 /**

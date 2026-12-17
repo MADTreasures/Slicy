@@ -1,0 +1,134 @@
+{
+  "step": "E4",
+  "base": "398c73e26b36635cb033df55fd3f8c5d09bca399",
+  "summary": "STEP conversion with the Bambu Studio 02.09.02.65 reader and static Open CASCADE Technology 7.6.0 (80ffc5f84dae96de6ed093d3e5d2466a9e368b27). A separate process converts CAD to bounded triangle data. Android rejects direct .step and .stp opens in the scene loader.",
+  "notes_for_next": {
+    "isolation": "A6 must run StepConverter in a non-exported isolated service, with a private worker thread for conversion and an independent Binder path for cancellation. Never convert in the main app process. A damaged file can take down OCCT by signal or stack overflow even when its own consistency checks pass. Do not install a signal handler.",
+    "Kotlin": "io.github.madtreasures.slicy.engine.StepConverter.convert(input: Int, output: Int, options: StepOptions = StepOptions(), listener: ProgressListener? = null) returns Unit. Pass ParcelFileDescriptor.fd for both. The overload with two String paths is for a child process with file access. StepConverter.cancel() can be called on any thread in the worker process. All three calls load libslicy.so without creating an engine or using resources, data directories, profiles or a project.",
+    "JNI": [
+      "NativeEngine.nativeStepConvert(int inputFd, int outputFd, String optionsJson, ProgressListener listener): void",
+      "NativeEngine.nativeStepConvertPaths(String input, String output, String optionsJson, ProgressListener listener): void",
+      "NativeEngine.nativeStepCancel(): void"
+    ],
+    "descriptors": "Stage the input in a regular file. Pass a readable input and a separate writable, seekable file ending in .slicystep, preferably an empty file in private cache. Keep both open for the duration, then close both. The reader uses pread from byte zero. The writer seeks to zero, truncates any old content and advances the output position. No descriptor is closed by native code. Never pass a provider pipe or a URI as a path.",
+    "options": {
+      "defaults": {
+        "linear_deflection": 0.003,
+        "angle_deflection": 0.5,
+        "split_compound": false
+      },
+      "quality": "StepOptions.FINE = 0.001 mm / 0.25 rad, NORMAL (default) = 0.003 mm / 0.5 rad, COARSE = 0.03 mm / 0.8 rad. Both values must be finite and positive. Use .copy(splitCompound = true) for independent objects. Options apply during conversion only.",
+      "semantics": "Bambu groups assembly parts by their enclosing object and applies the occurrence transforms. With splitting on, it also separates solids in compounds, then Slicy writes each resulting body as an independent object for placement. Bambu's STEP path does not transfer CAD colours. OCCT converts inch and metric units to mm. Names are decoded from UTF-16 to UTF-8 including surrogate pairs. The upstream GBK preprocessing function has no caller, and no temp.step is written. External STEP references are rejected before Transfer."
+    },
+    "progress": "One conversion per process. ProgressListener.onProgress(percent, message) runs synchronously on the calling thread with ascending 0..100 and an empty message. Read/transfer to 30, collect to 40, tessellate to 85, assemble to 95, then write. Fast stages may be skipped. Relay progress over Binder. Calls to cancel are scoped to the active conversion. The reader polls every 25 ms and interrupts OCCT transfer and meshing via UserBreak as well as between solids.",
+    "outcome": "Use only a successfully returned result. On EngineException with code file, a dead worker, crash, OOM or timeout discard the output and report a file error. On cancellation (code canceled) discard silently. Unbind and release an unresponsive worker. Only the main process calls EngineSession.openFile(resultFile) then importPending with existing options, or discardPending. Keep the user-facing original filename separately. ImportInfo.name is the result filename, isProject is false, objects and triangles describe the converted file, unitHint is empty. Delete the private temporary files afterwards. Host-only direct openFile(.step or .stp, case insensitive) is for trusted test fixtures at default settings.",
+    "wire_format": "Transient .slicystep v1, little endian. ASCII SLICYSTP, u32 version 1, u32 object count. Per object: name, u32 part count. Per part: name, 3 f64 offsets in mm, u32 vertex count, u32 triangle count, vertex count triples of f32 local coordinates in mm, triangle count triples of zero-based u32 indices. Names are u32 byte count plus UTF-8. Ends with u32 CRC32 of all preceding bytes and no trailing data. Limits per file: 128 MiB, 4096 objects, 8192 parts, 4 million vertices and 4 million triangles. Names up to 4096 bytes without NUL. Finite offsets, local and assembled coordinates within 10000 mm of zero per axis. Require a nonempty 3D convex hull for placement. No executable data, project settings or input paths in the result."
+  },
+  "build_order": [
+    "native/scripts/fetch-sources.sh",
+    "native/scripts/build-host.sh (includes native/scripts/build-occt.sh host)",
+    "native/scripts/build-android-deps.sh",
+    "native/scripts/build-android.sh (includes native/scripts/build-occt.sh android arm64-v8a)",
+    "python3 native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources native/.work/resources",
+    "native/.work/build/host/slicy_cli step-convert input.step output.slicystep [options-json]"
+  ],
+  "verification": {
+    "commands": [
+      "./gradlew --max-workers=2 :engine:test :app:compileDebugUnitTestKotlin -PslicyHostLib=$PWD/native/.work/build/host -PslicyResources=$PWD/native/.work/resources -PslicyStepSamples=$PWD/native/tests/data/step -PslicyArmCli=$PWD/native/.work/build/android-arm64-v8a/slicy_cli -PslicyQemu=qemu-aarch64",
+      "./gradlew --max-workers=2 :app:assembleRelease",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/release/app-release.apk",
+      "docs/next-steps/tools/check-apk.sh with workspace paths and build tools 35.0.0, apksigner verify, zipalign -c -P 16 4, and cmp of packaged and tracked libraries",
+      "llvm-readelf -ldW, llvm-nm -D --undefined-only, check-symbols.sh using nm -D on both final shared libraries, qemu-aarch64 -strace on assembly-colors.step"
+    ],
+    "passed": {
+      "CopiesAndPrimeTowerTest": 5,
+      "EngineTest": 13,
+      "GcodeLoadingTest": 9,
+      "NozzleGroupingTest": 6,
+      "PaintTest": 29,
+      "PaintToolsTest": 31,
+      "PlateSlicingTest": 15,
+      "PlatesPaintTest": 5,
+      "PlatesTest": 13,
+      "PrinterModelsTest": 38,
+      "StepImportTest": 8,
+      "TestFilesTest": 3
+    },
+    "total": 175,
+    "failed": 0,
+    "skipped": 0,
+    "fixtures": "Seven good STEP samples in separate desktop JVMs via borrowed descriptors, host CLI and static Android CLI under qemu-aarch64 10.0.13. Compared geometry, placement, UTF-8, inch units and open shell by importing results on host. Tested splitting both an assembly and a two-solid compound, direct import equivalence, slicing and malformed or truncated handoff files including data with recomputed CRCs.",
+    "crash_isolation": [
+      "[STEP] JNI wrong-type.step exited 134",
+      "[STEP] JNI unchecked-reference.step exited 134",
+      "[STEP] JNI deep.step exited 139",
+      "[STEP] JNI empty.step exited 1",
+      "[STEP] JNI broken.step exited 1",
+      "[STEP] CLI wrong-type.step exited 139",
+      "[STEP] CLI unchecked-reference.step exited 139",
+      "[STEP] CLI deep.step exited 139",
+      "[STEP] CLI empty.step exited 1",
+      "[STEP] CLI broken.step exited 1",
+      "[STEP] arm64 wrong-type.step exited 139",
+      "[STEP] arm64 unchecked-reference.step exited 139",
+      "[STEP] arm64 deep.step exited 139",
+      "[STEP] arm64 empty.step exited 1",
+      "[STEP] arm64 broken.step exited 1"
+    ],
+    "survival": "The parent maps crashes and reported failures to file errors, verifies the unchanged scene and reads a good box with a new child afterwards. HotSpot exit 134 after SIGSEGV or signal exit 139. No crash interception was installed.",
+    "timing": "1024 extra pin occurrences at fine quality. Host cancellation threshold 2000 ms. [STEP] cancel at 44%, [STEP] cancel to return 15.286954 ms",
+    "quality": "Cylinder with through hole: [STEP] coarse / normal / fine triangle counts [380, 1188, 2056]",
+    "bridge": "Diff against base: NativeEngine.kt +13/-0 and slicy_jni.cpp +22/-0. All 69 Kotlin descriptors match the JNI table. Existing import options and JSON unchanged.",
+    "build": "Tested patched checkout, migration from the previous STEP stub and clean patch application against the pinned commit. Both OCCT builds ran all 4155 steps, with reruns of the wrappers for the revised import checks. The engine and Android dependencies were built incrementally. Verified 2874 host resources byte-for-byte against the app ZIP, fingerprint 9d7d8169d3693ebe.",
+    "host_sha256": "e59964471482bd97d757353482dfb4de4e077ad1a1ad908df0fc3056409ff5aa",
+    "android_sha256": "3a0e6e2930da4238bc3f309d9c3b19602a436dfeeaa0a6020e846290ef790e6e",
+    "symbols": "26 archives per platform. 310 external references on host and 322 on Android. Added C++ demangling with self-tests including NDK sort templates, stream thunks and rejection of planted ASIO and malformed symbols. No network functions in archive checks or either dynamic import table. No socket, bind, connect, listen, send or receive calls in the ARM assembly conversion trace. Shared library LOAD alignment 0x4000. Android dynamic imports 287 to 316.",
+    "android_needed": [
+      "liblog.so",
+      "libm.so",
+      "libdl.so",
+      "libc.so"
+    ],
+    "android_new_imports": [
+      "__pread_chk",
+      "__strncpy_chk",
+      "access",
+      "asinh",
+      "chmod",
+      "cosh",
+      "dlerror",
+      "exp2",
+      "fcntl",
+      "fdopen",
+      "feclearexcept",
+      "fedisableexcept",
+      "feenableexcept",
+      "fegetexcept",
+      "getpagesize",
+      "getpwuid",
+      "getuid",
+      "log10",
+      "lseek",
+      "modf",
+      "opendir",
+      "perror",
+      "pthread_attr_getdetachstate",
+      "sinh",
+      "strcasecmp",
+      "times",
+      "timezone",
+      "vprintf",
+      "vsprintf"
+    ],
+    "sizes_bytes": {
+      "before": 16411808,
+      "after": 33344904,
+      "gzip9_before": 7246775,
+      "gzip9_after": 14292539,
+      "apk_stored_uncompressed": 33344904,
+      "test_apk": 60069143
+    },
+    "size_decision": "Kept the existing release optimization with section GC. The measured 16.93 MB growth matches the STEP proof. Step O measured a 3.04 MB saving with -Oz but roughly 30 percent more emulated CPU time on the heavy sample.",
+    "limits": "No physical printer, device or Android service tested. ARM results use a static CLI under user-mode emulation. This is an intermediate APK (2.0.0) signed with a new local release key. The Android isolated service and UI are scheduled for A6. Only self-contained STEP documents are supported. No GBK conversion or automatic CAD colour to filament assignment."
+  }
+}

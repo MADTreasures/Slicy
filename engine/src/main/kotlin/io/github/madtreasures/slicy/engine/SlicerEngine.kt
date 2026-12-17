@@ -148,9 +148,13 @@ class EngineSession internal constructor() {
 
     // --- scene ---
 
-    /** Reads a model file (STL, 3MF, OBJ) without putting it onto the plate yet. */
+    /**
+     * Reads a model file (STL, 3MF, OBJ or a converted `.slicystep`) without putting it onto the plate yet.
+     * The app must first run [StepConverter] in an isolated process for STEP files. Never open raw STEP
+     * data in the app process, as a damaged file can crash the CAD reader.
+     */
     fun openFile(file: File, progress: ProgressListener? = null): ImportInfo =
-        ImportInfo.parse(NativeEngine.nativeOpenFile(file.absolutePath, progress?.let(::safe)))
+        ImportInfo.parse(NativeEngine.nativeOpenFile(file.absolutePath, progress?.guarded()))
 
     /**
      * Puts the file read by [openFile] onto the current plate. The objects of a project keep their layout where it
@@ -297,7 +301,7 @@ class EngineSession internal constructor() {
      */
     fun slice(output: File, progress: ProgressListener? = null): SliceResult {
         output.parentFile?.mkdirs()
-        return SliceResult.parse(NativeEngine.nativeSlice(output.absolutePath, progress?.let(::safe)))
+        return SliceResult.parse(NativeEngine.nativeSlice(output.absolutePath, progress?.guarded()))
     }
 
     /**
@@ -323,7 +327,7 @@ class EngineSession internal constructor() {
      * written: see [exportPlates]. Throws [EngineException] with [EngineException.EMPTY_PLATE] if no plate has copies
      * and with [EngineException.CANCELED] if [SlicerEngine.cancel] was called (the plates done so far keep their results).
      */
-    fun sliceAll(progress: ProgressListener? = null): SliceAllResult = SliceAllResult.parse(NativeEngine.nativeSliceAll(progress?.let(::safe)))
+    fun sliceAll(progress: ProgressListener? = null): SliceAllResult = SliceAllResult.parse(NativeEngine.nativeSliceAll(progress?.guarded()))
 
     /**
      * Writes one print file (.gcode.3mf) with the slices of several plates, the way Bambu Studio exports the sliced
@@ -347,7 +351,7 @@ class EngineSession internal constructor() {
             if (plates != null) put("plates", JsonArray(plates.map { JsonPrimitive(it) }))
             put("with_model", JsonPrimitive(withModel))
         }
-        return PlateExport.parse(NativeEngine.nativeExportPlates(output.absolutePath, JsonObject(options).toString(), progress?.let(::safe)))
+        return PlateExport.parse(NativeEngine.nativeExportPlates(output.absolutePath, JsonObject(options).toString(), progress?.guarded()))
     }
 
     /**
@@ -355,7 +359,7 @@ class EngineSession internal constructor() {
      * of the plate is read again unless they are there already, and those of another plate are dropped first.
      * [EngineException.NOT_SLICED] if the plate has no valid result of a slice that succeeded.
      */
-    fun loadPlateToolpaths(plate: Int, progress: ProgressListener? = null) = NativeEngine.nativeLoadPlateToolpaths(plate, progress?.let(::safe))
+    fun loadPlateToolpaths(plate: Int, progress: ProgressListener? = null) = NativeEngine.nativeLoadPlateToolpaths(plate, progress?.guarded())
 
     /**
      * Reads a plain G-code file (such as Metadata/plate_N.gcode of a print file) with Bambu Studio's G-code processor
@@ -380,7 +384,7 @@ class EngineSession internal constructor() {
                     "Loading ${file.name} needs about ${needed shr 20} MiB of memory, more than the ${maxMemory shr 20} MiB allowed.",
                 )
         }
-        val result = NativeEngine.nativeLoadGcode(file.absolutePath, progress?.let(::safe))
+        val result = NativeEngine.nativeLoadGcode(file.absolutePath, progress?.guarded())
         return LoadedGcode(GcodeSummary.parse(result[0] as String), result[1] as ToolpathData)
     }
 
@@ -522,14 +526,6 @@ class EngineSession internal constructor() {
     fun enableSupportForEnforcers(): Boolean = NativeEngine.nativeEnableSupportForEnforcers()
 
     private fun Ray.toArray() = doubleArrayOf(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z)
-
-    /** The engine calls back from its own threads, where nobody could handle an exception. */
-    private fun safe(listener: ProgressListener) = ProgressListener { percent, message ->
-        try {
-            listener.onProgress(percent, message)
-        } catch (_: Throwable) {
-        }
-    }
 
     companion object {
         const val SCOPE_PROCESS = "process"
