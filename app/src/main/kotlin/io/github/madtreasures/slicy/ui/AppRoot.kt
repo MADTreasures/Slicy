@@ -327,10 +327,16 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                                 profileSwitch = profileSwitch,
                                 onClosePreview = { ui.previewWanted = false },
                                 // Some file providers report CAD models only as generic binary data.
-                                onAddFiles = { runCatching { openFiles.launch(arrayOf("*/*")) } },
+                                onAddFiles = {
+                                    runCatching { openFiles.launch(arrayOf("*/*")) }.onFailure {
+                                        scope.launch { snackbar.showSnackbar(resources.getString(R.string.error_file)) }
+                                    }
+                                },
                                 onSave = {
                                     val name = PrintJob.remoteFileName(state.slice?.jobName.orEmpty())
-                                    runCatching { exportFile.launch(name) }
+                                    runCatching { exportFile.launch(name) }.onFailure {
+                                        scope.launch { snackbar.showSnackbar(resources.getString(R.string.notice_file_not_saved)) }
+                                    }
                                 },
                                 onOpen = navigator::open,
                             )

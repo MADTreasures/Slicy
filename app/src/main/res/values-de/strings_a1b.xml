@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- the history of the jobs that were sent -->
-    <string name="history_info">Der Verlauf hält jeden Auftrag fest, den die App an einen Drucker gesendet und dort gestartet hat: die neuesten 200, mit ihren Bildern. Die Druckdateien der neuesten 5 Aufträge bleiben auch, zusammen höchstens 500 MB, damit du sie erneut senden kannst; die 3D-Daten der neuesten Aufträge, zusammen höchstens 300 MB. Ältere Dateien gehen zuerst; der Auftrag bleibt in der Liste und zeigt, was noch da ist.\n\nWie ein Auftrag ausging, erfährt die App vom Drucker, solange sie mit ihm verbunden ist; was sie davon nicht sehen konnte, gilt als unbekannt.</string>
+    <string name="history_info">Der Verlauf hält jeden Auftrag fest, den die App an einen Drucker gesendet und dort gestartet hat: die neuesten 200, mit ihren Bildern. Die Druckdateien der neuesten 5 Aufträge bleiben auch, zusammen höchstens 500 MiB, damit du sie erneut senden kannst; die 3D-Daten der neuesten Aufträge, zusammen höchstens 300 MiB. Ältere Dateien gehen zuerst; der Auftrag bleibt in der Liste und zeigt, was noch da ist.\n\nWie ein Auftrag ausging, erfährt die App vom Drucker, solange sie mit ihm verbunden ist; was sie davon nicht sehen konnte, gilt als unbekannt.</string>
     <string name="history_empty_info">Jeder Auftrag, den die App an einen Drucker sendet und dort startet, erscheint hier – mit Bild, Drucker, Schätzung und wie er ausging. Von hier aus kannst du ihn erneut senden.</string>
     <string name="history_clear">Verlauf leeren</string>
     <string name="history_clear_title">Verlauf leeren?</string>
@@ -27,9 +27,9 @@
     <string name="job_sliced_for">Erstellt für</string>
     <string name="job_file_on_printer">Datei auf dem Drucker</string>
     <string name="job_print_file">Druckdatei</string>
-    <string name="job_print_file_info">Die App behält die Druckdateien der neuesten 5 Aufträge, zusammen höchstens 500 MB, damit du sie erneut senden kannst. Ältere gehen zuerst; der Auftrag selbst bleibt im Verlauf.</string>
+    <string name="job_print_file_info">Die App behält die Druckdateien der neuesten 5 Aufträge, zusammen höchstens 500 MiB, damit du sie erneut senden kannst. Ältere gehen zuerst; der Auftrag selbst bleibt im Verlauf.</string>
     <string name="job_scene">3D-Daten</string>
-    <string name="job_scene_info">Die Druckplatte des Auftrags, wie sie gesendet wurde, für die 3D-Ansicht. Die App behält sie für die neuesten Aufträge, zusammen höchstens 300 MB. Ältere gehen zuerst; das Bild der Druckplatte bleibt.</string>
+    <string name="job_scene_info">Die Druckplatte des Auftrags, wie sie gesendet wurde, für die 3D-Ansicht. Die App behält sie für die neuesten Aufträge, zusammen höchstens 300 MiB. Ältere gehen zuerst; das Bild der Druckplatte bleibt.</string>
     <string name="job_kept">Gespeichert</string>
     <string name="job_dropped">Nicht mehr gespeichert</string>
     <string name="job_no_scene">Keine 3D-Daten</string>

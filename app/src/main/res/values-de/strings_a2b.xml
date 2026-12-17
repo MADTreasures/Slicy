@@ -8,7 +8,7 @@
     <string name="camera_disabled">LAN-Livebild aus</string>
     <string name="camera_disabled_info">Öffne auf dem Display des Druckers die Kameraeinstellungen und schalte „LAN Only Liveview“ ein. Sobald der Drucker das Livebild freigibt, erscheint es hier.</string>
     <string name="camera_access_code">Falscher Zugangscode</string>
-    <string name="camera_access_code_info">Die Kamera lehnt den Zugangscode ab. Vergleiche den Code auf dem Display des Druckers mit dem in Slicy und aktualisiere ihn in den Druckereinstellungen.</string>
+    <string name="camera_access_code_info">Die Kamera lehnt den Zugangscode ab. Lies den Code auf dem Display des Druckers ab und gib ihn in den Drucker-Einstellungen in Slicy ein.</string>
     <string name="camera_refused">Zugriff abgelehnt</string>
     <string name="camera_refused_info">Schließe andere Liveansichten dieses Druckers. Manche Kameras erlauben nur eine Verbindung gleichzeitig. Falls die Kamera den Zugriff weiter ablehnt, prüfe den Zugangscode in Slicy.</string>
     <string name="camera_cert_unknown">Zertifikat unbekannt</string>

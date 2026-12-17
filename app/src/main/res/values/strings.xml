@@ -37,7 +37,7 @@
 
     <!-- notices and errors -->
     <string name="notice_cancelled">Cancelled</string>
-    <string name="notice_busy">Please wait until the running task has finished</string>
+    <string name="notice_busy">Another task is running</string>
     <string name="notice_not_all_inside">Not everything lies completely on the build plate</string>
     <string name="notice_copies_limited">The plate is full: number limited to %1$d</string>
     <string name="notice_arrange_no_room">Not all objects fit onto the build plate</string>
@@ -60,7 +60,7 @@
     <string name="starting_title">Preparing the slicer</string>
     <string name="starting_info">At the first start the printer and filament profiles are unpacked. This takes a moment.</string>
     <string name="failed_title">The slicer could not be started</string>
-    <string name="failed_info">The app cannot work without it. Restarting the app or the phone often helps; otherwise free some storage space.</string>
+    <string name="failed_info">You need the slicer to create new print files. Restart the app or your phone. Also check that you have enough free storage space.</string>
     <string name="busy_slicing">Slicing</string>
     <string name="busy_opening">Reading the file</string>
     <string name="busy_importing">Placing the objects</string>
@@ -121,7 +121,7 @@
     <string name="preview_filament">Filament</string>
     <string name="preview_layers">Layers</string>
     <string name="preview_not_printable">This result cannot be printed.</string>
-    <string name="preview_no_paths">The preview of the print paths does not fit into the memory of this device.</string>
+    <string name="preview_no_paths">Not enough memory for preview</string>
     <string name="preview_no_paths_info">The print file is complete nevertheless.</string>
     <string name="preview_filament_changes">Filament changes: %1$d</string>
     <string name="preview_color_by_filament">Filament colours</string>
@@ -277,16 +277,16 @@
     <string name="form_title">Connection</string>
     <string name="form_ip">IP address</string>
     <string name="form_ip_info">e.g. 192.168.1.50 – shown in the network settings of the printer</string>
-    <string name="form_ip_invalid">Please enter the IP address of the printer, for example 192.168.1.50.</string>
+    <string name="form_ip_invalid">Missing or invalid IP address.</string>
     <string name="form_code">Access code</string>
     <string name="form_code_info">shown on the printer\'s screen, next to LAN Only Mode</string>
     <string name="form_code_show">Show access code</string>
     <string name="form_code_saved">Saved</string>
     <string name="form_code_keep_info">If the field stays empty, the saved access code stays in use.</string>
-    <string name="form_code_missing">Please enter the access code.</string>
+    <string name="form_code_missing">Missing access code.</string>
     <string name="form_serial">Serial number (optional)</string>
     <string name="form_serial_info">normally the app reads it from the printer</string>
-    <string name="form_serial_missing">Please enter the serial number of the printer.</string>
+    <string name="form_serial_missing">Missing serial number.</string>
     <string name="form_serial_missing_info">It is shown in the printer\'s settings under device information.</string>
     <string name="form_name">Name (optional)</string>
     <string name="form_save">Check and save</string>
@@ -360,7 +360,7 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_summary_info">Slicy prepares STL, 3MF, OBJ and STEP files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service.</string>
     <string name="about_privacy_title">The data stays here</string>
-    <string name="about_privacy_info">• Models are sliced on this phone. No file, no setting and no statistic goes to any server.\n• The app contains no advertising, no usage analysis and no crash reporting.\n• Network connections exist to the printer that was set up only – and only if its address belongs to a local network. The connections are encrypted.\n• The access code of the printer is stored encrypted on this phone. The data of the app is excluded from Android\'s cloud backup.\n• Android demands the “Internet” permission for every network connection, also inside the home network; the app does not use it for anything else.</string>
+    <string name="about_privacy_info">• Slicy slices models on your phone. Your history and recent print files stay on the phone.\n• For the 3D view of jobs sent from other devices, Slicy can load a temporary copy of the print file from your printer. Slicy never saves live camera images.\n• Android requires the Internet permission even for local networks. Slicy uses it only for encrypted connections to your configured printer on the local network and for printer discovery by unencrypted multicast (SSDP).\n• Slicy encrypts your printer access code on the phone. Android cloud backup excludes app data.\n• Slicy uses no cloud services, advertising, analytics or crash reporting.</string>
     <string name="about_engine_title">Slicing engine</string>
     <string name="about_engine_name" translatable="false">Bambu Studio %1$s</string>
     <string name="about_engine_info">Slicy uses the Bambu Studio %1$s slicing engine (libslic3r) and the Bambu Lab profiles for your printer. The engine runs entirely on your phone.</string>

@@ -35,7 +35,7 @@
 
     <!-- notices and errors -->
     <string name="notice_cancelled">Abgebrochen</string>
-    <string name="notice_busy">Bitte warten, bis die laufende Aufgabe fertig ist</string>
+    <string name="notice_busy">Eine andere Aufgabe läuft</string>
     <string name="notice_not_all_inside">Nicht alles liegt vollständig auf der Druckplatte</string>
     <string name="notice_copies_limited">Die Platte ist voll: Anzahl auf %1$d begrenzt</string>
     <string name="notice_arrange_no_room">Nicht alle Objekte passen auf die Druckplatte</string>
@@ -58,7 +58,7 @@
     <string name="starting_title">Slicer wird vorbereitet</string>
     <string name="starting_info">Beim ersten Start werden die Drucker- und Filamentprofile entpackt. Das dauert einen Moment.</string>
     <string name="failed_title">Der Slicer konnte nicht gestartet werden</string>
-    <string name="failed_info">Ohne ihn kann die App nicht arbeiten. Oft hilft es, die App oder das Telefon neu zu starten; sonst Speicherplatz freigeben.</string>
+    <string name="failed_info">Ohne den Slicer kannst du keine neuen Druckdateien erstellen. Starte die App oder dein Telefon neu. Prüfe auch, ob genug Speicherplatz frei ist.</string>
     <string name="busy_slicing">Slicen</string>
     <string name="busy_opening">Datei wird gelesen</string>
     <string name="busy_importing">Objekte werden platziert</string>
@@ -118,7 +118,7 @@
     <string name="preview_filament">Filament</string>
     <string name="preview_layers">Schichten</string>
     <string name="preview_not_printable">Dieses Ergebnis lässt sich nicht drucken.</string>
-    <string name="preview_no_paths">Die Vorschau der Druckbahnen passt nicht in den Speicher dieses Geräts.</string>
+    <string name="preview_no_paths">Zu wenig Speicher für die Vorschau</string>
     <string name="preview_no_paths_info">Die Druckdatei ist trotzdem vollständig.</string>
     <string name="preview_filament_changes">Filamentwechsel: %1$d</string>
     <string name="preview_color_by_filament">Filamentfarben</string>
@@ -271,16 +271,16 @@
     <string name="form_title">Verbindung</string>
     <string name="form_ip">IP-Adresse</string>
     <string name="form_ip_info">z. B. 192.168.1.50 – steht in den Netzwerk-Einstellungen des Druckers</string>
-    <string name="form_ip_invalid">Bitte die IP-Adresse des Druckers eingeben, zum Beispiel 192.168.1.50.</string>
+    <string name="form_ip_invalid">IP-Adresse fehlt oder ist ungültig.</string>
     <string name="form_code">Zugangscode</string>
     <string name="form_code_info">steht am Bildschirm des Druckers beim Modus „Nur LAN“</string>
     <string name="form_code_show">Zugangscode anzeigen</string>
     <string name="form_code_saved">Gespeichert</string>
     <string name="form_code_keep_info">Bleibt das Feld leer, gilt weiter der gespeicherte Zugangscode.</string>
-    <string name="form_code_missing">Bitte den Zugangscode eingeben.</string>
+    <string name="form_code_missing">Zugangscode fehlt.</string>
     <string name="form_serial">Seriennummer (optional)</string>
     <string name="form_serial_info">liest die App normalerweise selbst vom Drucker</string>
-    <string name="form_serial_missing">Bitte die Seriennummer des Druckers eingeben.</string>
+    <string name="form_serial_missing">Seriennummer fehlt.</string>
     <string name="form_serial_missing_info">Sie steht in den Einstellungen des Druckers bei den Geräteinformationen.</string>
     <string name="form_name">Name (optional)</string>
     <string name="form_save">Prüfen und speichern</string>
@@ -354,7 +354,7 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_summary_info">Slicy bereitet STL-, 3MF-, OBJ- und STEP-Dateien für Bambu-Lab-Drucker direkt auf deinem Telefon vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud.</string>
     <string name="about_privacy_title">Die Daten bleiben hier</string>
-    <string name="about_privacy_info">• Modelle werden auf diesem Telefon gesliced. Keine Datei, keine Einstellung und keine Statistik geht an irgendeinen Server.\n• Die App enthält keine Werbung, keine Nutzungsanalyse und keine Absturzberichte.\n• Netzwerkverbindungen gibt es nur zum eingerichteten Drucker – und nur, wenn seine Adresse zu einem lokalen Netz gehört. Die Verbindungen sind verschlüsselt.\n• Der Zugangscode des Druckers wird verschlüsselt auf diesem Telefon gespeichert. Die Daten der App sind vom Cloud-Backup von Android ausgenommen.\n• Android verlangt die Berechtigung „Internet“ für jede Netzwerkverbindung, auch im Heimnetz; für etwas anderes nutzt die App sie nicht.</string>
+    <string name="about_privacy_info">• Slicy slict Modelle auf deinem Telefon. Der Verlauf und die neuesten Druckdateien bleiben auf dem Telefon.\n• Für die 3D-Ansicht von Aufträgen, die du von anderen Geräten gesendet hast, kann Slicy vorübergehend eine Kopie der Druckdatei vom Drucker laden. Livebilder der Kamera speichert Slicy nie.\n• Android verlangt die Berechtigung „Internet“ auch im Heimnetz. Slicy nutzt sie nur für verschlüsselte Verbindungen zu deinem eingerichteten Drucker im lokalen Netz und für die Druckersuche per unverschlüsseltem Multicast (SSDP).\n• Slicy speichert den Zugangscode des Druckers verschlüsselt auf dem Telefon. Die App-Daten sind vom Cloud-Backup von Android ausgenommen.\n• Slicy nutzt keine Cloud-Dienste, Werbung, Nutzungsanalyse oder Absturzberichte.</string>
     <string name="about_engine_title">Slicing-Engine</string>
     <string name="about_engine_info">Slicy verwendet die Slicing-Engine von Bambu Studio %1$s (libslic3r) und die Bambu-Lab-Profile für deinen Drucker. Die Engine läuft vollständig auf deinem Telefon.</string>
     <string name="about_license_title">Lizenz</string>

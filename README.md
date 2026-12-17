@@ -1,263 +1,384 @@
 # Slicy
 
-Slicer-App für Android und den **Bambu Lab H2D**: STL- und 3MF-Dateien direkt auf dem
-Smartphone öffnen, slicen und über das eigene WLAN an den Drucker senden – ohne PC und
-ohne Cloud.
+Mit Slicy kannst du STL-, 3MF-, OBJ- und STEP-Dateien auf dem Android-Smartphone
+öffnen, slicen und die Druckdatei über das eigene WLAN an deinen Bambu-Lab-Drucker
+senden. Du kannst den Druck Schicht für Schicht in 3D verfolgen oder dir das
+Kamerabild ansehen. Dafür brauchst du weder einen PC noch ein Cloud-Konto.
 
-*English summary: an Android app that slices STL/3MF files on the phone with the slicing
-engine of Bambu Studio and sends the print job to a Bambu Lab H2D over the local network
-(LAN mode). No PC, no cloud, no telemetry. The app speaks German and English; this
-document is in German.*
+*English summary — Slicy uses the Bambu Studio slicing engine on your Android phone.
+It supports 16 Bambu Lab printer models, multiple build plates, painting, live 3D
+progress and the printer camera over the local network. No cloud or telemetry.
+The app is available in German and English.*
 
 > Slicy ist ein unabhängiges Projekt und kein Produkt von Bambu Lab. Nutzung auf eigene
-> Gefahr: vor jedem Druck die Vorschau prüfen und einen laufenden Drucker nicht
-> unbeaufsichtigt lassen.
+> Gefahr. Prüfe vor dem Start die Vorschau und lass einen laufenden Drucker nicht
+> unbeaufsichtigt. Die App wurde bisher nur mit simulierten Druckern getestet.
 
-## Neu in Version 2.0.0
+## Neu in Version 2.1.0
 
-- **Neues Aussehen** nach dem Vorbild des Referenzbilds: dunkles Design mit Neon-Akzenten,
-  vier Bereiche (Drucker, Dateien, Verlauf, Profil) und ein Dashboard mit großer Prozentanzeige,
-  Fortschrittsbalken, Schicht, Temperaturen und Lüfter.
-- **Erklärungen hinter ⓘ:** Alle Erklärungen und Bedienungshinweise öffnen sich erst beim
-  Antippen des Info-Symbols. Automatische Tests gehen alle Bildschirme in Deutsch und Englisch
-  durch und prüfen das.
-- **Verlauf** aller gesendeten Aufträge mit Bild der Druckplatte, Ergebnis und „Erneut senden“.
-- **3D-Darstellung** der Druckplatte im Neon-Look.
-- Unter der Oberfläche schon enthalten, in der App aber noch nicht bedienbar (siehe „Grenzen“):
-  die Engine kennt alle 16 Druckermodelle von Bambu Lab, mehrere Druckplatten pro Projekt
-  (slicen und gemeinsam exportieren) und die Mal-Werkzeuge für Farben, Stützen und Naht; der
-  Netzwerkteil spricht mit allen Druckerfamilien und kann das Kamerabild empfangen.
-- Behoben: Projekte mit eingeschalteter Verklumpungserkennung ließen sich auf H2D, H2D Pro,
-  H2S, H2C und P2S nicht slicen.
+- Du kannst unter „Profil“ zwischen 16 Druckermodellen wählen, ein Projekt auf
+  mehrere Druckplatten verteilen und eine einzelne Platte oder alle zusammen slicen.
+- Unter „Dateien“ kannst du STEP-Modelle öffnen und auf dem Modell Farben, Stützen
+  und die Naht markieren.
+- Unter „Drucker“ zeigen „3D“ und „Live“ den Druckfortschritt und das Kamerabild,
+  auch im Vollbild. Bei Aufträgen vom PC oder vom Drucker kann Slicy die Druckbahnen
+  aus der Datei auf dem Drucker laden.
+- Der Verlauf erkennt lange Pausen besser. Ein übrig gebliebener Abbruch-Code
+  verdeckt keinen eigenen Fehler des neuen Auftrags mehr.
+
+Die APK dieser Version hat einen **neuen Signaturschlüssel**.
+Wie du von einer anders signierten Version wechselst, steht unter [Installieren](#installieren).
 
 ## Was die App kann
 
-- **Dateien öffnen:** STL, 3MF (auch Projekte aus Bambu Studio samt Filamenten und
-  geänderten Einstellungen) und OBJ – über „Datei öffnen“, über „Öffnen mit“ im
-  Dateimanager oder über „Teilen“.
-- **Druckplatte in 3D:** drehen, zoomen, Objekte antippen; Anzahl, Drehen, Ausrichten,
-  Größe und Filament je Objekt; automatisches Anordnen. Die Grenzen der linken und der
-  rechten Düse sind eingezeichnet.
-- **Einstellungen:** Düsengröße und Düsenart, Druckplatte, die Filamentprofile von
-  Bambu Lab (mit Zuordnung zur linken oder rechten Düse) und die Druckprofile. Die
-  wichtigsten Einstellungen stehen auf einer Seite, alle übrigen sind wie in Bambu Studio
-  gruppiert.
-- **Slicen** mit der Engine von Bambu Studio 02.09.02.65 (libslic3r) und den H2D-Profilen
-  von Bambu Lab. Sie läuft vollständig auf dem Telefon.
-- **Vorschau:** Druckbahnen Schicht für Schicht, Druckzeit, Filamentverbrauch,
-  Filamentwechsel.
-- **Drucker:** im WLAN finden oder mit IP-Adresse eintragen; Status, Temperaturen und
-  Fortschritt; Pausieren, Fortsetzen, Abbrechen; die im Drucker eingelegten Spulen
-  (AMS, externe Spulen) als Filamentliste übernehmen.
-- **Senden:** Die Druckdatei (`.gcode.3mf`) geht über das WLAN auf den USB-Stick im
-  Drucker, danach startet der Druck. Vorher lässt sich wählen, welche Spule für welches
-  Filament verwendet wird und ob der Drucker Bett, Fluss und Düsenversatz vermisst.
-- **Druckdatei speichern:** statt zu senden, lässt sich die fertige Datei auch ablegen,
-  zum Beispiel für einen USB-Stick.
-- **Verlauf:** Jeder Auftrag, den die App an einen Drucker gesendet und dort gestartet hat,
-  steht im Verlauf – nach Tagen geordnet, mit dem Bild der Druckplatte, Drucker, Zeit,
-  Schätzung und wie er ausging (gesendet, druckt, fertig, fehlgeschlagen, abgebrochen oder
-  unbekannt). Von dort lässt er sich erneut senden, solange die Druckdatei noch aufbewahrt
-  ist und der Drucker zum Modell der Datei passt.
+Slicy startet im Bereich **Drucker**. Unten wechselst du zwischen den vier Bereichen.
+Ein Tipp auf **ⓘ** öffnet die Erklärung zur jeweiligen Funktion oder Meldung.
+
+### Drucker
+
+- Über das Zahnrad kannst du Drucker im WLAN suchen, von Hand hinzufügen und bearbeiten.
+  Oben am Druckernamen wechselst du zwischen gespeicherten Geräten.
+- Du siehst den laufenden Auftrag, Fortschritt, Schicht, Restzeit, Temperatur der
+  Düse oder beider Düsen, Druckbetttemperatur und den Lüfter für die Bauteilkühlung.
+  Weiter unten stehen die Spulen, der Speicher und je nach Ausstattung auch
+  Kammertemperatur und weitere Lüfter. Ein Strich steht für einen fehlenden Messwert.
+- **3D** zeigt das Modell bis zur gemeldeten Schicht. Die Prozentzahl und die
+  Schichtnummer kommen getrennt vom Drucker und laufen nicht immer gleich schnell.
+  Ziehe das Modell seitlich, um es zu drehen, und zoome mit zwei Fingern.
+  Doppeltippen setzt die Ansicht zurück. Senkrechtes Wischen blättert auf der Seite.
+- **Live** zeigt das Bild der Druckerkamera. Beide Ansichten lassen sich über die
+  runde Schaltfläche vergrößern. Im Vollbild bleiben Fortschritt, Schicht und
+  Restzeit sichtbar.
+- Du kannst den Druck pausieren, fortsetzen oder über „Stopp“ nach Bestätigung
+  abbrechen.
+
+### Dateien
+
+1. Öffne das Modell über „Datei öffnen“, „Öffnen mit“ oder „Teilen“. Bei einem
+   3MF-Projekt aus Bambu Studio kannst du alle Platten übernehmen, eine auswählen
+   oder alles auf eine Platte legen. Bei einem leeren Projekt kannst du auch
+   Filamente und Druckeinstellungen der Datei übernehmen.
+2. Bei **STEP** (`.step` oder `.stp`) wählst du „Grob“, „Normal“ oder „Fein“.
+   „Körper als einzelne Objekte“ macht die Teile einer Baugruppe einzeln
+   verschiebbar. Slicy rechnet die Maße in Millimeter um.
+3. Tippe ein Objekt auf der 3D-Druckplatte an, um es zu drehen, auszurichten, zu
+   skalieren, zu kopieren oder sein Filament zu wählen. Bei zwei Düsen siehst du
+   ihre Druckbereiche.
+4. Mit **Malen** kannst du einem Objekt mehrere Filamente zuweisen, Stützen
+   erzwingen oder blockieren und die Lage der Naht beeinflussen. Ein Finger malt
+   knapp oberhalb der Fingerspitze, zwei Finger bewegen die Ansicht. Kreis,
+   Kugel, Dreieck, Radierer und Rückgängig gibt es für alle drei Aufgaben.
+   Für Farben gibt es zusätzlich den Farbeimer und Höhenbereiche, für Stützen
+   „Intelligent füllen“ und einen Überhangfilter. „Fertig“ übernimmt die
+   Markierungen für **alle Kopien des Objekts**, auch auf anderen Platten.
+5. Mit **+** kommt eine weitere Platte hinzu. Über die Plattenleiste wechselst du
+   zwischen bis zu **36 Platten**. Du kannst sie benennen, einzelne Kopien oder
+   alle Kopien eines Objekts verschieben und alles automatisch anordnen lassen.
+   „Rest verteilen“ legt überzählige Kopien und ganz außerhalb liegende Objekte
+   auf neue Platten.
+6. **Slicen** verarbeitet die aktuelle Platte, „Alle slicen“ die belegten Platten.
+   Die Vorschau zeigt die Druckbahnen Schicht für Schicht, Druckzeit,
+   Filamentverbrauch und Filamentwechsel. Mit „Datei speichern“ legst du die
+   Druckdatei (`.gcode.3mf`) am gewählten Ort ab.
+7. Unter **An Drucker senden** wählst du die Platte und die Spule für jedes
+   Filament. Je nach Modell kannst du die Kalibrierung von Druckbett, Fluss und
+   Düsenversatz einstellen. Slicy überträgt die gemeinsame Datei mit den
+   druckbaren, bereits geslicten Platten. Der Drucker startet **nur die gewählte
+   Platte**. Nimm danach den fertigen Druck ab und sende die nächste Platte.
+
+### Verlauf
+
+Die App merkt sich die Aufträge, die sie selbst auf einem Drucker gestartet hat.
+Wähle einen Eintrag, um das Modell zu drehen, die Schätzung und das Ergebnis zu
+sehen oder über „Erneut senden“ dieselbe Platte noch einmal zu drucken. Dazu muss
+die Druckdatei noch gespeichert sein und zum Drucker passen. [Der Verlauf](#der-verlauf)
+beschreibt, welche Daten auf dem Telefon bleiben.
+
+### Profil
+
+- Unter „Drucker und Druckplatte“ → „Modell“ wählst du den Drucker, für den du
+  slicen möchtest. Dazu kommen Düsengröße, Düsenart, gegebenenfalls die Hotends
+  im Wechsler und die Druckplatte. Die App bringt für jedes der 16 Modelle die
+  Profile für 0,2, 0,4, 0,6 und 0,8 mm mit.
+- Unter „Filamente“ kannst du Profile und Farben wählen, Filamente einer Düse
+  zuordnen oder die gemeldeten Spulen aus AMS und externen Haltern übernehmen.
+  Für mehrfarbiges Malen brauchst du mindestens zwei Filamente im Projekt.
+- Unter „Druckeinstellungen“ stehen die wichtigsten Werte auf einer Seite, die
+  weiteren Einstellungen sind wie in Bambu Studio gruppiert.
+- Du kannst auch ohne Verbindung zum Drucker slicen. Beim Wechsel des verbundenen
+  Druckers bleibt dein Profil erhalten. Wenn beides nicht zusammenpasst, bietet
+  Slicy dir unter „Dateien“ eine Umstellung an. Prüfe danach die Anordnung und
+  die Filamente und slice erneut.
 
 ## Installieren
 
-Die App braucht Android 9 oder neuer, ein 64-Bit-ARM-Gerät (alle üblichen Smartphones
-der letzten Jahre) und OpenGL ES 3.0.
+Du brauchst Android 9 oder neuer, ein 64-Bit-ARM-Gerät (`arm64-v8a`) und
+OpenGL ES 3.0.
 
-1. Die APK-Datei auf das Telefon bringen und antippen.
-2. Android fragt, ob die App, mit der die Datei geöffnet wurde (Dateimanager, Browser),
-   Apps installieren darf. Das erlauben und die Installation bestätigen.
-3. Play Protect kennt die App nicht und fragt möglicherweise nach; mit „Trotzdem
-   installieren“ geht es weiter.
+**Bei einem Wechsel von einer anders signierten Version** lehnt Android die
+Installation als Update ab. Sichere zuerst wichtige Modelle und exportiere
+benötigte Druckdateien außerhalb der App. Halte die Zugangsdaten deiner Drucker
+bereit. Deinstalliere dann die alte Version. **Dabei löscht Android den lokalen
+Verlauf, die Drucker und die Einstellungen der App.** Dateien, die du zuvor
+außerhalb der App gespeichert hast, bleiben erhalten.
 
-Beim ersten Start entpackt die App die Drucker- und Filamentprofile; das dauert einen
-Moment.
+1. Prüfe die Herkunft der APK, übertrage sie auf das Telefon und tippe sie an.
+2. Falls Android fragt, erlaube dem verwendeten Dateimanager die Installation
+   von Apps aus dieser Quelle und bestätige die Installation.
+3. Beim ersten Start entpackt Slicy die mitgelieferten Profile. Das dauert einen
+   Moment. Danach kannst du unter „Profil“ dein Modell wählen.
 
 ## Den Drucker vorbereiten
 
-1. Am Bildschirm des Druckers in den Einstellungen den Modus **„Nur LAN“ (LAN Only)**
-   einschalten. Der Drucker verbindet sich dann nicht mehr mit der Bambu-Lab-Cloud.
-2. Auf derselben Seite den **Entwicklermodus (Developer Mode)** einschalten. Ohne ihn
-   nimmt der Drucker Druckaufträge nur von Bambu Labs eigener Software an.
-3. Dort stehen auch die **IP-Adresse** und der **Zugangscode**, nach denen die App fragt.
-4. Einen **USB-Stick** in den Drucker stecken: Darauf legt der Drucker die Druckdatei ab.
-5. Telefon und Drucker müssen im selben WLAN sein.
+Telefon und Drucker müssen sich im lokalen Netz erreichen können. Schalte am
+Drucker **„Nur LAN“ (LAN Only)** ein. Dabei trennt er die Verbindung zur
+Bambu-Lab-Cloud. Lies am Display IP-Adresse und Zugangscode ab. Je nach Modell
+und Firmware heißen die Menüpunkte etwas anders.
 
-In der App unter „Drucker“ → „Drucker hinzufügen“ erscheint der Drucker normalerweise
-von selbst; sonst die IP-Adresse von Hand eingeben. Die App prüft das Zertifikat des
-Druckers. Kann sie es nicht auf Bambu Lab zurückführen, zeigt sie es an und fragt, ob
-dem Gerät vertraut werden soll; danach warnt sie, falls es sich ändert.
+| Druckermodell | „Nur LAN“ am Drucker | Speicher für Druckdateien | Kamera, falls vorhanden |
+| --- | --- | --- | --- |
+| A1 mini, A1, A2L | Einstellungen → Netzwerk | microSD-Karte | JPEG |
+| P1P, P1S | WLAN-Einstellungen | microSD-Karte | JPEG |
+| X1, X1 Carbon, X1E | Einstellungen → Allgemein, IP-Adresse unter Netzwerk | microSD-Karte | Video |
+| P2S, P3C | Netzwerkeinstellungen | USB-Stick | Video |
+| X2D | Netzwerkeinstellungen | USB-Stick | Video |
+| H2D, H2D Pro, H2S, H2C, H3C | Netzwerkeinstellungen | USB-Stick | Video |
+
+Die Tabelle gibt die Vorgaben der mitgelieferten Druckerbeschreibungen wieder.
+Meldet der Drucker einen anderen Speichertyp oder Kamerazugang, verwendet Slicy
+seine Angaben.
+
+1. Falls der Drucker unter „Nur LAN“ den **Entwicklermodus (Developer Mode)**
+   anbietet, schalte ihn ein. Sonst kann die Firmware den Start durch Slicy ablehnen.
+2. Stecke das Speichermedium ein und prüfe, ob es genug freien Platz hat.
+   Für das Kamerabild schalte in den Kameraeinstellungen **„LAN Only Liveview“**
+   ein, falls die Option vorhanden ist.
+3. Tippe in Slicy unter „Drucker“ auf „Drucker hinzufügen“. Wähle den gefundenen
+   Drucker oder gib die IP-Adresse von Hand ein. Gib den Zugangscode und, falls
+   verlangt, die Seriennummer ein.
+4. Slicy prüft das Zertifikat. Für die Kamera akzeptiert Slicy ein von Bambu Lab
+   für diese Seriennummer ausgestelltes Zertifikat oder eines, das du für diesen
+   Drucker oder seine Kamera bereits bestätigt hast.
+   Bestätige ein unbekanntes oder geändertes Zertifikat nur, wenn du den
+   Fingerabdruck dem richtigen Gerät zuordnen kannst. Meldet Slicy eine falsche
+   Seriennummer, prüfe die IP-Adresse und die Nummer am Drucker.
 
 ## Datenschutz
 
-- Gesliced wird auf dem Telefon. Keine Datei, keine Einstellung und keine Statistik geht
-  an irgendeinen Server.
-- Die App enthält keine Werbung, keine Nutzungsanalyse und keine Absturzberichte, und sie
-  lädt nichts nach.
-- Netzwerkverbindungen gibt es nur zum eingerichteten Drucker: MQTT auf Port 8883 und
-  FTPS auf Port 990, beide über TLS. Der Code verbindet sich ausschließlich mit Adressen
-  privater Netze (`printerlink/.../LanGuard.kt`); unverschlüsselte Verbindungen sind
-  abgeschaltet.
-- Die Suche nach Druckern fragt per Multicast im eigenen WLAN (SSDP, UDP-Port 2021) und
-  hört auf die Meldungen der Drucker. Solche Pakete verlassen das lokale Netz nicht.
-- Die Slicing-Engine kann gar nicht ins Netz: Die Bibliothek bindet keine einzige
-  Netzwerkfunktion des Systems ein. Der gesamte Netzwerkcode der App steht in
-  `printerlink/` und ist überschaubar. (Wer die APK nach Internetadressen durchsucht,
-  findet in der Engine zwei Adressen eines Simulationsdienstes: Das sind Vorgabewerte
-  aus dem Quelltext von Bambu Studio, reiner Text, den die App nicht verwendet.)
-- Der Zugangscode des Druckers wird mit einem Schlüssel aus dem Android-Keystore
-  verschlüsselt gespeichert. Die Daten der App sind vom Android-Backup ausgenommen.
-- Der Verlauf liegt im privaten Speicher der App und ist wie alle Daten der App vom
-  Android-Backup ausgenommen. Er verlässt das Telefon nicht.
-- Android verlangt die Berechtigung „Internet“ für jede Netzwerkverbindung, auch im
-  Heimnetz; für etwas anderes nutzt die App sie nicht. Die übrigen Berechtigungen:
-  WLAN-Zustand und Multicast (Druckersuche), Geräte im lokalen Netzwerk (ab Android 17
-  eine eigene Berechtigung), Vordergrunddienst und Benachrichtigung (Fortschritt beim
-  Slicen und Senden, während die App im Hintergrund ist).
+Slicy verarbeitet die Modelle auf dem Telefon. Die App braucht kein Konto,
+enthält keine Werbung und übermittelt weder Nutzungsstatistiken noch
+Absturzberichte. Profile und Übersetzungen sind in der APK enthalten.
+
+| Zweck | Verbindung im lokalen Netz |
+| --- | --- |
+| Druckersuche und Meldungen der Drucker | SSDP, UDP-Multicast an `239.255.255.250`, Port 2021 |
+| Status und Befehle | MQTT über TLS, TCP-Port 8883 |
+| Druckdateien senden und für die 3D-Ansicht lesen | FTPS, TCP-Port 990 und ein vom Drucker ausgehandelter passiver TLS-Datenkanal |
+| Kameravideo (H.264 oder H.265) | RTSPS, TCP-Port 322, mit den Bilddaten im selben TLS-Kanal |
+| Einzelbilder der Kamera | JPEG über TLS, TCP-Port 6000 |
+
+- Die Suche per Multicast ist die einzige unverschlüsselte Ausnahme. Die App
+  verbindet sich nur mit dem ausgewählten Drucker. Sie akzeptiert private und
+  linklokale IPv4-Adressen, fragt keinen DNS-Server und übernimmt aus einer
+  gemeldeten Kameraadresse keinen fremden Rechner (`LanGuard.kt`).
+- Die Kamera läuft nur, solange „Live“ sichtbar ist, die App im Vordergrund
+  läuft und der Bildschirm eingeschaltet und entsperrt ist. **Slicy speichert
+  keine Kamerabilder.** Bei einer kurzen Unterbrechung kann das letzte Bild
+  bis zu drei Sekunden lang als „Letztes Bild“ gekennzeichnet stehen bleiben.
+- Fehlen für einen laufenden oder pausierten Druck die passenden 3D-Daten,
+  kann „3D“ die Druckdatei direkt vom Drucker laden. Eine Kopie und der entpackte
+  G-Code liegen nur vorübergehend im privaten Cache. Nach dem Lesen, bei Abbruch
+  oder Fehler werden sie entfernt, nach einem Absturz beim nächsten Start.
+  Daraus entsteht kein Verlaufseintrag.
+- Der Zugangscode und ein gesondert bestätigter Kamera-Fingerabdruck werden
+  mit Schlüsseln aus dem Android-Keystore verschlüsselt gespeichert. Ist kein
+  Schlüssel verfügbar, bleiben neue Zugangsdaten nur für diese Sitzung erhalten.
+  Ältere, nur in Base64 gespeicherte Codes verschlüsselt Slicy beim Einlesen
+  oder entfernt sie aus der Datei, falls das Verschlüsseln fehlschlägt.
+  Beim Entfernen des letzten Druckers mit einer Seriennummer vergisst Slicy auch
+  die Bestätigung für dessen Kamera. Die privaten App-Daten einschließlich des
+  Verlaufs sind vom Android-Backup und von der Geräteübertragung ausgenommen.
+- Android verlangt die Berechtigung „Internet“ auch für das Heimnetz. Die App
+  nutzt Netzwerk- und WLAN-Status sowie Multicast für die Druckerverbindung
+  und die Suche. Ab Android 17 kann sie zusätzlich nach dem Zugriff auf das lokale
+  Netzwerk fragen. Vordergrunddienst, Benachrichtigung und Wachhaltesperre dienen
+  dem Slicen und Senden, wenn die App im Hintergrund ist.
+- Die Slicing-Engine bindet keine Socket-Funktionen ein. Die Adressen eines
+  Simulationsdienstes aus dem Quellcode von Bambu Studio stehen als ungenutzter
+  Text in der Bibliothek. Nur der **Bau** der App braucht Internetzugriff zum
+  Herunterladen von Werkzeugen, Quellcode und Abhängigkeiten.
 
 ## Grenzen
 
-- **In der App nur der H2D:** Die Engine enthält die Profile aller 16 Modelle und der
-  Netzwerkteil kennt alle Druckerfamilien, aber die Auswahl eines anderen Modells in der App
-  fehlt noch. Laser- und Schneidmodul werden nicht unterstützt.
-- **Eine Druckplatte pro Auftrag in der App.** Die Engine kann mehrere Platten verwalten,
-  slicen und gemeinsam exportieren; die Bedienung dafür fehlt noch. Bei 3MF-Projekten mit
-  mehreren Platten wird beim Öffnen gewählt, welche Platte geladen wird – oder alle zusammen
-  auf eine.
-- **Keine Mal-Werkzeuge in der App.** Die Engine kann Farben, Stützen und Naht malen (mit
-  Füllwerkzeugen); die Bedienung dafür fehlt noch. Was ein Bambu-Studio-Projekt an Bemalung
-  enthält, wird gedruckt. Schneiden und Modifier gibt es nicht.
-- **Keine STEP-Dateien:** Die Bibliothek zum Lesen von STEP ist gebaut, aber noch nicht in
-  die App eingebunden.
-- **Kein Kamerabild und keine 3D-Live-Ansicht im Dashboard:** Der Netzwerkteil kann das
-  Kamerabild empfangen, und die 3D-Ansicht des Druckfortschritts ist gebaut; im Dashboard
-  steht vorerst das Bild der Druckplatte. Achsen bewegen oder Temperaturen von Hand setzen
-  gehören nicht dazu.
-- Slicen braucht Arbeitsspeicher und Zeit: Sehr große oder sehr fein aufgelöste Modelle
-  können ein Telefon überfordern.
+- Slicy unterstützt den Filamentdruck. Laser- und Schneidmodul, Werkzeuge zum
+  Zerschneiden von Modellen und zum Bearbeiten von Modifiern sowie das manuelle
+  Bewegen der Achsen oder Einstellen der Temperaturen fehlen.
+- Für ein Projekt gilt ein gemeinsames Druckprofil. Abweichende Optionen einzelner
+  Platten aus einer 3MF-Datei siehst du beim Öffnen hinter ⓘ. Slicy übernimmt sie
+  nicht. Die Düsengröße gilt für alle Hotends. Ein Filament, das die zugeordnete
+  Düse nicht drucken kann, verhindert das Slicen. Schalte Stützen ein, damit
+  erzwungene Stützen wirken. Bei zufälliger Nahtposition kann die Naht trotz
+  Markierungen anders liegen.
+- Slicy behält das Profil beim Neustart. Wenn Android die App beendet, kann ein
+  ungesichertes Projekt verloren gehen. Eine gespeicherte Druckdatei ist kein
+  vollständiger Ersatz für das ursprüngliche Projekt.
+- Der STEP-Import unterstützt weder CAD-Farben noch Verweise auf externe
+  Bauteildateien. Die umgewandelten Daten dürfen höchstens 128 MiB und vier
+  Millionen Dreiecke umfassen. Bei großen Modellen kann die Qualität „Grob“
+  helfen. Falls eine andere App Slicy nicht für „Öffnen mit“ anbietet, verwende
+  „Dateien“ → „Datei öffnen“.
+- Bei unbekanntem Druckermodell bleibt der Start gesperrt. Für Drucker mit
+  Düsenwechsler (H2C, H3C, P3C) muss die Düsenzuordnung zur Platte geklärt sein.
+  Bleibt die erforderliche Bestätigung aus, startet Slicy den Auftrag nicht.
+  Gerade diese Modelle sind an echter Hardware noch nicht erprobt.
+- Manche Drucker geben Dateien aus dem internen Speicher nicht frei. Auch bei
+  mehrdeutigen Dateinamen oder fehlenden Angaben zur Platte kann die 3D-Ansicht
+  unvollständig sein. Die Kamera braucht einen verschlüsselten Zugang, bei Video
+  außerdem einen geeigneten Decoder auf dem Telefon. Manche Kameras lassen nur
+  eine Liveansicht gleichzeitig zu.
+- Für die 3D-Ansicht lädt Slicy Druckdateien bis **200 MiB** automatisch. Darüber
+  fragt es nach. Meldet der Drucker keine Größe, stoppt die Übertragung an dieser
+  Grenze und beginnt nach Bestätigung neu. Die Obergrenzen sind **1 GiB** pro
+  Download und **256 MiB** für den G-Code der Platte. Auf dem Telefon müssen
+  zusätzlich 16 MiB frei bleiben. Du kannst das Laden abbrechen, der Druck läuft
+  weiter.
+- Slicen, Malen, STEP-Import und die Anzeige langer Druckbahnen brauchen Zeit
+  und Arbeitsspeicher. Für das Einlesen von G-Code rechnet Slicy mit dem
+  16-Fachen der Dateigröße. Bei vielen Kreisbögen kann das zu wenig sein.
+  Bei knappem Speicher kann Slicy auch kleinere Dateien ablehnen.
+  Die 3D-Ansicht gibt nachgeladene Druckbahnen beim Auftragswechsel,
+  am Druckende oder nach 30 Sekunden außerhalb der Ansicht frei.
 
 ## Der Verlauf
 
-Was die App aufbewahrt (`app/.../core/history/JobStore.kt`):
+Slicy zeigt die neuesten **200 Aufträge** mit Drucker, Zeit, Platte, Schätzung,
+Ergebnis und, falls vorhanden, einem Vorschaubild der Platte. „Erneut senden“
+verwendet die damals gestartete Platte. Die Spulen und gegebenenfalls die
+Düsenzuordnung prüft Slicy erneut. „Löschen“ und „Verlauf leeren“ entfernen
+die Daten auf dem Telefon. Dateien auf dem Drucker bleiben erhalten.
 
-- die **neuesten 200 Aufträge** mit ihren Angaben und dem Bild der Druckplatte
-  (`Metadata/plate_<n>.png` aus der Druckdatei, höchstens 1 MB);
-- die **Druckdateien** der neuesten Aufträge, damit sie erneut gesendet werden können:
-  höchstens **5 Dateien und zusammen höchstens 500 MB**;
-- die **3D-Daten** der Druckplatte (Schnappschuss für die 3D-Ansicht) der neuesten
-  Aufträge, zusammen höchstens **300 MB**.
+Im privaten Speicher (`files/history/`) hat jeder Auftrag ein Verzeichnis.
+Die Grenzen legt `core/history/JobStore.kt` fest.
 
-Gezählt wird vom neuesten Auftrag an. Passt eine Datei nicht mehr hinein, fallen sie und die
-Dateien aller älteren Aufträge weg; der Auftrag selbst bleibt im Verlauf, und seine Seite
-zeigt, dass die Druckdatei oder die 3D-Daten nicht mehr da sind (dann steht das Bild der
-Druckplatte für die 3D-Ansicht). Beim erneuten Senden übernimmt der neue Auftrag Bild und
-3D-Daten des alten. Die Druckdatei wird schon beim Senden gesichert (die App legt sie neben den
-Auftrag, solange sie hochgeladen wird) und wieder verworfen, wenn der Drucker den Druck nicht
-startet. Auf dem Telefon ist die gesicherte Druckdatei in aller Regel eine Kopie (Android lässt
-Apps keine harten Links anlegen) und belegt ihren Platz noch einmal; jede Datei zählt bei ihrem
-Auftrag mit.
-
-Ablage im privaten Speicher der App (`files/history/`), ein Verzeichnis pro Auftrag:
-
-| Datei | Inhalt |
+| Datei | Inhalt und Grenze |
 | --- | --- |
-| `<id>/job.json` | die Angaben zum Auftrag (JSON, `"format": 1`) |
-| `<id>/thumbnail.png` | das Bild der Druckplatte aus der Druckdatei |
-| `<id>/print.gcode.3mf` | die Druckdatei zum erneuten Senden |
-| `<id>/scene.bin` | der Schnappschuss der Druckplatte (Binärformat „SLSN“, Version 1) |
+| `job.json` | Angaben zum Auftrag, JSON-Format 1 |
+| `thumbnail.png` | Bild aus `Metadata/plate_<n>.png` der Druckdatei, höchstens 1 MiB |
+| `print.gcode.3mf` | Bis zu 5 Druckdateien, zusammen höchstens 500 MiB |
+| `scene.bin` und `scene_<n>.bin` | 3D-Daten der gestarteten und gegebenenfalls weiterer Platten, zusammen höchstens 300 MiB für den ganzen Verlauf |
 
-Die `<id>` beginnt mit der Sendezeit in Millisekunden (13 Stellen), dann eine Zufallszahl.
-Ein neuer Auftrag entsteht in `.new-<id>/` und wird erst umbenannt, wenn er vollständig ist;
-alle seine Dateien sind dann auf den Speicher geschrieben (`fsync`). `job.json` wird neben die
-alte Datei geschrieben und darübergeschoben; was gelöscht wird, heißt zuerst `.gone-<id>/`. Ein
-Absturz hinterlässt so den alten oder den neuen Stand; solche Reste räumt die App beim nächsten
-Start weg. `job.json` nennt die Größe des Schnappschusses: Hat `scene.bin` eine andere Größe
-oder nicht den Kopf eines Schnappschusses, gilt er als nicht vorhanden („Keine 3D-Daten“).
-Einträge, deren `job.json` die App nicht lesen kann (beschädigt oder von einer neueren
-Version der App), überspringt sie und lässt sie mit ihren Dateien liegen; sie zählen nicht zu
-den Grenzen, und erst „Verlauf leeren“ entfernt sie.
+Druckdateien und 3D-Daten werden getrennt vom neuesten Auftrag an gezählt.
+Innerhalb eines Auftrags hat die gestartete Platte Vorrang. Passt eine Datei
+nicht mehr ins jeweilige Budget, entfallen sie und die älteren Dateien dieser
+Art. Der Eintrag selbst bleibt erhalten. Fehlen die 3D-Daten, steht an ihrer
+Stelle das Bild der Platte, sofern es vorhanden ist.
 
-Wie ein Auftrag ausging, erfährt die App nur aus den Meldungen des Druckers, solange sie mit
-ihm verbunden ist – sie fragt im Hintergrund nichts ab
-(`app/.../core/history/JobTracker.kt`):
+Die 3D-Ansicht unter „Drucker“ verwendet die gespeicherten Daten nur für den
+passenden Auftrag und die damals gestartete Platte. Meldet der Drucker eine
+andere Platte, versucht Slicy, deren Druckbahnen vom Drucker zu laden.
 
-- Eine Meldung gehört zu einem Auftrag, wenn sie vom selben Drucker (Seriennummer) kommt und
-  entweder die Auftragsnummer nennt, unter der die App den Druck gestartet hat, oder den Namen
-  des Auftrags bzw. seiner Datei, solange der Auftrag noch laufen kann (höchstens doppelte
-  geschätzte Druckzeit plus 24 Stunden nach dem Senden). Hat der Drucker die Nummer des
-  Auftrags schon einmal genannt, ist eine Meldung mit einer anderen Nummer ein anderer
-  Auftrag, auch wenn er gleich heißt.
-- Verfolgt wird je Drucker nur der neueste offene Auftrag; ein neu gesendeter Auftrag macht
-  die älteren offenen Aufträge dieses Druckers „unbekannt“. In den ersten 5 Minuten nach dem
-  Senden zählen Meldungen über andere Aufträge oder einen leeren Drucker noch nicht.
-- **Fertig**, wenn der Drucker das Ende des Auftrags meldet – auch wenn die App das erst nach
-  dem Verbinden sieht: das Ende ist eindeutig.
-- **Abgebrochen**, wenn der Drucker einen Abbruch meldet (Fehlercode `0300400C` oder
-  `0500400E` im Auftrag oder, mit der Meldung des Endes, in der Liste seiner Meldungen) oder
-  wenn die App den Auftrag kurz zuvor selbst gestoppt hat. Gestoppt zählt nur, wenn die App
-  verbunden war und der Drucker diesen Auftrag gerade druckte. Kommt der Abbruch-Code bis zu
-  einer Minute nach der Meldung „fehlgeschlagen“, wird der Auftrag noch „abgebrochen“.
-- **Fehlgeschlagen**, wenn der Drucker einen anderen Fehlercode nennt, oder wenn die App den
-  Auftrag auf dieser Verbindung drucken und dann scheitern sah.
-- **Unbekannt**, wenn der Drucker das Scheitern ohne Fehlercode erst meldet, nachdem die App
-  (wieder) verbunden ist – ein Abbruch am Drucker sieht dann genauso aus wie ein Fehler –,
-  wenn der Drucker inzwischen einen anderen Auftrag hat oder leer ist, oder wenn der Auftrag
-  nicht mehr laufen kann (auch während die App offen ist).
+Die App sichert die Druckdatei schon beim Hochladen, je nach Dateisystem als
+harten Link oder Kopie. Nimmt der Drucker den Auftrag nicht an, verwirft Slicy
+die Kopie. Ein neu gesendeter Auftrag zählt mit seinen Dateien erneut. Slicy
+schreibt neue Einträge zunächst in `.new-<id>/` und benennt sie nach Abschluss
+um. Reste unvollständiger Schreib- und Löschvorgänge räumt die App beim nächsten
+Start auf. Unlesbare Einträge überspringt sie. Diese zählen nicht zu den Grenzen
+und bleiben bis „Verlauf leeren“ liegen.
+
+### Wie Slicy das Ergebnis erkennt
+
+Slicy folgt den Meldungen des verbundenen Druckers. Pro Seriennummer verfolgt die
+App den neuesten offenen Auftrag. Ein neuer Start setzt ältere offene Aufträge
+dieses Druckers auf „Unbekannt“.
+
+- Stimmen Auftragsnummer und Drucker überein, erkennt Slicy den Auftrag auch
+  nach einer langen Pause. Solange der Drucker ihn mit dieser Nummer weiterhin
+  als aktiv meldet, läuft die Schätzung nicht ab. Nach einem Verbindungsabbruch
+  bleiben mindestens fünf Minuten zum Wiederverbinden. Eine eindeutige Nummer
+  kann auch nach einem Neustart einen nur wegen Zeitablaufs als „Unbekannt“
+  markierten Auftrag wieder zuordnen.
+- Fehlt die Nummer, kann der Name des Auftrags oder der Datei helfen. Diese
+  Zuordnung gilt ab dem Senden für die doppelte geschätzte Druckzeit plus
+  24 Stunden. Gleiche Namen können mehrdeutig sein. In den ersten fünf Minuten
+  nach dem Start ignoriert Slicy unpassende Meldungen zum vorherigen Auftrag.
+- **Fertig** meldet der Drucker oft noch nach dem Wiederverbinden. Für
+  **Abgebrochen** zählt ein Stopp aus der App in den letzten zehn Minuten
+  oder ein zum Auftrag gehörender Abbruch-Code. Ein alter Hinweis vom vorherigen
+  Druck hat keinen Vorrang vor einem neuen Fehler des Auftrags.
+- **Fehlgeschlagen** gilt bei einem eigenen Fehlercode oder wenn Slicy den
+  Fehlschlag während der Verbindung gesehen hat. Ohne eigenen Fehlercode kann
+  eine frische Abbruchmeldung das Ergebnis noch eine Minute lang korrigieren.
+  Hat Slicy das Ende verpasst und reichen die Angaben nicht aus, bleibt es
+  bei **Unbekannt**.
 
 ## Stand der Prüfung
 
-Die App ist ohne Zugriff auf einen Drucker und ohne Android-Gerät entstanden. **Auf einem
-echten H2D und einem echten Telefon ist sie noch nicht erprobt.** Geprüft wurde so:
+Slicy 2.1.0 hat **alle 1166 automatisierten Tests bestanden**. Von den
+537 App-Tests, 454 Netzwerktests und 175 Engine-Tests wurde keiner übersprungen.
+Die App-Tests umfassen 158 Tests zur 3D-Darstellung und die Prüfung der
+Infoboxen in jeweils 75 Bildschirmzuständen auf Deutsch und Englisch.
 
-- Die Engine läuft als dieselbe Quelle auch auf dem PC; die Tests slicen dort Modelle und
-  prüfen die erzeugten Druckdateien. Die für Android gebaute Engine wurde zusätzlich in
-  einem ARM-Emulator ausgeführt.
-- Der Netzwerkteil wird gegen Stellvertreter eines Druckers getestet (MQTT-Broker und
-  FTPS-Server mit denselben TLS-Eigenheiten), auch mit Androids TLS-Bibliothek
-  (Conscrypt), und gegen aufgezeichnete Statusmeldungen eines H2D.
-- Die ganze App läuft in Tests auf dem PC (Robolectric): Datei öffnen, einstellen,
-  slicen, Drucker einrichten, senden, pausieren, abbrechen – mit Bildschirmfotos.
-- Die fertige APK wird darauf geprüft, dass sie nur Funktionen benutzt, die es ab
-  Android 9 gibt (`scripts/check-android-api.py`); dazu Android Lint.
+- Die Tests der Engine slicen Modelle auf dem PC und prüfen die erzeugten
+  Druckdateien. Für STEP gibt es auch Tests mit dem statisch gelinkten
+  Android-Kommandozeilenprogramm für ARM64 unter QEMU.
+- Die Netzwerktests verwenden aufgezeichnete Statusmeldungen mehrerer
+  Druckerfamilien und lokale Stellvertreter für MQTT, FTPS und die Kameras.
+  Sie prüfen auch TLS, Zertifikatswechsel und Verbindungsabbrüche.
+- Robolectric führt die App auf dem PC aus. Die Tests öffnen Dateien, malen,
+  slicen, senden und verfolgen Drucke. Sie prüfen die deutschen und englischen
+  Infoboxen und zeichnen 3D-Ansichten über Mesa. Für H.264 und H.265 prüft
+  FFmpeg die Daten, die die App an den Videodecoder übergibt.
+- Zur Prüfung gehören Android Lint, der Abgleich der APK mit Android 9,
+  die Berechtigungen und die Kontrolle der nativen Bibliothek auf
+  Netzwerkfunktionen. Einzelheiten stehen in [den Prüfberichten](docs/next-steps/reports/).
 
-Was das nicht zeigen kann: wie die 3D-Ansicht auf einem bestimmten Grafikchip aussieht,
-wie schnell ein bestimmtes Telefon sliced und ob die Firmware des Druckers jede Meldung
-so beantwortet, wie es die Protokollbeschreibungen erwarten lassen. Deshalb den ersten
-Druck mit einem kleinen Teil beginnen und dabeibleiben.
+Beim Test auf dem PC brauchte der Start der Engine samt Laden des Katalogs
+mit allen 16 Druckermodellen rund 0,4 Sekunden und bis zu 121 MB Speicher.
+Mit den H2D-Profilen allein waren es rund 0,05 Sekunden und 33 MB. Die
+ARM64-Bibliothek ist unter anderem durch den STEP-Import von 15,9 MB in
+Version 1.0.0 auf 33,3 MB gewachsen.
+
+**Ein echtes Telefon und ein echter Drucker standen für die Tests nicht zur
+Verfügung.** Am Gerät zu prüfen bleiben Startzeit und Speicherbedarf mit allen
+Profilen, Geschwindigkeit der 3D-Ansicht, Touch-Bedienung, STEP-Isolierung unter
+Android, Videoausgabe über `MediaCodec` und Latenz. Auf Druckerseite sind das vor
+allem Firmware, Kalibrierung und Hotend-Auswahl, Speicherorte der Druckdateien,
+Kamera-Zertifikate und der tatsächliche Druck. Beginne mit einem kleinen Teil
+und bleibe beim ersten Druck dabei.
 
 ## Aufbau
 
 | Verzeichnis | Inhalt |
 | --- | --- |
-| `app/` | Die Android-App (Kotlin, Jetpack Compose, OpenGL ES 3) |
-| `engine/` | Kotlin-Seite der Slicing-Engine: JNI-Anbindung und Datenmodelle |
-| `printerlink/` | Verbindung zum Drucker: Suche, MQTT, FTPS, Zertifikatsprüfung – ohne fremde Bibliotheken |
-| `native/` | C++-Hülle um libslic3r, Build-Skripte, der Patch für Bambu Studio |
-| `scripts/` | Android-SDK einrichten, Stellvertreter-Drucker für Tests, API-Prüfung der APK |
+| `app/` | Android-App in Kotlin mit Jetpack Compose und OpenGL ES 3.0, Verlauf, STEP-Dienst und Kameradarstellung |
+| `engine/` | Kotlin-Datenmodelle und JNI-Anbindung der Slicing-Engine |
+| `printerlink/` | Druckersuche, MQTT, FTPS, JPEG, RTSPS und Zertifikatsprüfung |
+| `native/` | C++-Anbindung von libslic3r und Open CASCADE Technology (OCCT), Patches, Build-Skripte und STEP-Beispiele |
+| `scripts/` | Android-SDK einrichten, Stellvertreter-Drucker starten, APK prüfen |
+| `docs/next-steps/` | Entwicklungsnotizen, Aufgaben und Berichte zu den einzelnen Schritten |
 
-Die Engine ist der unveränderte Slicer-Kern von Bambu Studio in der Version
-`v02.09.02.65`. `native/patches/bambustudio-headless.patch` ändert fünf Dateien, damit er
-sich ohne die Desktop-Oberfläche bauen lässt. Die fertig gebaute Bibliothek
-(`app/src/main/jniLibs/arm64-v8a/libslicy.so`) und das Profilpaket
-(`app/src/main/assets/engine-resources.zip`) liegen im Repository, damit sich die App
-ohne den langen Engine-Build bauen lässt.
+Slicy verwendet den Slicer-Kern von Bambu Studio `v02.09.02.65`.
+`native/patches/bambustudio-headless.patch` ermöglicht den Bau ohne
+Desktop-Oberfläche. Der STEP-Import nutzt OCCT 7.6.0 in einem eigenen,
+isolierten Android-Prozess. Die fertige Bibliothek
+`app/src/main/jniLibs/arm64-v8a/libslicy.so` und das Profilpaket
+`app/src/main/assets/engine-resources.zip` samt Versionsdatei liegen im
+Repository. So kannst du die APK ohne erneuten Bau der Engine erstellen.
 
 ## Selbst bauen
 
-Gebraucht werden Linux, JDK 21 und das Android-SDK:
+Für die APK brauchst du Linux, ein JDK 21, `curl` und `unzip`. Führe die
+Befehle im Projektverzeichnis aus.
 
 ```sh
-scripts/setup-android-sdk.sh --without-ndk    # SDK und Build-Tools nach ~/android-sdk
-echo "sdk.dir=$HOME/android-sdk" > local.properties
-./gradlew :app:assembleRelease                # app/build/outputs/apk/release/app-release.apk
+export ANDROID_HOME="$HOME/android-sdk"
+scripts/setup-android-sdk.sh --without-ndk
+./gradlew :app:assembleRelease
 ```
 
-Das NDK braucht nur, wer die Engine neu baut; dafür das Skript ohne `--without-ndk`
-aufrufen.
-
-Signiert wird mit dem Schlüssel aus `keystore.properties` im Projektverzeichnis (nicht im
-Repository):
+Die APK liegt unter `app/build/outputs/apk/release/app-release.apk`.
+Gradle liest für die Signatur die Datei `keystore.properties` im
+Projektverzeichnis. So gibst du darin deinen eigenen Schlüssel an.
 
 ```properties
 storeFile=signing/slicy-release.jks
@@ -266,63 +387,128 @@ keyAlias=slicy
 keyPassword=…
 ```
 
-Fehlt die Datei, wird mit dem Debug-Schlüssel signiert. Wichtig: Android installiert ein
-Update nur über eine App mit demselben Schlüssel – den Schlüssel also aufbewahren.
+Ohne diese Datei verwendet der Release-Build den Debug-Schlüssel. Bewahre
+deinen Signaturschlüssel für spätere Updates sicher auf und halte ihn ebenso
+wie die Passwörter aus dem Repository heraus.
 
-Die Engine neu bauen (nur nötig nach Änderungen in `native/`; der erste Durchlauf dauert
-etwa eine Stunde und braucht einige Gigabyte Platz):
+### Die Engine neu bauen
+
+Dafür brauchst du auch das NDK, Git, CMake, Ninja, einen C++-Compiler,
+Make, Python 3 und die üblichen Werkzeuge zum Entpacken und Patchen.
+Plane für den ersten Bau etwa eine Stunde oder mehr ein. Zusammen belegten
+Quellen und Build-Verzeichnisse für Linux und Android bei der Prüfung rund
+5 GiB in `native/.work/`. Das Android-SDK samt NDK, Gradle und dessen Cache
+kommen hinzu. Mit `JOBS` kannst du den Arbeitsspeicherbedarf begrenzen.
 
 ```sh
-native/scripts/fetch-sources.sh               # Bambu Studio v02.09.02.65 holen und patchen
-native/scripts/build-android-deps.sh          # Boost, CGAL, GMP, MPFR, TBB … für Android
-native/scripts/build-android.sh               # libslicy.so nach app/src/main/jniLibs
+export ANDROID_HOME="$HOME/android-sdk"
+export JOBS=2
+scripts/setup-android-sdk.sh
+native/scripts/fetch-sources.sh
+native/scripts/build-android-deps.sh
+native/scripts/build-android.sh
 python3 native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources \
     native/.work/resources --zip app/src/main/assets/engine-resources.zip
+./gradlew :app:assembleRelease
 ```
+
+`build-android.sh` und `build-host.sh` rufen für STEP automatisch
+`native/scripts/build-occt.sh android` bzw. `native/scripts/build-occt.sh host`
+auf. Der erste OCCT-Bau braucht mit zwei parallelen Prozessen ungefähr
+20 Minuten je Plattform. Fertige Bibliotheken werden wiederverwendet.
+Das vollständige Profilpaket enthält 2874 Dateien, darunter `printer_ids.json`.
 
 ## Tests
 
+### Engine und App auf dem PC
+
+Die nötigen Linux-Pakete stehen am Anfang von `native/scripts/build-host.sh`.
+Nach `fetch-sources.sh` kannst du die PC-Version der Engine mit JNI und
+Kommandozeilenprogramm bauen. Ohne `--zip` erzeugt das Python-Skript nur den
+Ressourcenordner für die Tests.
+
 ```sh
-native/scripts/build-host.sh                  # Engine für den PC (Pakete: siehe Skript)
-./gradlew :printerlink:test :engine:test :app:testDebugUnitTest \
-    -PslicyHostLib=$PWD/native/.work/build/host \
-    -PslicyResources=$PWD/native/.work/resources
+JOBS=2 native/scripts/build-host.sh
+python3 native/scripts/bundle-resources.py native/.work/src/BambuStudio/resources \
+    native/.work/resources
+./gradlew :engine:test \
+    -PslicyHostLib="$PWD/native/.work/build/host" \
+    -PslicyResources="$PWD/native/.work/resources" \
+    -PslicyStepSamples="$PWD/native/tests/data/step"
 ```
 
-Ohne `slicyHostLib` laufen nur die Tests, die keine Engine brauchen.
+`-PslicyCli=<Datei>` wählt ein anderes passendes `slicy_cli`, das standardmäßig
+neben der PC-Bibliothek liegt. `-PslicyModels=<Ordner>` ist der optionale Pfad
+für zusätzliche Testmodelle. Für die STEP-Prüfung unter QEMU gib zusätzlich
+`-PslicyArmCli="$PWD/native/.work/build/android-arm64-v8a/slicy_cli"` und
+`-PslicyQemu=qemu-aarch64` an. Ohne den zweiten Schalter sucht Gradle nach
+`qemu-aarch64-static`.
 
-Mit einem Stellvertreter-Drucker (mosquitto und vsftpd; braucht root und ist für einen
-Wegwerf-Container gedacht, nicht für den Arbeits-PC):
+### Netzwerk, Kamera und 3D
+
+Der Stellvertreter braucht **einen abgeschotteten Wegwerf-Container** mit
+Root-Rechten, `iproute2`, `mosquitto` samt `mosquitto_passwd`, `vsftpd` und
+OpenSSL. Das Skript legt einen lokalen Benutzer an und stellt Dienste mit
+bekannten Test-Zugangsdaten bereit. Halte den Container vom normalen LAN
+getrennt. Die Kameratests brauchen zusätzlich `ffmpeg` und `ffprobe` mit
+Unterstützung für H.264 und H.265.
+
+Für die 3D-Tests brauchst du Mesa mit EGL und OpenGL ES 3.0, unter Ubuntu
+etwa `libegl1`, `libegl-mesa0`, `libgles2` und `libgl1-mesa-dri`. Die Shader
+prüft `glslangValidator` aus `glslang-tools`. Mit `SLICY_GL_RIG=required`
+schlägt die Prüfung bei fehlender Grafikunterstützung fehl. Die App-Tests
+starten pro Testklasse eine eigene JVM mit bis zu 3 GiB Heap.
+
+Die aufgezeichneten Druckermeldungen stammen aus `greghesp/ha-bambulab`,
+Stand `aa4c92462011321c9e3194f5c105cd100f93d1af`. Setze `SAMPLES` auf den
+Ordner `custom_components/bambu_lab/pybambu/mock_data` mit den
+`MOCK-*.json`-Dateien. Die beiden Testläufe benutzen denselben Drucker und
+müssen nacheinander laufen.
 
 ```sh
+SAMPLES=/srv/ha-bambulab/custom_components/bambu_lab/pybambu/mock_data
 ip addr add 192.168.77.1/32 dev lo
-LAN_HOST=192.168.77.1 MQTT_PORT=8883 FTP_PORT=990 scripts/lan-testserver.sh start /srv/slicy-lan
-./gradlew :printerlink:test -PprinterlinkIt=/srv/slicy-lan/it.properties
-./gradlew :app:testDebugUnitTest \
-    -PslicyHostLib=$PWD/native/.work/build/host \
+LAN_HOST=192.168.77.1 MQTT_PORT=8883 FTP_PORT=990 \
+    scripts/lan-testserver.sh start /srv/slicy-lan
+./gradlew :printerlink:test \
+    -PprinterlinkIt=/srv/slicy-lan/it.properties \
+    -PprinterlinkSamples="$SAMPLES"
+SLICY_GL_RIG=required ./gradlew :app:testDebugUnitTest \
+    -PslicyHostLib="$PWD/native/.work/build/host" \
     -PslicyLan=/srv/slicy-lan/it.properties \
-    -PslicyShots=/srv/slicy-shots                 # Bildschirmfotos jedes Schritts
+    -PslicySamples="$SAMPLES" \
+    -PslicyStepSamples="$PWD/native/tests/data/step" \
+    -PslicySampleProject="$PWD/native/.work/src/BambuStudio/resources/calib/filament_flow/flowrate-test-pass1.3mf" \
+    -PslicyShots=/srv/slicy-shots
 scripts/lan-testserver.sh stop /srv/slicy-lan
 ```
 
-Weitere Schalter: `-PslicySampleProject=<Projekt.3mf>` öffnet ein Bambu-Studio-Projekt in
-der App, `-PprinterlinkSamples=<Verzeichnis>` lässt den Statusleser über eigene
-aufgezeichnete Meldungen (`*.json`) laufen.
+`slicyShots` legt Bildschirmfotos der Testabläufe ab. Ohne Engine,
+Stellvertreter oder Beispieldaten werden die jeweils davon abhängigen Tests
+übersprungen. Die XML-Berichte stehen in `<Modul>/build/test-results/`.
 
-Die APK prüfen:
+### Die APK prüfen
+
+Für den Abgleich mit Android 9 braucht das Prüfskript zusätzlich die
+SDK-Plattform 28.
 
 ```sh
-ANDROID_HOME=$HOME/android-sdk python3 scripts/check-android-api.py \
-    app/build/outputs/apk/release/app-release.apk
-./gradlew :app:lintDebug
+"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-28"
+./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease
+python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk
+apk=app/build/outputs/apk/release/app-release.apk
+python3 scripts/check-android-api.py "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
 ```
 
 ## Lizenz
 
-Slicy steht unter der **GNU Affero General Public License, Version 3** (Datei `LICENSE`),
-wie Bambu Studio, dessen Slicing-Engine die App enthält. Die Bestandteile und ihre
-Lizenzen nennt `THIRD_PARTY_NOTICES.md`; beide Texte zeigt auch die App unter „Über die
-App“. Wer die App weitergibt, muss den Quelltext mit anbieten – er liegt in diesem
-Repository.
+Slicy steht unter der **GNU Affero General Public License, Version 3**
+([LICENSE](LICENSE)), wie Bambu Studio. Die Bestandteile und ihre Lizenzen
+nennt [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Beide Texte zeigt
+die App unter „Profil“ → „Über die App“. Wer die App weitergibt, muss den
+zugehörigen Quelltext mit anbieten. Er liegt in diesem Repository.
 
-„Bambu Lab“, „Bambu Studio“ und „H2D“ sind Namen ihrer jeweiligen Inhaber.
+„Bambu Lab“, „Bambu Studio“ und die Modellnamen sind Bezeichnungen ihrer
+jeweiligen Inhaber.

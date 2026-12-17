@@ -250,6 +250,33 @@ abstract class DashboardLook {
     // --- the states -------------------------------------------------------------------------------
 
     @Test
+    fun theStopQuestionFollowsProgressButCannotCarryOverToAnotherPrint() {
+        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        var state by mutableStateOf(online(report("RUNNING").copy(jobId = "17", plateIndex = 1)))
+        activity.setContent { SlicyTheme { Dashboard(state, actions, HeroMode.MODEL, {}, {}) } }
+        val stop = text(R.string.print_stop_short)
+        val question = text(R.string.print_stop_title)
+        press(stop)
+        state = state.copy(status = state.status.copy(layer = 341, percent = 69, gcodeState = "PAUSE"))
+        assertShown(question)
+        state = state.copy(status = state.status.copy(jobId = "18"))
+        assertNotShown(question)
+        press(stop)
+        state = state.copy(status = state.status.copy(plateIndex = 2))
+        assertNotShown(question)
+        press(stop)
+        state = state.copy(connectionId = state.connectionId + 1)
+        assertNotShown(question)
+        press(stop)
+        state = state.copy(activeId = second.id)
+        assertNotShown(question)
+        press(stop)
+        state = state.copy(status = state.status.copy(gcodeState = "FINISH"))
+        assertNotShown(question)
+        assertEquals(0, stopped)
+    }
+
+    @Test
     fun everyStateOfThePrinterFindsItsWordsAndButtons() {
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent { SlicyTheme { page() } }

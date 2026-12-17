@@ -553,7 +553,7 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
         info = printerHelp(selectedModel),
         infoTitle = stringResource(R.string.printer_help_title),
     ) {
-        if (existing == null) Discovery(printerState) { found ->
+        if (existing == null) Discovery(printerState, enabled = !busy) { found ->
             ip = found.ip
             serial = found.serial
             announcedSerial = found.serial
@@ -721,7 +721,7 @@ private fun RevealToggle(shown: Boolean, label: String, onChange: (Boolean) -> U
 
 /** The printers that have announced themselves in the Wi-Fi network. */
 @Composable
-internal fun Discovery(printerState: PrintersState, onPick: (DiscoveredPrinter) -> Unit) {
+internal fun Discovery(printerState: PrintersState, enabled: Boolean = true, onPick: (DiscoveredPrinter) -> Unit) {
     val found = printerState.discovered
     SectionTitle(stringResource(R.string.discovery_title), info = if (found.isEmpty()) "" else stringResource(R.string.discovery_pick_info))
     val known = printerState.printers.map { it.serial.uppercase() }.toSet()
@@ -736,6 +736,7 @@ internal fun Discovery(printerState: PrintersState, onPick: (DiscoveredPrinter) 
         ValueRow(
             label = printer.name.ifBlank { printer.serial },
             value = details.joinToString(" · "),
+            enabled = enabled,
             leading = { Icon(SlicyIcons.Printer, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(26.dp)) },
             onClick = { onPick(printer) },
         )

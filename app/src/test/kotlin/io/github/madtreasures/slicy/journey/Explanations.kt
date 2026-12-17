@@ -39,9 +39,11 @@ object Explanations {
      * app's pages list them. By "scope/key".
      */
     suspend fun engineTooltips(engine: EngineRepository): Map<String, String> {
+        // FilamentSettingsScreen adds the bed temperatures for the chosen plate to its first page.
+        val bedKeys = SettingsLayout.bedTemperatureKeys(engine.state.value.catalog.bedType)
         val scopes = listOf(
             EngineSession.SCOPE_PROCESS to (SettingsLayout.essentials.flatMap { it.keys } + SettingsLayout.process.flatMap { page -> page.groups.flatMap { it.keys } }),
-            EngineSession.filamentScope(0) to SettingsLayout.filament.flatMap { page -> page.groups.flatMap { it.keys } },
+            EngineSession.filamentScope(0) to (SettingsLayout.filament.flatMap { page -> page.groups.flatMap { it.keys } } + bedKeys),
         )
         val tooltips = LinkedHashMap<String, String>()
         for ((scope, keys) in scopes) {

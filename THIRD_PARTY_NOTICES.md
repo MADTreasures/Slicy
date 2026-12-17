@@ -10,9 +10,8 @@ belongs to the project the app was built from:
 
 Slicy is not a product of Bambu Lab and is not connected with Bambu Lab.
 
-The app contains the following third-party components. Each of them stays under its
-own licence; the texts of these licences are part of the respective source packages,
-which the build scripts in native/scripts fetch from the locations given below.
+The app contains the following third-party components. Each keeps its own
+licence. The sources and licence texts are listed below.
 
 Slicing engine
 --------------
@@ -25,9 +24,16 @@ Bambu Studio 02.09.02.65 (libslic3r and the libraries in its source tree)
     Source: https://github.com/bambulab/BambuStudio (tag v02.09.02.65)
     Changes made for this app: native/patches/bambustudio-headless.patch
 
-    Also taken from Bambu Studio, under the same licence: the printer, filament
-    and process profiles for the Bambu Lab H2D, the translations of the setting
-    names, and the root certificates of Bambu Lab's printer certificate authority.
+    The printer, filament and process profiles for all 16 bundled Bambu Lab
+    models come from Bambu Studio under the same licence (AGPL-3.0). These
+    models are X1 Carbon, X1, X1E, P1P, P1S, P2S, A1 mini, A1, A2L, H2D,
+    H2D Pro, H2S, H2C, X2D, H3C and P3C.
+
+    The same licence covers the data tables, translations of setting names
+    and messages, and printer_ids.json. The script
+    native/scripts/bundle-resources.py generates this file of model identifiers
+    and serial number prefixes from Bambu Studio's profiles and
+    resources/printers/*.json.
 
 Libraries inside the Bambu Studio source tree that are part of the engine:
 
@@ -102,11 +108,11 @@ Printer connection
 
     Certificates of the certificate authorities that sign the certificates of
     Bambu Lab printers: root and cross certificates from Bambu Studio
-    (resources/cert/printer.cer), device CA certificates as collected by the
+    (resources/cert/printer.cer, AGPL-3.0), device CA certificates collected by the
     ha-bambulab project (pybambu/certs).
 
-    The connection code itself (MQTT, FTPS, discovery) is part of Slicy and was
-    written for it; it uses no third-party library.
+    Slicy implements printer discovery, MQTT, FTPS and the camera protocols
+    without a third-party networking library.
 
 App
 ---
@@ -114,8 +120,19 @@ App
     Kotlin standard library      Apache-2.0    https://kotlinlang.org
     kotlinx.coroutines           Apache-2.0    https://github.com/Kotlin/kotlinx.coroutines
     kotlinx.serialization        Apache-2.0    https://github.com/Kotlin/kotlinx.serialization
-    AndroidX: Jetpack Compose (UI, Foundation, Material 3, Material Icons),
-    Activity, Lifecycle, Core    Apache-2.0    https://developer.android.com/jetpack/androidx
+    AndroidX: Jetpack Compose (UI, Foundation, Material 3), Activity, Lifecycle,
+    Core, Graphics Path and other Jetpack libraries
+    Apache-2.0    https://developer.android.com/jetpack/androidx
+
+    Montserrat SemiBold and Bold    SIL Open Font License 1.1 (full text below)
+
+Test resources
+--------------
+
+The test project engine/src/test/resources/models/auto_pa_line_dual.3mf comes
+from Bambu Studio's resources/calib/pressure_advance/ (AGPL-3.0). The APK
+excludes the test project, the STEP samples, the simulated printer and camera
+services, and the desktop graphics test tools (LWJGL and Mesa).
 
 Licence texts
 -------------
@@ -126,6 +143,109 @@ MPL-2.0: https://www.mozilla.org/MPL/2.0/
 Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
 Boost Software License 1.0: https://www.boost.org/LICENSE_1_0.txt
 The texts of the remaining licences are in the source packages named above.
+
+Montserrat SemiBold and Bold, Version 9.000
+-------------------------------------------
+
+The app bundles montserrat_semibold.ttf and montserrat_bold.ttf from Google
+Fonts. Both files carry the following copyright notice.
+
+Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+
+The project's licence file for version 9.000 follows.
+https://github.com/JulietaUla/Montserrat/blob/v9.000/OFL.txt
+
+Copyright 2024 The Montserrat.Git Project Authors (https://github.com/JulietaUla/Montserrat.git)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org
+
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
 
 OCCT – src/BRepMesh/delabella.cpp and delabella.pxx
 ---------------------------------------------------

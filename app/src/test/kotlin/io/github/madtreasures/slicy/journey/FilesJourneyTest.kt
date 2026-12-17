@@ -15,8 +15,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+
+/** A device without an available document picker must still answer both file buttons. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "de-rDE-w411dp-h891dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PickerFailureJourneyTest : ModelJourney() {
+    @Test
+    fun thePlateAndPreviewStayUsableWhenThePickerCannotOpen() {
+        openCube()
+        fun expectPickerFailure(button: Int, message: Int) {
+            shadowOf(app).checkActivities(true)
+            try {
+                press(button)
+                assertShown(text(message))
+            } finally {
+                shadowOf(app).checkActivities(false)
+            }
+        }
+        expectPickerFailure(R.string.action_open_file, R.string.error_file)
+        rule.mainClock.advanceTimeBy(6_000)
+        sliceCube("Bambu Lab H2D", 0.4)
+        expectPickerFailure(R.string.action_save_file, R.string.notice_file_not_saved)
+        assertShown(text(R.string.action_send))
+        assertTrue(engine.slice!!.result.printable)
+    }
+}
 
 /** The kinds of files that reach the app, and the ways on which they do. */
 @RunWith(RobolectricTestRunner::class)

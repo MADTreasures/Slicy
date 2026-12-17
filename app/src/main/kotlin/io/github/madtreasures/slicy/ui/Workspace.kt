@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -644,12 +645,17 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
                 Spacer(Modifier.width(4.dp))
                 filaments.forEachIndexed { i, filament ->
                     val number = i + 1
+                    val description = stringResource(R.string.filament_number, number)
                     val chosen = obj.filament == number && obj.filaments.size <= 1
                     Box(
                         Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = enabled) { engine.setObjectFilament(index, number) },
+                            .clickable(enabled = enabled) { engine.setObjectFilament(index, number) }
+                            .semantics {
+                                contentDescription = description
+                                selected = chosen
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         ColorDot(Format.parseColor(filament.color), size = 32.dp, selected = chosen)

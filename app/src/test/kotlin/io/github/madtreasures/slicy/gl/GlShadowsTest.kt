@@ -63,7 +63,10 @@ class GlShadowsTest {
     /** The compiled classes of the package of the 3D views (the app's, not the tests'). */
     private fun classesOfTheViews(): Map<String, ByteArray> {
         val folder = "io/github/madtreasures/slicy/gl/"
-        val location = File(PlateRenderer::class.java.protectionDomain.codeSource.location.toURI())
+        val source = checkNotNull(PlateRenderer::class.java.protectionDomain?.codeSource) {
+            "Cannot locate the compiled OpenGL views"
+        }
+        val location = File(source.location.toURI())
         val found = HashMap<String, ByteArray>()
         if (location.isDirectory) {
             File(location, folder).listFiles().orEmpty().filter { it.name.endsWith(".class") }.forEach { found[it.name] = it.readBytes() }
@@ -89,7 +92,7 @@ class GlShadowsTest {
         type == Byte::class.javaPrimitiveType -> "B"
         type == Char::class.javaPrimitiveType -> "C"
         type == Double::class.javaPrimitiveType -> "D"
-        type.isArray -> "[" + descriptor(type.componentType)
+        type.isArray -> "[" + descriptor(checkNotNull(type.componentType))
         else -> "L" + type.name.replace('.', '/') + ";"
     }
 

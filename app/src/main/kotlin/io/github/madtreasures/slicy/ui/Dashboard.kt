@@ -150,7 +150,12 @@ fun Dashboard(
     matchedOutcome: JobOutcome? = null,
 ) {
     val model = remember(state, matchedOutcome) { dashboardModel(state, matchedOutcome) }
-    var confirmStop by remember { mutableStateOf(false) }
+    // A confirmation belongs to this job on this connection. Normal progress can continue
+    // while the question is open, but a replacement job needs a new question.
+    var confirmStop by remember(
+        state.activeId, state.connectionId, model.canStop,
+        state.status.jobId, model.jobName, state.status.gcodeFile, state.status.plateIndex,
+    ) { mutableStateOf(false) }
 
     Column(
         modifier

@@ -2,6 +2,8 @@ package io.github.madtreasures.slicy.journey
 
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.engine.PaintKind
 import io.github.madtreasures.slicy.engine.PaintState
@@ -94,6 +96,11 @@ class PaintColorJourneyTest : PaintJourney() {
         assertTrue(outcome.result.errors.toString(), outcome.result.printable)
         assertEquals(setOf(0, 1), outcome.result.filaments.filter { it.forObject }.map { it.index }.toSet())
         assertPrintedStripe()
+        val colorByFilament = text(R.string.preview_color_by_filament)
+        press(colorByFilament)
+        rule.onNode(clickable(colorByFilament)).assertIsOn()
+        press(colorByFilament)
+        rule.onNode(clickable(colorByFilament)).assertIsOff()
     }
 
     private fun assertPrintedStripe() {

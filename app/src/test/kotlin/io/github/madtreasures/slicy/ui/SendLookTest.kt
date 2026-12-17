@@ -14,11 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.SlicyApp
@@ -360,6 +362,11 @@ class SendLookTest {
         showFound("discovery-found", PrintersState(loaded = true, printers = listOf(printer), discovered = found))
         assertShown("Werkstatt", "192.168.1.60", text(R.string.discovery_known), text(R.string.discovery_cloud))
         assertNotShown(text(R.string.discovery_pick_info))
+        val pick = hasText("Werkstatt") and hasClickAction()
+        rule.onNode(pick).assertIsEnabled()
+        // Selecting a different address during a login would mix the two devices.
+        page = { Discovery(PrintersState(loaded = true, discovered = found), enabled = false) {} }
+        rule.onNode(pick).assertIsNotEnabled()
         showFound("discovery-failed", PrintersState(loaded = true, discoveryFailed = true))
         assertShown(text(R.string.discovery_failed))
         assertNotShown(text(R.string.discovery_failed_info))
@@ -377,6 +384,45 @@ class SendLookTest {
         shot("form-unknown-model")
         assertShown("FUTURE", text(R.string.printer_unknown_model), text(R.string.form_code_saved), text(R.string.form_save))
         assertNotShown("12345678", text(R.string.printer_unknown_model_info, "FUTURE"))
+
+        // Validation names the problem. The example address and instructions stay behind ⓘ.
+        val incomplete = other.copy(ip = "", accessCode = "")
+        page = { PrinterFormScreen(incomplete, online(saved = incomplete), app.printers, app.prefs, onClose = {}) }
+        val save = hasText(text(R.string.form_save)) and hasClickAction()
+        rule.onNode(save).performClick()
+        assertShown(text(R.string.form_ip_invalid))
+        assertNotShown("192.168.1.50", text(R.string.form_ip_info))
+        shot("form-ip-invalid")
+        rule.onNode(hasText(text(R.string.form_ip)) and hasSetTextAction()).performTextReplacement("192.168.1.60")
+        rule.onNode(save).performClick()
+        assertShown(text(R.string.form_code_missing))
+        assertNotShown(text(R.string.form_code_info))
+        shot("form-code-missing")
+    }
+
+    @Test
+    fun setupHelpMatchesTheActivePrinterEvenBeforeItConnects() {
+        start()
+        val title = text(R.string.info_description, text(R.string.printer_help_title))
+        fun checkFamily(code: String, lan: Int, camera: Int, medium: Int) {
+            val saved = printer.copy(model = code, serial = "ZZZ000000001", product = "", name = "Werkstatt")
+            val state = PrintersState(loaded = true, printers = listOf(saved), activeId = saved.id)
+            page = { PrinterSettingsScreen(state, app.printers, app.prefs, onBack = {}, onOpen = {}) }
+            rule.waitForIdle()
+            // The same ⓘ title covers different instructions. Reopen it for each family.
+            val family = ScreenChecks(rule, { activity })
+            family.assertExplanationsAreHidden()
+            family.assertEveryInfoOpens()
+            val help = family.boxes.single { it.first == title }.second
+            assertTrue("LAN setup for $code", help.contains(text(lan)))
+            assertTrue("Camera setup for $code", help.contains(text(camera)))
+            assertTrue("Storage for $code", help.contains(text(R.string.help_a3_storage_info, text(medium))))
+        }
+        checkFamily("C12", R.string.help_a3_p1_info, R.string.help_a3_camera_local_info, R.string.printer_storage_sd)
+        checkFamily("N2S", R.string.help_a3_a_info, R.string.help_a3_camera_local_info, R.string.printer_storage_sd)
+        checkFamily("BL-P001", R.string.help_a3_x1_info, R.string.help_a3_camera_info, R.string.printer_storage_sd)
+        checkFamily("O1D", R.string.help_a3_touch_info, R.string.help_a3_camera_info, R.string.printer_storage_usb)
+        checkFamily("FUTURE", R.string.help_a3_unknown_info, R.string.help_a3_camera_info, R.string.printer_storage_generic)
     }
 
     @Test

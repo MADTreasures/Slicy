@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -14,10 +16,14 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
+import io.github.madtreasures.slicy.BuildConfig
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.core.Documents
 import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.SendPhase
+import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.engine.EngineSession
 import io.github.madtreasures.slicy.engine.SettingType
 import io.github.madtreasures.slicy.engine.SettingsLayout
@@ -182,6 +188,7 @@ class JourneyTest : Journey() {
         // what the app is, from the fourth part
         openTab(R.string.tab_profile)
         press(R.string.about_title)
+        assertShown(text(R.string.about_version, BuildConfig.VERSION_NAME))
         assertShown(text(R.string.about_privacy_title))
         shot("about")
         readInfo(text(R.string.app_name), text(R.string.about_summary_info))
@@ -195,6 +202,14 @@ class JourneyTest : Journey() {
         press(R.string.action_back)
         press(R.string.about_notices_show)
         assertShown("libslic3r")
+        val notices = activity.assets.open("legal/NOTICES.txt").bufferedReader().use { Documents.layout(it.readText()) }
+        for (component in listOf("Open CASCADE Technology 7.6.0", "Montserrat SemiBold and Bold, Version", "SIL OPEN FONT LICENSE")) {
+            val index = notices.indexOfFirst { it.text.contains(component) }
+            assertTrue("Missing packaged notice for $component", index >= 0)
+            rule.onNode(hasScrollToIndexAction()).performScrollToIndex(index)
+            rule.onNode(hasText(notices[index].text)).assertIsDisplayed()
+        }
+        shot("font-licence")
         press(R.string.action_back)
         press(R.string.action_back)
         assertTab(R.string.tab_profile)
@@ -462,7 +477,20 @@ class JourneyTest : Journey() {
         shot("stop-question")
         pressInDialog(R.string.print_stop)
         waitFor("the print to stop", 30) { fake.commands("print", "stop").size == 1 && printers.status.gcodeState == "FAILED" }
-        assertShown(text(R.string.state_failed))
+        // FAILED is also the wire state after a stop. Wait for the matching history entry,
+        // which distinguishes our own cancellation from an unexplained printer failure.
+        waitFor("the confirmed stop in history") {
+            app.history.state.value.jobs.singleOrNull()?.record?.outcome == JobOutcome.CANCELLED
+        }
+        assertShown(text(R.string.job_outcome_cancelled))
+        assertFalse(exists(hasText(text(R.string.state_failed))))
         shot("dashboard-stopped")
+
+        // A different job without a known cause still needs the general failure message.
+        fake.publishForeign("Other job", "987654321", 8, 20, state = "FAILED")
+        assertShown("Other job")
+        assertShown(text(R.string.state_failed))
+        assertFalse(exists(hasText(text(R.string.job_outcome_cancelled))))
+        assertEquals(JobOutcome.CANCELLED, app.history.state.value.jobs.single().record.outcome)
     }
 }
