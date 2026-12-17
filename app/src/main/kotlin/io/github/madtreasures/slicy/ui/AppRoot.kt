@@ -297,6 +297,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                         Tab.PRINTER -> {
                             DashboardTab(
                                 printerState, printers, prefs, ui, onOpen = navigator::open,
+                                matchedOutcome = display.entry?.record?.outcome,
                                 hero3d = {
                                     if (foreign == null || state.status == EngineStatus.FAILED) {
                                         val scene = when {

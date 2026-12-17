@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.core.history
 
+import io.github.madtreasures.slicy.printerlink.PrinterStatus
 import java.io.File
 import java.io.IOException
 import java.util.zip.ZipEntry
@@ -366,6 +367,36 @@ class JobStoreTest {
         }
         file.writeBytes(whole)
         assertNotNull(JobStore(root).load().single().snapshot)
+    }
+
+    @Test
+    fun cancellationAndExpiryEvidenceSurvivesReopeningAndIsOptionalInOldRecords() {
+        val old = record("a", 1_000)
+        val stored = old.copy(
+            outcome = JobOutcome.UNKNOWN, expired = true,
+            busyCancelMessages = 3, preparationCancel = JobTracker.TASK_CANCELLED,
+        )
+        val store = JobStore(root)
+        store.load()
+        store.add(stored, printFile("a"))
+        val restored = JobStore(root).load().single().record
+        assertEquals(stored, restored)
+        val legacy = old.toJson().replace(
+            Regex(""",\s*"(failure_code|busy_cancel_messages|preparation_cancel|expired)":\s*[^,}]+"""), "",
+        )
+        assertFalse(legacy.contains("preparation_cancel"))
+        assertEquals(old, JobRecord.parse(legacy))
+        val now = JobTracker.plausibleUntil(old) + 5 * JobTracker.GRACE_MS
+        val pause = PrinterStatus(gcodeState = "PAUSE", jobName = old.printerJobName)
+        for (id in listOf("", "0", "12345")) {
+            assertEquals(restored, JobTracker.next(restored, pause.copy(jobId = id), now, live = false))
+        }
+        val matching = pause.copy(jobId = old.jobId)
+        val resumed = JobTracker.next(restored, matching, now, live = false)
+        assertFalse(resumed.expired)
+        assertEquals(JobOutcome.PRINTING, resumed.outcome)
+        val ended = restored.copy(expired = false)
+        assertEquals(ended, JobTracker.next(ended, matching, now, live = false))
     }
 
     @Test

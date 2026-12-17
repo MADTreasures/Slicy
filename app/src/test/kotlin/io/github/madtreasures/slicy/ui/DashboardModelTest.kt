@@ -2,6 +2,7 @@ package io.github.madtreasures.slicy.ui
 
 import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.core.SavedPrinter
+import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.printerlink.AmsUnit
 import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_RIGHT
 import io.github.madtreasures.slicy.printerlink.FilamentTray
@@ -49,6 +50,17 @@ class DashboardModelTest {
 
     private fun model(status: PrinterStatus, link: LinkState? = LinkState.Online) =
         dashboardModel(PrintersState(loaded = true, printers = listOf(printer), activeId = "a", link = link, status = status))
+
+    @Test
+    fun aConfirmedFailureRemainsAFailureAfterOnlyTheStaleMessageIsLeft() {
+        val echo = HmsEntry(0x0500_0300, 0x0001_400E)
+        val end = status.copy(gcodeState = "FAILED", hms = listOf(echo))
+        val state = PrintersState(true, listOf(printer), printer.id, LinkState.Online, end)
+        assertTrue(dashboardModel(state).cancelled)
+        assertFalse(dashboardModel(state, JobOutcome.FAILED).cancelled)
+        assertTrue(dashboardModel(state.copy(status = end.copy(hms = emptyList())), JobOutcome.CANCELLED).cancelled)
+        assertFalse(dashboardModel(state.copy(status = status), JobOutcome.CANCELLED).cancelled)
+    }
 
     @Test
     fun beforeThereIsAPrinter() {

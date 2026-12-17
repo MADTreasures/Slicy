@@ -19,9 +19,10 @@ import io.github.madtreasures.slicy.printerlink.PrinterStatus
  * How a job ended: the printer keeps reporting the end of its last job ("FINISH" or "FAILED") until
  * it starts the next one, so an end is taken over also when the app connects only afterwards. A
  * cancelled job looks failed, though: the printer names the cancel ([isCancel]) only for a few
- * seconds. So a failed job counts as cancelled if the app saw that code while it followed the job,
- * or sent a stop itself shortly before; as failed if the printer reports another error code, or if
- * the app saw the job end on the connection it was printing on; otherwise its outcome is unknown.
+ * seconds. A stop sent by the app shortly before the end counts as a cancellation. Otherwise the
+ * job's own error takes precedence over earlier codes and the printer's list of messages. Without
+ * a code, a fresh cancellation counts, a failure seen live counts as a failure, and a missed end
+ * stays unknown.
  */
 object JobTracker {
     /**
@@ -62,14 +63,26 @@ object JobTracker {
         return short == TASK_CANCELLED || short == PRINT_CANCELLED
     }
 
-    /**
-     * The report names the cancel of a job: as the job's error code, or in the printer's list of
-     * messages. The list counts only in a report that the job failed: it may still hold the cancel
-     * of the job before while the next one prints.
-     */
-    fun reportsCancel(status: PrinterStatus): Boolean =
-        isCancel(status.printError) ||
-            (status.gcodeState == "FAILED" && status.hms.any { isCancel((it.attr ushr 16 and 0xFFFF) shl 16 or (it.code and 0xFFFF)) })
+    private fun cancelMessages(status: PrinterStatus): Int {
+        var messages = 0
+        for (message in status.hms) {
+            when ((message.attr and 0xFFFF0000L) or (message.code and 0xFFFFL)) {
+                TASK_CANCELLED -> messages = messages or 1
+                PRINT_CANCELLED -> messages = messages or 2
+            }
+        }
+        return messages
+    }
+
+    /** A job-specific error is stronger evidence than a printer-wide message. */
+    fun reportsCancel(status: PrinterStatus): Boolean = freshCancel(status, null)
+
+    private fun freshCancel(status: PrinterStatus, record: JobRecord?): Boolean {
+        if (status.printError != 0L) return isCancel(status.printError) && status.printError != record?.preparationCancel
+        if (status.gcodeState != "FAILED") return false
+        val previous = record?.busyCancelMessages ?: 0
+        return cancelMessages(status) and previous.inv() != 0
+    }
 
     /** Until when the printer may still be working on [record]. */
     fun plausibleUntil(record: JobRecord): Long = record.sentAt + 2 * record.estimate.timeSeconds.coerceAtLeast(0) * 1000 + SLACK_MS
@@ -112,7 +125,7 @@ object JobTracker {
 
     /**
      * The record once [status] has been seen at [now]: the same as before if the report changes
-     * nothing. Ended jobs stay as they are, but for a cancel that the printer names right after.
+     * nothing. An exact job id can refute an estimated expiry, even after an app restart.
      *
      * @param live the app saw the printer work on this job on the connection that brought [status]:
      *   an end that it reports is one that the app saw happen
@@ -121,7 +134,14 @@ object JobTracker {
         val state = status.gcodeState
         // the printer has not said what it does yet
         if (state.isEmpty()) return record
-        if (!record.outcome.open) return reconsidered(record, status, now)
+        if (!record.outcome.open) {
+            if (record.expired && record.outcome == JobOutcome.UNKNOWN && sameId(record, status) &&
+                (state in BUSY || state == "FINISH" || state == "FAILED")
+            ) {
+                return next(record.copy(outcome = JobOutcome.SENT, expired = false), status, now, live)
+            }
+            return reconsidered(record, status, now)
+        }
         val fresh = now - record.sentAt < GRACE_MS
         if (!concerns(record, status, now)) {
             // another job, or none: the printer has moved on, unseen
@@ -130,22 +150,33 @@ object JobTracker {
         val byId = sameId(record, status)
         // an end under the job's name may still be that of the one before, right after the start
         val sure = byId || record.outcome == JobOutcome.PRINTING || !fresh
-        val seen = record.copy(idSeen = record.idSeen || byId, cancelSeen = record.cancelSeen || (sure && reportsCancel(status)))
-        if (state in BUSY) return seen.ended(JobOutcome.PRINTING, now)
+        val seen = record.copy(idSeen = record.idSeen || byId)
+        if (state in BUSY) {
+            val preparing = state == "PREPARE" || state == "SLICING"
+            // A sticky code from preparation becomes eligible again only after it clears or changes.
+            val carried = if (isCancel(status.printError) && (preparing || record.preparationCancel == status.printError)) {
+                status.printError
+            } else 0L
+            return seen.copy(
+                preparationCancel = carried,
+                busyCancelMessages = cancelMessages(status),
+                cancelSeen = record.cancelSeen || (sure && !preparing && freshCancel(status, record)),
+            ).ended(JobOutcome.PRINTING, now)
+        }
         if (!sure) return record
         return when (state) {
             "FINISH" -> seen.ended(JobOutcome.FINISHED, now)
-            "FAILED" -> seen.ended(
+            "FAILED" -> {
+                val cancelled = seen.cancelSeen || freshCancel(status, seen)
                 when {
-                    seen.cancelSeen || stoppedByApp(seen, now) -> JobOutcome.CANCELLED
-                    // a code of its own: it failed
-                    status.printError != 0L -> JobOutcome.FAILED
-                    live -> JobOutcome.FAILED
-                    // ended while the app was away: a cancel and a failure look the same now
-                    else -> JobOutcome.UNKNOWN
-                },
-                now,
-            )
+                    stoppedByApp(seen, now) -> seen.copy(cancelSeen = cancelled).ended(JobOutcome.CANCELLED, now)
+                    status.printError != 0L && !isCancel(status.printError) ->
+                        seen.copy(failureCode = status.printError).ended(JobOutcome.FAILED, now)
+                    cancelled -> seen.copy(cancelSeen = true).ended(JobOutcome.CANCELLED, now)
+                    live -> seen.ended(JobOutcome.FAILED, now)
+                    else -> seen.ended(JobOutcome.UNKNOWN, now)
+                }
+            }
             // idle under the job's name: it ended, how was not seen
             else -> if (fresh) seen else seen.ended(JobOutcome.UNKNOWN, now)
         }
@@ -158,7 +189,11 @@ object JobTracker {
     private fun reconsidered(record: JobRecord, status: PrinterStatus, now: Long): JobRecord {
         val maybe = record.outcome == JobOutcome.FAILED || record.outcome == JobOutcome.UNKNOWN
         if (!maybe || now - record.outcomeAt > ECHO_MS || status.gcodeState != "FAILED") return record
-        if (!reportsCancel(status) || !concerns(record, status, now)) return record
+        if (record.failureCode != 0L || !concerns(record, status, now)) return record
+        if (status.printError != 0L && !isCancel(status.printError)) {
+            return record.copy(failureCode = status.printError).ended(JobOutcome.FAILED, now)
+        }
+        if (!freshCancel(status, record)) return record
         return record.copy(outcome = JobOutcome.CANCELLED, outcomeAt = now, cancelSeen = true)
     }
 

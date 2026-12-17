@@ -160,6 +160,9 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     /** The job that each printer was seen working on (by serial number), on the connection it is on. */
     private val busy = HashMap<String, String>()
 
+    /** Allow a short interruption, e.g. when backgrounding the app during a long pause. */
+    private val reconnectUntil = HashMap<String, Long>()
+
     /** Marks open jobs unknown once they cannot be running anymore. */
     private var expiry: Job? = null
 
@@ -180,24 +183,38 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
         runCatching { publish(store.update(record)) }
     }
 
+    /** A name alone is ambiguous past the estimate. An explicit live ID is conclusive. */
+    private fun JobRecord.confirmedBusy(): Boolean {
+        val status = lastStatus[printer.serial] ?: return false
+        return outcome.open && busy[printer.serial] == id && status.isPrinting && JobTracker.sameId(this, status)
+    }
+
     /** Open jobs that cannot be running anymore at [now] were not seen to end: their outcome is unknown. */
-    private fun expire(now: Long = clock()) {
+    private fun expire(now: Long = clock(), timer: Boolean = false) {
         var jobs: List<JobEntry>? = null
         for (entry in store.jobs) {
-            val outcome = JobTracker.expired(entry.record, now) ?: continue
-            jobs = runCatching { store.update(entry.record.copy(outcome = outcome, outcomeAt = now)) }.getOrNull() ?: jobs
+            val record = entry.record
+            val outcome = JobTracker.expired(record, now) ?: continue
+            if (record.confirmedBusy() || now <= (reconnectUntil[record.printer.serial] ?: Long.MIN_VALUE)) continue
+            val expired = record.copy(outcome = outcome, outcomeAt = now, expired = true)
+            jobs = runCatching { store.update(expired) }.getOrNull() ?: jobs
         }
-        jobs?.let { publish(it) }
+        if (jobs != null) publish(jobs)
+        // An early wake (e.g. the clock moved back) must not lose the next deadline.
+        else if (timer) scheduleExpiry(store.jobs)
     }
 
     /** Wakes up when the first open job cannot be running anymore: the list shows it while the app runs. */
     private fun scheduleExpiry(jobs: List<JobEntry>) {
         expiry?.cancel()
         expiry = null
-        val due = jobs.filter { it.record.outcome.open }.minOfOrNull { JobTracker.plausibleUntil(it.record) } ?: return
+        val due = jobs.asSequence().map { it.record }
+            .filter { it.outcome.open && !it.confirmedBusy() }
+            .minOfOrNull { maxOf(JobTracker.plausibleUntil(it), reconnectUntil[it.printer.serial] ?: Long.MIN_VALUE) }
+            ?: return
         expiry = scope.launch {
             delay((due - clock() + 1).coerceAtLeast(MIN_WAIT_MS))
-            expire()
+            expire(timer = true)
         }
     }
 
@@ -249,6 +266,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
                 if (old.outcome.open && old.printer.serial == printer.serial) change(old.copy(outcome = JobOutcome.UNKNOWN, outcomeAt = now))
             }
             busy.remove(printer.serial)
+            reconnectUntil.remove(printer.serial)
             val snapshot = details.snapshot?.let { source -> { file: File -> JobSnapshot.write(file, source) } }
             runCatching { publish(store.complete(staged, record, snapshot, details.otherSnapshots)) }
             // the printer may have reported the new job before it was in the history
@@ -267,9 +285,9 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
         // the time it came: the history's thread may get to it a moment later
         val now = clock()
         scope.launch {
-            expire(now)
-            lastStatus[serial] = status
+            // An exact ID can still identify a busy job or its end beyond the time estimate.
             follow(serial, status, now)
+            expire(now)
         }
     }
 
@@ -278,20 +296,32 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
      * in which a job may have ended unseen.
      */
     fun onLinkLost(serial: String) {
+        val now = clock()
         scope.launch {
+            val record = store.jobs.firstOrNull { it.record.printer.serial == serial }?.record
+            val wasConfirmed = record?.confirmedBusy() == true
             lastStatus.remove(serial)
             busy.remove(serial)
+            if (wasConfirmed) {
+                reconnectUntil[serial] = now + JobTracker.GRACE_MS
+                scheduleExpiry(store.jobs)
+            }
         }
     }
 
     /** Only the newest job of the printer is followed: while it is open, and for a moment after its end. */
     private fun follow(serial: String, status: PrinterStatus, now: Long) {
-        val entry = store.jobs.firstOrNull { it.record.printer.serial == serial } ?: return
-        val record = entry.record
+        val record = store.jobs.firstOrNull { it.record.printer.serial == serial }?.record
+        val wasConfirmed = record?.confirmedBusy() == true
+        val reconnected = reconnectUntil.remove(serial) != null
+        lastStatus[serial] = status
+        if (record == null) return
         val next = JobTracker.next(record, status, now, live = busy[serial] == record.id)
-        if (next != record) change(next)
         // the printer works on the job: how it ends, the app sees
         if (status.isPrinting && next.outcome == JobOutcome.PRINTING) busy[serial] = record.id
+        if (next != record) change(next)
+        // A report may change the timer without changing anything on disk.
+        else if (reconnected || wasConfirmed != next.confirmedBusy()) scheduleExpiry(store.jobs)
     }
 
     /**

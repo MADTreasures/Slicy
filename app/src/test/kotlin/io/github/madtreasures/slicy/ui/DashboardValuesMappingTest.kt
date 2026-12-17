@@ -4,6 +4,7 @@ import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.core.SavedPrinter
 import io.github.madtreasures.slicy.core.history.JobTracker
 import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_RIGHT
+import io.github.madtreasures.slicy.printerlink.HmsEntry
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.PrinterStatus
 import io.github.madtreasures.slicy.printerlink.StatusParser
@@ -195,5 +196,17 @@ class DashboardValuesMappingTest {
         val stopped = running.copy(gcodeState = "FAILED", printError = JobTracker.PRINT_CANCELLED)
         assertTrue(model(stopped).cancelled)
         assertFalse(model(stopped.copy(printError = 0)).cancelled)
+    }
+
+    @Test
+    fun aJobErrorWinsOverACancellationInThePrintersMessages() {
+        val cancelMessage = HmsEntry(0x0500_0300L, 0x0001_400EL)
+        val report = PrinterStatus(gcodeState = "FAILED", hms = listOf(cancelMessage))
+        assertTrue(model(report).cancelled)
+        val failure = model(report.copy(printError = 0x0700_8001))
+        assertEquals(DashboardPhase.FAILED, failure.phase)
+        assertFalse(failure.cancelled)
+        assertTrue("0700-8001" in failure.messages)
+        assertFalse(model(report.copy(gcodeState = "PREPARE", printError = JobTracker.TASK_CANCELLED)).cancelled)
     }
 }

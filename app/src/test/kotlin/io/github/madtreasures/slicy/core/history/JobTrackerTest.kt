@@ -245,6 +245,79 @@ class JobTrackerTest {
     }
 
     @Test
+    fun aCancelMessageAlreadyPresentWhilePrintingDoesNotExplainTheFailure() {
+        val messages = listOf(CANCEL_MESSAGE)
+        val running = records(record(), status("RUNNING", hms = messages)).single()
+        val stored = checkNotNull(JobRecord.parse(running.toJson()))
+        assertEquals(running, stored)
+        for (error in listOf(0x0700_8001L, 0L)) {
+            val failed = JobTracker.next(stored, status("FAILED", error = error, hms = messages), sentAt + minute, live = true)
+            assertEquals(JobOutcome.FAILED, failed.outcome)
+            assertFalse(failed.cancelSeen)
+            val echoed = JobTracker.next(failed, status("FAILED", hms = messages), failed.outcomeAt + 1_000, live = true)
+            assertEquals(JobOutcome.FAILED, echoed.outcome)
+        }
+        // One old entry must not suppress a new one from the other module.
+        val both = messages + (0x0300_0100L to 0x0001_400CL)
+        val cancelled = JobTracker.next(stored, status("FAILED", hms = both), sentAt + minute, live = true)
+        assertEquals(JobOutcome.CANCELLED, cancelled.outcome)
+    }
+
+    @Test
+    fun aFailureWithItsOwnCodeSurvivesLaterCancelReportsEvenAfterReopeningHistory() {
+        val failed = records(record(), status("RUNNING"), status("FAILED", error = 0x0700_8001)).last()
+        assertEquals(JobOutcome.FAILED, failed.outcome)
+        val stored = checkNotNull(JobRecord.parse(failed.toJson()))
+        assertEquals(failed, stored)
+        for (echo in listOf(status("FAILED", hms = listOf(CANCEL_MESSAGE)), status("FAILED", error = TASK))) {
+            val after = JobTracker.next(stored, echo, failed.outcomeAt + 1_000, live = false)
+            assertEquals(JobOutcome.FAILED, after.outcome)
+            assertEquals(failed.outcomeAt, after.outcomeAt)
+        }
+    }
+
+    @Test
+    fun theJobErrorOutweighsEvenACancelReportedJustBeforeTheFailure() {
+        val failure = status("FAILED", error = 0x0700_8001, hms = listOf(CANCEL_MESSAGE))
+        assertFalse(JobTracker.reportsCancel(failure))
+        assertEquals(JobOutcome.FAILED, follow(record(), status("RUNNING"), failure).last())
+        val stop = status("RUNNING", error = JobTracker.PRINT_CANCELLED)
+        assertEquals(JobOutcome.FAILED, follow(record(), status("RUNNING"), stop, failure).last())
+    }
+
+    @Test
+    fun preparationWithTheNewIdCanStillReportThePreviousCancelCode() {
+        for (phase in listOf("PREPARE", "SLICING")) {
+            val preparing = status(phase, id = "42", error = TASK)
+            val running = status("RUNNING", id = "42")
+            val failed = status("FAILED", id = "42", error = 0x0700_8001)
+            val reports = records(record(jobId = "42"), preparing, running, failed)
+            assertTrue(reports.first().idSeen)
+            assertTrue(reports.none { it.cancelSeen })
+            assertEquals(JobOutcome.FAILED, reports.last().outcome)
+            assertEquals(JobOutcome.FAILED, follow(record(jobId = "42"), preparing, running, status("FAILED", id = "42")).last())
+
+            // A code that survived into RUNNING is still old. After it clears, a fresh one counts.
+            val lingering = running.copy(printError = TASK)
+            val end = status("FAILED", id = "42")
+            val job = record(jobId = "42")
+            assertEquals(JobOutcome.FAILED, follow(job, preparing, lingering, end).last())
+            assertEquals(JobOutcome.CANCELLED, follow(job, preparing, lingering, running, end.copy(printError = TASK)).last())
+        }
+    }
+
+    @Test
+    fun aPrinterCanCancelAJobThatWasPausedByAnError() {
+        val pause = status("PAUSE", error = 0x0700_8001)
+        for (end in listOf(status("FAILED", error = TASK), status("FAILED", hms = listOf(CANCEL_MESSAGE)))) {
+            assertEquals(
+                listOf(JobOutcome.PRINTING, JobOutcome.PRINTING, JobOutcome.CANCELLED),
+                follow(record(), status("RUNNING"), pause, end),
+            )
+        }
+    }
+
+    @Test
     fun anEndThatTheAppDidNotSeeHappenIsTakenOverOnlyWhereItIsClear() {
         val printing = record(outcome = JobOutcome.PRINTING)
         // the app connects again after the job ended: the printer still reports its end

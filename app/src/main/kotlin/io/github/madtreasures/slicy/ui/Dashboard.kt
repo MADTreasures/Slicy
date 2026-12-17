@@ -60,6 +60,7 @@ import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.core.PrintersState
+import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.StorageState
 import kotlin.math.roundToInt
@@ -93,6 +94,7 @@ fun DashboardTab(
     hero3d: @Composable () -> Unit = { EmptyPlateHero(Modifier.fillMaxSize()) },
     heroLive: @Composable () -> Unit = { NoCameraHero(Modifier.fillMaxSize()) },
     profileSwitch: @Composable () -> Unit = {},
+    matchedOutcome: JobOutcome? = null,
 ) {
     // from Android 17 on the app has to ask before it may talk to the printer
     LocalNetworkPermission(printers, prefs, wanted = printerState.printers.isNotEmpty())
@@ -104,7 +106,7 @@ fun DashboardTab(
             onClose = { ui.heroFullScreen = false },
             hero3d = hero3d,
             heroLive = heroLive,
-            model = remember(printerState) { dashboardModel(printerState) },
+            model = remember(printerState, matchedOutcome) { dashboardModel(printerState, matchedOutcome) },
         )
         return
     }
@@ -128,6 +130,7 @@ fun DashboardTab(
         hero3d = hero3d,
         heroLive = heroLive,
         profileSwitch = profileSwitch,
+        matchedOutcome = matchedOutcome,
     )
 }
 
@@ -144,8 +147,9 @@ fun Dashboard(
     heroLive: @Composable () -> Unit = { NoCameraHero(Modifier.fillMaxSize()) },
     localNetworkRefused: Boolean = localNetworkDenied(LocalContext.current),
     profileSwitch: @Composable () -> Unit = {},
+    matchedOutcome: JobOutcome? = null,
 ) {
-    val model = remember(state) { dashboardModel(state) }
+    val model = remember(state, matchedOutcome) { dashboardModel(state, matchedOutcome) }
     var confirmStop by remember { mutableStateOf(false) }
 
     Column(

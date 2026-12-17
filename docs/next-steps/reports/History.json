@@ -1,0 +1,90 @@
+{
+  "step": "History corrections (A1b V1-1 and V1-2)",
+  "base": "d65665c02aca73be8d3395a03ceaf7ee06922602",
+  "V1-1": [
+    "Preserve both valid printer cancellation codes and the existing short window after an app stop. Otherwise a terminal non-cancel print_error wins over an earlier cancellation, an HMS message and later echoes. Retain the failure code across process restarts.",
+    "A cancellation already present in preparation must clear or change. An HMS cancellation already present in the last busy report is no evidence of cancellation at failure. Treat the two HMS codes independently. A fresh cancellation can still explain a failure with no code, including an error pause cancelled at the printer.",
+    "The dashboard gives priority to an explicit print error over a simultaneous stale message. For the matched print both views retain the confirmed history outcome after the terminal code disappears."
+  ],
+  "V1-2": [
+    "Follow each report before expiring jobs. A busy printer confirming the newest job by id keeps it open, without a periodic timer. A timer still covers unmatched open jobs on other printers. After losing that connection allow five minutes to reconnect or the original expiry time, whichever is later.",
+    "Mark an unknown result due solely to estimated expiry in the job record. The exact id can restore that job on a new busy report or identify its end even after a restart. No name-only extension. Confirmed results remain closed.",
+    "Four optional record fields use neutral defaults in existing version 1 metadata. No history files require migration."
+  ],
+  "checks": {
+    "initial_affected_suites": {
+      "tests": 178,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "suites": {
+        "JobHistoryTest": 19,
+        "JobSnapshotTest": 8,
+        "JobStoreTest": 22,
+        "JobTrackerTest": 19,
+        "PlateHistoryTest": 5,
+        "JobGeometryTest": 10,
+        "JobPictureTest": 14,
+        "JobSceneTest": 10,
+        "JobSurfaceTest": 3,
+        "DashboardJourneyTest": 1,
+        "ForeignCancelJourneyTest": 1,
+        "ForeignJourneyTest": 1,
+        "HistoryJourneyTest": 1,
+        "JourneyTest": 1,
+        "PlateSendJourneyTest": 1,
+        "Android9DashboardLookTest": 1,
+        "DashboardLookTest": 1,
+        "DashboardModelTest": 8,
+        "DashboardValuesMappingTest": 12,
+        "EnglishDashboardLookTest": 1,
+        "EnglishHistoryLookTest": 1,
+        "ForeignDashboardTest": 6,
+        "HistoryLookTest": 1,
+        "HistoryRulesTest": 5,
+        "JobDisplayTest": 9,
+        "JobHeroTest": 5,
+        "JobPaintedSnapshotTest": 1,
+        "JobSceneReaderTest": 4,
+        "SidewaysDashboardLookTest": 1,
+        "SmallDashboardLookTest": 1,
+        "SmallHugeFontDashboardLookTest": 1,
+        "SmallHugeFontHistoryLookTest": 1,
+        "SmallLargeFontDashboardLookTest": 1,
+        "SmallSidewaysHugeFontHistoryLookTest": 1,
+        "SplitScreenLargeFontHistoryLookTest": 1
+      }
+    },
+    "after_dashboard_integration": {
+      "tests": 98,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "suites": {
+        "JobHistoryTest": 19,
+        "JobStoreTest": 22,
+        "JobTrackerTest": 19,
+        "DashboardJourneyTest": 1,
+        "ForeignCancelJourneyTest": 1,
+        "ForeignJourneyTest": 1,
+        "HistoryJourneyTest": 1,
+        "Android9DashboardLookTest": 1,
+        "DashboardLookTest": 1,
+        "DashboardModelTest": 9,
+        "DashboardValuesMappingTest": 12,
+        "EnglishDashboardLookTest": 1,
+        "ForeignDashboardTest": 6,
+        "SidewaysDashboardLookTest": 1,
+        "SmallDashboardLookTest": 1,
+        "SmallHugeFontDashboardLookTest": 1,
+        "SmallLargeFontDashboardLookTest": 1
+      }
+    },
+    "environment": "App unit, dashboard and journey tests on the software GL rig with mandatory rendering, host engine, local MQTT and FTPS, STEP and recorded printer reports. The two test selections overlap.",
+    "lint": "No errors or warnings.",
+    "api_28": "1979 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 998 different uses of the platform"
+  },
+  "limitations": [
+    "Duplicate names from printers that do not echo a job id remain ambiguous. A continuously missing printer cannot establish an outcome. Reports were simulated, including a weekend-long pause with a controlled clock."
+  ]
+}

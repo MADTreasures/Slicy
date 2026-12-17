@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.ui
 
 import io.github.madtreasures.slicy.core.PrintersState
+import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.core.history.JobTracker
 import io.github.madtreasures.slicy.printerlink.AmsUnit
 import io.github.madtreasures.slicy.printerlink.FilamentTray
@@ -105,7 +106,7 @@ data class DashboardModel(
 /** "0500-4003": the way the printers and Bambu Lab's documentation write error codes. */
 internal fun errorCode(value: Long): String = "%08X".format(value and 0xFFFFFFFFL).chunked(4).joinToString("-")
 
-fun dashboardModel(state: PrintersState): DashboardModel {
+fun dashboardModel(state: PrintersState, matchedOutcome: JobOutcome? = null): DashboardModel {
     if (!state.loaded) return DashboardModel(DashboardPhase.LOADING)
     val printer = state.active ?: return DashboardModel(DashboardPhase.NO_PRINTER)
     val status = state.status
@@ -191,7 +192,13 @@ fun dashboardModel(state: PrintersState): DashboardModel {
         amsUnits = status.amsUnits,
         externalSpools = status.externalSpools,
         rackSpools = status.rackSpools,
-        cancelled = phase == DashboardPhase.FAILED && JobTracker.reportsCancel(status),
+        // The matched record can distinguish a terminal failure from an old cancellation
+        // message, even after print_error has disappeared from the current status.
+        cancelled = phase == DashboardPhase.FAILED && when (matchedOutcome) {
+            JobOutcome.FAILED -> false
+            JobOutcome.CANCELLED -> true
+            else -> JobTracker.reportsCancel(status)
+        },
     )
 }
 

@@ -118,6 +118,14 @@ data class JobRecord(
     val snapshotBytes: Long = 0,
     /** Size at write time of each other plate's snapshot, by 1-based plate number. */
     val otherSnapshotBytes: Map<Int, Long> = emptyMap(),
+    /** A terminal print_error takes precedence over a later cancellation echo. */
+    val failureCode: Long = 0,
+    /** Cancellation messages already present during printing, one bit per known HMS code. */
+    val busyCancelMessages: Int = 0,
+    /** A cancellation still in print_error from the start of preparation. */
+    val preparationCancel: Long = 0,
+    /** Unknown solely because the estimate elapsed, without a report of the job's end. */
+    val expired: Boolean = false,
 ) {
     /** The name of the job as the printer reports it ("subtask_name"): the file name without its ending. */
     val printerJobName: String get() = fileName.removeSuffix(PRINT_FILE_ENDING)
@@ -175,6 +183,10 @@ data class JobRecord(
             "stop_requested_at" to JsonPrimitive(stopRequestedAt),
             "id_seen" to JsonPrimitive(idSeen),
             "cancel_seen" to JsonPrimitive(cancelSeen),
+            "failure_code" to JsonPrimitive(failureCode),
+            "busy_cancel_messages" to JsonPrimitive(busyCancelMessages),
+            "preparation_cancel" to JsonPrimitive(preparationCancel),
+            "expired" to JsonPrimitive(expired),
             "snapshot_bytes" to JsonPrimitive(snapshotBytes),
             "other_snapshot_bytes" to buildJsonObject {
                 for ((plate, bytes) in otherSnapshotBytes) put(plate.toString(), bytes)
@@ -240,6 +252,10 @@ data class JobRecord(
                 stopRequestedAt = o.long("stop_requested_at")?.coerceAtLeast(0) ?: 0,
                 idSeen = o.flag("id_seen"),
                 cancelSeen = o.flag("cancel_seen"),
+                failureCode = o.long("failure_code") ?: 0,
+                busyCancelMessages = o.int("busy_cancel_messages") ?: 0,
+                preparationCancel = o.long("preparation_cancel") ?: 0,
+                expired = o.flag("expired"),
                 snapshotBytes = o.long("snapshot_bytes")?.coerceAtLeast(0) ?: 0,
                 otherSnapshotBytes = buildMap {
                     val sizes = o["other_snapshot_bytes"] as? JsonObject ?: return@buildMap

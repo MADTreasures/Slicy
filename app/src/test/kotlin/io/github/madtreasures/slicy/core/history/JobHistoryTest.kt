@@ -271,6 +271,98 @@ class JobHistoryTest {
     }
 
     @Test
+    fun thePrinterKeepsItsPausedJobOpenByIdBeyondTheEstimateAndCanFinishIt() {
+        val history = history()
+        history.send("Langzeit", jobId = "77")
+        history.report("RUNNING", "Langzeit", id = "77")
+        history.report("PAUSE", "Langzeit", id = "77")
+        val until = JobTracker.plausibleUntil(history.settled().jobs.single().record)
+        // A filament change takes the whole weekend. Other printers still report in the meantime.
+        clock.set(until + 1)
+        history.report("IDLE", "", serial = otherPrinter.serial)
+        assertEquals(JobOutcome.PRINTING, history.settled().outcomeOf("Langzeit"))
+        history.report("PAUSE", "Langzeit", after = 2 * JobTracker.SLACK_MS, id = "77")
+        assertEquals(JobOutcome.PRINTING, history.settled().outcomeOf("Langzeit"))
+        history.report("FINISH", "Langzeit", id = "77")
+        val done = history.settled().jobs.single().record
+        assertEquals(JobOutcome.FINISHED, done.outcome)
+        assertEquals(clock.get(), done.outcomeAt)
+        assertTrue(!done.expired)
+    }
+
+    @Test
+    fun anEndReportedByIdJustPastTheDeadlineCountsBeforeExpiringTheJob() {
+        val history = history()
+        history.send("Halter", jobId = "77")
+        history.report("RUNNING", "Halter", id = "0")
+        val until = JobTracker.plausibleUntil(history.settled().jobs.single().record)
+        clock.set(until + 1)
+        history.report("FINISH", "Halter", after = 0, id = "77")
+        assertEquals(JobOutcome.FINISHED, history.settled().outcomeOf("Halter"))
+    }
+
+    @Test
+    fun aBriefDisconnectDoesNotLoseTheEndOfALongPause() {
+        val history = history()
+        history.send("Halter", jobId = "77")
+        history.report("PAUSE", "Halter", id = "77")
+        clock.set(JobTracker.plausibleUntil(history.settled().jobs.single().record) + 1)
+        history.onLinkLost(serial)
+        history.report("IDLE", "", serial = otherPrinter.serial, after = JobTracker.GRACE_MS - 1)
+        assertEquals(JobOutcome.PRINTING, history.settled().outcomeOf("Halter"))
+        history.report("FINISH", "Halter", after = 0, id = "77")
+        assertEquals(JobOutcome.FINISHED, history.settled().outcomeOf("Halter"))
+    }
+
+    @Test
+    fun aLostPrinterExpiresAfterGraceAndCanConfirmItsJobAgainAfterRestart() {
+        val history = history()
+        history.send("Halter", jobId = "77")
+        history.report("PAUSE", "Halter", id = "77")
+        clock.set(JobTracker.plausibleUntil(history.settled().jobs.single().record) + 1)
+        history.onLinkLost(serial)
+        // Further disconnection notices without an intervening report do not restart the grace period.
+        clock.addAndGet(JobTracker.GRACE_MS)
+        history.onLinkLost(serial)
+        history.report("IDLE", "", serial = otherPrinter.serial, after = 1)
+        val stale = history.settled().jobs.single().record
+        assertEquals(JobOutcome.UNKNOWN, stale.outcome)
+        assertTrue(stale.expired)
+        val later = history()
+        assertEquals(stale, later.settled().jobs.single().record)
+        later.report("PAUSE", "Halter", after = JobTracker.SLACK_MS, id = "77")
+        val resumed = later.settled().jobs.single().record
+        assertEquals(JobOutcome.PRINTING, resumed.outcome)
+        assertTrue(!resumed.expired)
+        later.report("FINISH", "Halter", id = "77")
+        assertEquals(JobOutcome.FINISHED, later.settled().outcomeOf("Halter"))
+    }
+
+    @Test
+    fun theTimerExpiresAnotherPrinterAndStopsWhenOnlyTheConfirmedJobRemains() {
+        val watch = AtomicBoolean(false)
+        val wake = CountDownLatch(1)
+        val history = JobHistory(root) {
+            if (watch.get()) wake.countDown()
+            clock.get()
+        }
+        history.send("Pause", jobId = "77")
+        clock.addAndGet(10_000)
+        history.send("Kurz", to = otherPrinter)
+        val until = JobTracker.plausibleUntil(history.settled().jobs.first().record)
+        // Only the second job needs a timer. The first is already beyond its estimate.
+        clock.set(until - 100)
+        history.report("PAUSE", "Pause", after = 0, id = "77")
+        assertEquals(JobOutcome.PRINTING, history.settled().outcomeOf("Pause"))
+        clock.set(until + 1)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (history.state.value.outcomeOf("Kurz") != JobOutcome.UNKNOWN && System.nanoTime() < deadline) Thread.sleep(50)
+        assertEquals(listOf("Kurz" to JobOutcome.UNKNOWN, "Pause" to JobOutcome.PRINTING), history.settled().outcomes())
+        watch.set(true)
+        assertTrue("no periodic wake for a job confirmed by ID", !wake.await(1500, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
     fun anOpenJobBecomesUnknownInTimeWithoutAnyReport() {
         val history = history()
         history.send("Kurz", hours = 1)
