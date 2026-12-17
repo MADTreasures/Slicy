@@ -1,0 +1,29 @@
+<resources>
+    <!-- Painting an object -->
+    <string name="paint_entry">Paint</string>
+    <string name="paint_color">Colour</string>
+    <string name="paint_support">Supports</string>
+    <string name="paint_seam">Seam</string>
+    <string name="paint_color_info">Colour painting needs at least two filaments in your project. Add another filament and choose its colour under Filaments. Painting affects every copy of the object, even on other plates.</string>
+    <string name="paint_help_info">Paint with one finger. The brush touches the model just above your fingertip. Tap for a dot or drag for a stroke. Changes apply to all copies of the object.\n\nPinch to zoom, twist to turn, or drag with two fingers to move the view. To see the underside, place two fingers side by side and drag up or down. To move the view vertically, place one finger above the other.\n\nCircle paints surfaces facing you. Sphere also reaches the back of thin walls. Triangle paints one mesh triangle at a time.</string>
+    <string name="paint_support_info">Green marks where you want supports, red where you want to block them. Enable supports for the green marks to take effect.</string>
+    <string name="paint_seam_info">Cyan marks where you prefer the seam, orange where you want to avoid it. The seam position setting also affects where the seam lands.</string>
+    <string name="paint_done">Done</string>
+    <string name="paint_undo">Undo</string>
+    <string name="paint_redo">Redo</string>
+    <string name="paint_circle">Circle</string>
+    <string name="paint_sphere">Sphere</string>
+    <string name="paint_triangle">Triangle</string>
+    <string name="paint_radius">Radius</string>
+    <string name="paint_radius_value">%1$s mm</string>
+    <string name="paint_filament">Paint with filament %1$d</string>
+    <string name="paint_enforce">Enforce</string>
+    <string name="paint_block">Block</string>
+    <string name="paint_erase">Erase</string>
+    <string name="paint_clear">Clear marks</string>
+    <string name="paint_clear_title">Clear all marks of this kind?</string>
+    <string name="paint_clear_info">This also clears earlier marks of this kind on every copy of this object. Tap Undo to restore them.</string>
+    <string name="paint_discard">Discard</string>
+    <string name="paint_discard_title">Discard your changes?</string>
+    <string name="paint_discard_info">You lose only the changes made since you opened this tool. Earlier marks are kept.</string>
+</resources>

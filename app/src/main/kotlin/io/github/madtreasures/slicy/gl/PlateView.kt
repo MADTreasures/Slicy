@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import io.github.madtreasures.slicy.core.ObjectMesh
 import io.github.madtreasures.slicy.engine.Bed
+import io.github.madtreasures.slicy.engine.Ray as PaintRay
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -16,6 +17,7 @@ import kotlin.math.hypot
 class CameraMemory {
     var camera: Camera? = null
     var bed: Bed? = null
+    internal var painting = false
 }
 
 /**
@@ -85,6 +87,18 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
     internal val shownOutlines: Map<Long, FloatArray> get() = renderer.outlines
     private var camera: Camera = memory.camera ?: Camera.fit(0f, 0f, 350f, 320f, 1f)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    internal val shownCamera: Camera get() = camera
+    private var fitOnLayout = false
+    private val paintGesture = PaintGesture(resources.displayMetrics.density) { samples, start, end ->
+        onPaint?.invoke(samples, start, end)
+    }
+
+    /** Ordered paint samples, and whether this batch begins or ends the stroke. */
+    var onPaint: ((List<PaintRay>, Boolean, Boolean) -> Unit)? = null
+        set(value) {
+            if (value == null) paintGesture.cancel()
+            field = value
+        }
 
     /** A tap on a copy of an object (or -1, 0 for a tap beside all objects). */
     var onSelect: ((objectIndex: Int, instanceIndex: Int) -> Unit)? = null
@@ -127,6 +141,19 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
 
     fun setInput(newInput: RenderInput) {
         val sceneChanged = newInput.scene !== input.scene
+        val painting = newInput.paint != null
+        val subjectChanged = painting && input.paint != null &&
+            (input.selectedObject != newInput.selectedObject || input.selectedInstance != newInput.selectedInstance)
+        if (input.paint?.session?.kind != newInput.paint?.session?.kind || subjectChanged ||
+            input.scene.currentPlate != newInput.scene.currentPlate
+        ) {
+            paintGesture.cancel()
+            if (painting || input.paint != null) {
+                gesture = Gesture.IGNORE
+                pendingDrag = null
+                renderer.drag = null
+            }
+        }
         if (newInput.scene.currentPlate != input.scene.currentPlate) {
             // A pointer that went down on the previous plate must not drag a copy here.
             gesture = Gesture.IGNORE
@@ -140,9 +167,9 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
             renderer.drag = null
         }
         val bed = newInput.scene.bed
-        if (memory.bed != bed) {
+        if (memory.bed != bed || memory.painting != painting || subjectChanged) {
             memory.bed = bed
-            if (width > 0 && height > 0) resetView()
+            if (width > 0 && height > 0) resetView() else fitOnLayout = true
         }
         prepareOutline()
         requestRender()
@@ -194,7 +221,13 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
         prepareOutline()
     }
 
+    override fun onPause() {
+        paintGesture.cancel()
+        super.onPause()
+    }
+
     override fun onDetachedFromWindow() {
+        paintGesture.cancel()
         // what is waiting or running for this view is no longer wanted
         outlineSerial++
         outlineInWork = NO_MESH
@@ -231,23 +264,40 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
         return twin
     }
 
-    /** Shows the whole plate again. */
+    /** Shows the whole plate, or the selected copy when painting. */
     fun resetView() {
+        paintGesture.cancel()
+        fitOnLayout = false
         val bed = input.scene.bed
         val aspect = if (height > 0) width.toFloat() / height.toFloat() else 1f
+        if (input.paint != null) {
+            val copy = input.visibleCopies.getOrNull(input.selectedObject)?.firstOrNull { it.index == input.selectedInstance }
+            if (copy != null) {
+                // Leave room for the fingertip below the bottom of the object, also in landscape.
+                val margin = PAINT_OFFSET_DP * resources.displayMetrics.density
+                val fill = (1f - 2f * margin / height.coerceAtLeast(1)).coerceIn(0.25f, 0.68f)
+                val low = floatArrayOf(copy.min.x.toFloat(), copy.min.y.toFloat(), copy.min.z.toFloat())
+                val high = floatArrayOf(copy.max.x.toFloat(), copy.max.y.toFloat(), copy.max.z.toFloat())
+                val view = Camera.frame(low, high, aspect, fill, yaw = 20f, slope = 38f)
+                setCamera(view.pivotAt((low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2))
+                return
+            }
+        }
         setCamera(Camera.fit(bed.min.x.toFloat(), bed.min.y.toFloat(), bed.max.x.toFloat(), bed.max.y.toFloat(), aspect))
     }
 
     private fun setCamera(value: Camera) {
         camera = value
         memory.camera = value
+        memory.painting = input.paint != null
         renderer.camera = value
         requestRender()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0 && memory.camera == null) {
+        paintGesture.cancel()
+        if (w > 0 && h > 0 && (memory.camera == null || fitOnLayout)) {
             memory.bed = input.scene.bed
             resetView()
         }
@@ -279,6 +329,11 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (input.paint != null) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+            paintGesture.touch(event, camera, width, height)?.let { setCamera(it) }
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)

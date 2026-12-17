@@ -160,6 +160,9 @@ class UiState : ViewModel() {
     /** From where the plate is looked at. Kept here, so that a visit to another part of the app does not turn it back. */
     val plateCamera = CameraMemory()
 
+    /** Keep the close-up across rotation without changing the view of the whole plate. */
+    var paintCamera = CameraMemory()
+
     /** A file came from another app: it goes onto the plate, so the plate is what the user gets to see. */
     fun showFiles() {
         heroFullScreen = false
@@ -185,7 +188,11 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     val showPreview = ui.previewWanted && state.slice != null
     val previewOpen = screen == null && tab == Tab.FILES && showPreview && state.status == EngineStatus.READY
     val heroFullScreen = screen == null && tab == Tab.PRINTER && ui.heroFullScreen
-    val barVisible = screen == null && !previewOpen && !heroFullScreen
+    val painting = state.paint != null
+    val barVisible = screen == null && !previewOpen && !heroFullScreen && !painting
+    LaunchedEffect(painting) {
+        if (!painting) ui.paintCamera = CameraMemory()
+    }
 
     val profileSwitch: @Composable () -> Unit = {
         ProfileSwitchRow(state, printerState, onSwitch = { target ->
@@ -243,7 +250,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
 
     // Back leads out of what is open, then to the printer's page, and from there out of the app.
     val objectSelected = screen == null && tab == Tab.FILES && state.selectedObject >= 0
-    BackHandler(enabled = screen != null || heroFullScreen || previewOpen || objectSelected || tab != Tab.PRINTER) {
+    BackHandler(enabled = !painting && (screen != null || heroFullScreen || previewOpen || objectSelected || tab != Tab.PRINTER)) {
         when {
             screen != null -> navigator.back()
             heroFullScreen -> ui.heroFullScreen = false
@@ -261,7 +268,11 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
             // them; the bars at the top and the bottom are left to the parts that stand there.
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
     ) {
-        if (screen == null) {
+        // A native paint session belongs to this object until it is applied or discarded.
+        // Keep its controls reachable even if another app delivers a file in the meantime.
+        if (painting) {
+            PaintScreen(state, engine, ui.paintCamera)
+        } else if (screen == null) {
             Column(Modifier.fillMaxSize()) {
                 Box(
                     Modifier

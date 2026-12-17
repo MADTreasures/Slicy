@@ -67,6 +67,7 @@ import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.SliceOutcome
 import io.github.madtreasures.slicy.engine.Catalog
 import io.github.madtreasures.slicy.engine.ProjectFilament
+import io.github.madtreasures.slicy.engine.Ray
 import io.github.madtreasures.slicy.engine.SceneObject
 import io.github.madtreasures.slicy.engine.SliceResult
 import io.github.madtreasures.slicy.gl.CameraMemory
@@ -76,12 +77,12 @@ import io.github.madtreasures.slicy.gl.RenderInput
 import kotlin.math.roundToInt
 
 /** Lets the screen around the 3D view talk to it. */
-private class PlateHandle {
+internal class PlateHandle {
     var view: PlateView? = null
 }
 
 @Composable
-private fun PlateCanvas(
+internal fun PlateCanvas(
     input: RenderInput,
     memory: CameraMemory,
     handle: PlateHandle,
@@ -89,6 +90,7 @@ private fun PlateCanvas(
     onMove: (Int, Int, Double, Double) -> Unit,
     onFailure: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onPaint: ((List<Ray>, Boolean, Boolean) -> Unit)? = null,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     AndroidView(
@@ -97,6 +99,7 @@ private fun PlateCanvas(
         update = { view ->
             view.onSelect = onSelect
             view.onMove = onMove
+            view.onPaint = onPaint
             view.onFailure = onFailure
             view.setInput(input)
         },
@@ -243,7 +246,7 @@ fun WorkspaceScreen(
                         canSave = outcome.result.size > 0,
                         canSend = state.slices.values.any { it.result.size > 0 && it.result.printable },
                     )
-                    selected != null -> ObjectPanel(selected, state, engine)
+                    selected != null -> ObjectPanel(selected, state, engine) { onOpen(Screen.Filaments) }
                     else -> SetupPanel(state, engine, onShowPreview, onOpen)
                 }
             },
@@ -268,7 +271,7 @@ private val PANEL_MAX = 400.dp
  * a part of the width and all of the height. What does not fit, the panel scrolls.
  */
 @Composable
-private fun PlateAndPanel(
+internal fun PlateAndPanel(
     beside: Boolean,
     bar: @Composable () -> Unit,
     plate: @Composable BoxScope.() -> Unit,
@@ -555,7 +558,7 @@ private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineReposi
 }
 
 @Composable
-private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepository) {
+private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepository, onFilaments: () -> Unit) {
     var askCopies by remember { mutableStateOf(false) }
     var askScale by remember { mutableStateOf(false) }
     var askMove by remember { mutableStateOf(false) }
@@ -612,6 +615,7 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            PaintEntry(state, engine, onFilaments)
             Chip(stringResource(R.string.plate_move), onClick = { askMove = true }, enabled = enabled)
             Chip(stringResource(R.string.object_lay_flat), onClick = { engine.autoOrient(index) }, enabled = enabled)
             for ((axis, name) in listOf(0 to "X", 1 to "Y", 2 to "Z")) {

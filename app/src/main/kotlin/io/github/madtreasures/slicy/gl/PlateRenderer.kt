@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.gl
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import io.github.madtreasures.slicy.core.ObjectMesh
+import io.github.madtreasures.slicy.core.Painting
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.ToolpathData
 import javax.microedition.khronos.egl.EGLConfig
@@ -31,15 +32,24 @@ class RenderInput(
     val dark: Boolean = true,
     /** ARGB colour of the screen around the view, which the view starts from */
     val background: Int = Palette.BACKGROUND,
+    /** The open painting session, including strokes not yet applied to the object. */
+    val paint: Painting? = null,
 ) {
     // Plate coordinates overlap. Drawing, shadows, selection and picking must all see
     // exactly the same copies, keeping the engine's original object and instance indices.
-    internal val visibleCopies = scene.objects.map { obj ->
-        if (scene.plates.size <= 1) obj.instances else obj.instances.filter { it.plate == scene.currentPlate }
+    // The engine's painting rays test just the active copy. Keep other geometry out of its way.
+    internal val visibleCopies = scene.objects.mapIndexed { index, obj ->
+        when {
+            paint != null && paint.session.objectIndex != index -> emptyList()
+            paint != null -> obj.instances.filter { it.plate == scene.currentPlate && it.index == paint.instanceIndex }
+            scene.plates.size <= 1 -> obj.instances
+            else -> obj.instances.filter { it.plate == scene.currentPlate }
+        }
     }
-    internal val visibleMeshes = if (scene.plates.size <= 1) meshes else meshes.filterIndexed { index, _ ->
+    internal val visibleMeshes = if (paint == null && scene.plates.size <= 1) meshes else meshes.filterIndexed { index, _ ->
         !visibleCopies.getOrNull(index).isNullOrEmpty()
     }
+    internal val visibleTower = if (paint == null) scene.wipeTower else null
 }
 
 /** An object that follows the finger, before the engine knows about its new place. */
@@ -80,6 +90,15 @@ class PlateRenderer : GLSurfaceView.Renderer {
     /** How many outlines OpenGL holds (for the tests; on the GL thread). */
     internal val outlinesHeld: Int get() = outlineSets.size
 
+    /** Upload counters and visible paint for the GL rig, read on the GL thread. */
+    internal var meshUploads = 0
+        private set
+    internal var paintUploads = 0
+        private set
+    internal val paintChunksHeld: Int get() = paintRenderer.chunksHeld
+    internal var paintCursorVisible = false
+        private set
+
     private var width = 1
     private var height = 1
     private var failed = false
@@ -87,6 +106,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
     private var stage: Stage? = null
     private var meshProgram: Program? = null
     private var pathProgram: Program? = null
+    private var paintRenderer = PaintRenderer()
     private var cube: Corners? = null
     private var cubeEdges: LineSet? = null
     private val bodies = HashMap<Long, Body>()
@@ -104,6 +124,8 @@ class PlateRenderer : GLSurfaceView.Renderer {
         stage = null
         meshProgram = null
         pathProgram = null
+        paintRenderer = PaintRenderer()
+        paintCursorVisible = false
         cube = null
         cubeEdges = null
         bodies.clear()
@@ -159,19 +181,26 @@ class PlateRenderer : GLSurfaceView.Renderer {
         stage.look(camera, width, height, density)
         syncMeshes(input.visibleMeshes, outlines)
         syncPaths(input)
+        paintUploads += paintRenderer.sync(input)
+        paintCursorVisible = false
 
         val bed = input.scene.bed
         val middle = stage.project(bed.center.x.toFloat(), bed.center.y.toFloat(), 0f)
         stage.backdrop(middle[0] * 0.5f, middle[1] * 0.5f, 1f, Palette.BLUE, 0.10f, Palette.PURPLE, 0.10f)
-        stage.plate(bed)
-        stage.marks()
+        // The underside must be reachable when painting support and seam marks.
+        val showPlate = input.paint == null || stage.eye[2] > 0f
+        if (showPlate) {
+            stage.plate(bed)
+            stage.marks()
+        }
         if (input.preview) {
             drawPaths(stage, input)
         } else {
-            drawShadows(stage, input)
+            if (showPlate) drawShadows(stage, input)
             drawObjects(stage, input)
             drawSelection(stage, input)
-            drawTower(stage, input)
+            if (showPlate) drawTower(stage, input)
+            paintCursorVisible = paintRenderer.drawCursor(stage, input)
         }
     }
 
@@ -252,6 +281,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
                     program.rgba("u_color", argb)
                     body.draw(data.partFirstIndex(part), data.partIndexCount(part))
                 }
+                paintRenderer.draw(mesh.id, program, input.filamentColors)
             }
             if (selected && hasStencil) GLES30.glDisable(GLES30.GL_STENCIL_TEST)
         }
@@ -299,7 +329,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
 
     /** The place that the prime tower of a print with several filaments will take. */
     private fun drawTower(stage: Stage, input: RenderInput) {
-        val tower = input.scene.wipeTower ?: return
+        val tower = input.visibleTower ?: return
         val program = meshProgram ?: return
         val box = Mat4.box(
             tower.x.toFloat(),
@@ -383,7 +413,10 @@ class PlateRenderer : GLSurfaceView.Renderer {
             }
         }
         for (mesh in meshes) {
-            if (!bodies.containsKey(mesh.id)) bodies[mesh.id] = Body(mesh.data.positions, mesh.data.indices)
+            if (!bodies.containsKey(mesh.id)) {
+                bodies[mesh.id] = Body(mesh.data.positions, mesh.data.indices)
+                meshUploads++
+            }
         }
     }
 

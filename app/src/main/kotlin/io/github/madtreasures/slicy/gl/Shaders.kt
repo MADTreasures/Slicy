@@ -609,6 +609,7 @@ void main() {
         Triple("spot", SPOT_VERTEX, SPOT_FRAGMENT),
         Triple("flat", FLAT_VERTEX, FLAT_FRAGMENT),
         Triple("glow", LIGHT_VERTEX, GLOW_FRAGMENT),
+        Triple("paintCursor", LIGHT_VERTEX, PaintRenderer.CURSOR_FRAGMENT),
         Triple("edge", LIGHT_VERTEX, EDGE_FRAGMENT),
         Triple("streak", LIGHT_VERTEX, STREAK_FRAGMENT),
         Triple("path", PATH_VERTEX, PATH_FRAGMENT),

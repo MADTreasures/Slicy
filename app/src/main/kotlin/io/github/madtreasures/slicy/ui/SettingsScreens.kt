@@ -407,7 +407,7 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
                 icon = SlicyIcons.Add,
             )
             if (filaments.size > 1) {
-                TextButton(onClick = { engine.setFilaments(choices.dropLast(1)) }) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
+                TextButton(onClick = { engine.removeFilament(choices.size) }) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
             }
         }
 

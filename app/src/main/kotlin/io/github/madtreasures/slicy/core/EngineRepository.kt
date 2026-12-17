@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.core
 import android.app.Application
 import android.net.Uri
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.engine.Brush
 import io.github.madtreasures.slicy.engine.Catalog
 import io.github.madtreasures.slicy.engine.EngineException
 import io.github.madtreasures.slicy.engine.EngineSession
@@ -10,8 +11,11 @@ import io.github.madtreasures.slicy.engine.FilamentChoice
 import io.github.madtreasures.slicy.engine.ImportInfo
 import io.github.madtreasures.slicy.engine.ImportOptions
 import io.github.madtreasures.slicy.engine.MeshData
+import io.github.madtreasures.slicy.engine.PaintKind
+import io.github.madtreasures.slicy.engine.PaintKinds
 import io.github.madtreasures.slicy.engine.PrinterModel
 import io.github.madtreasures.slicy.engine.ProgressListener
+import io.github.madtreasures.slicy.engine.Ray
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.SettingInfo
 import io.github.madtreasures.slicy.engine.SettingsLayout
@@ -42,8 +46,8 @@ enum class BusyKind { STARTING, OPENING, IMPORTING, ARRANGING, SLICING, WORKING 
 /** A running task of the engine. [percent] is -1 while unknown. */
 data class Busy(val kind: BusyKind, val percent: Int = -1, val message: String = "", val cancelling: Boolean = false)
 
-/** The triangles of an object on the plate. [id] changes whenever the geometry or its colours change. */
-class ObjectMesh(val id: Long, val data: MeshData)
+/** The triangles of an object. [id] changes whenever the geometry, colours or marks change. */
+class ObjectMesh(val id: Long, val data: MeshData, val marks: PaintSurface? = null)
 
 /** A sliced plate: the print file and what the engine says about it. */
 class SliceOutcome(
@@ -96,6 +100,7 @@ data class EngineState(
     val slices: Map<Int, SliceOutcome> = emptyMap(),
     /** Copies that did not fit when increasing the number on this plate. */
     val pendingCopies: Int = 0,
+    val paint: Painting? = null,
 )
 
 /**
@@ -111,6 +116,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     val notices: Flow<Notice> = noticeChannel.receiveAsFlow()
 
     private val incoming = ArrayDeque<Uri>()
+    private val paintQueue = PaintQueue()
+    private var finishAfterEdits: Boolean? = null
     private val meshIds = AtomicLong()
     private var sliceSerial = 0L
     private var overflowObject = -1
@@ -204,10 +211,28 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 } catch (e: Throwable) {
                     MeshData(FloatArray(0), IntArray(0), IntArray(0)) // too large to show; it can still be sliced
                 },
+                objectMarks(index, scene.objects[index].paint),
             )
         }
         val catalog = catalog()
         return Snapshot(scene, meshes, catalog, if (persist) readSelections(catalog) else null, failure)
+    }
+
+    /** Colors already live in objectMesh(). Load just the additional overlays, once per mesh. */
+    private fun EngineSession.objectMarks(index: Int, paint: PaintKinds): PaintSurface? {
+        val kind = when {
+            paint.support && paint.seam -> null
+            paint.support -> PaintKind.SUPPORT
+            paint.seam -> PaintKind.SEAM
+            else -> return null
+        }
+        return try {
+            PaintSurface().updated(objectPaint(index, kind), includeColors = false)
+        } catch (e: EngineException) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
     }
 
     /** Reads back what is selected in the engine, so that exactly this can be restored at the next start. */
@@ -245,6 +270,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 slice = slices[snapshot.scene.currentPlate],
                 slices = slices,
                 pendingCopies = 0,
+                paint = null,
                 projectName = if (snapshot.scene.isEmpty) "" else old.projectName,
                 settingsVersion = old.settingsVersion + 1,
             ).selectCopy(if (snapshot.scene.currentPlate == old.scene.currentPlate) old.selectedObject else -1, old.selectedInstance)
@@ -319,9 +345,10 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     }
 
     /** Starts a task unless another one is running. Returns false if it was not started. */
-    private fun task(kind: BusyKind, block: suspend () -> Unit): Boolean {
+    private fun task(kind: BusyKind, finishingPaint: Boolean = false, block: suspend () -> Unit): Boolean {
         val current = mutableState.value
         if (current.status != EngineStatus.READY || current.busy != null) return false
+        if (current.paint != null && !finishingPaint) return false
         mutableState.update { it.copy(busy = Busy(kind)) }
         scope.launch {
             try {
@@ -392,7 +419,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
 
     private fun pump() {
         val current = mutableState.value
-        if (current.status != EngineStatus.READY || current.busy != null || current.pendingImport != null) return
+        if (current.status != EngineStatus.READY || current.busy != null || current.pendingImport != null || current.paint != null) return
         val uri = incoming.removeFirstOrNull() ?: return
         task(BusyKind.OPENING) { openOne(uri) }
     }
@@ -463,7 +490,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     // --- plate ----------------------------------------------------------------------------------
 
     fun select(objectIndex: Int, instanceIndex: Int = 0) {
-        mutableState.update { it.selectCopy(objectIndex, instanceIndex).copy(pendingCopies = 0) }
+        mutableState.update { if (it.paint == null) it.selectCopy(objectIndex, instanceIndex).copy(pendingCopies = 0) else it }
     }
 
     fun addPlate() {
@@ -597,7 +624,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     }
 
     fun autoOrient(index: Int) {
-        task(BusyKind.ARRANGING) { change { autoOrient(index) } }
+        task(BusyKind.ARRANGING) { change(reload = { it == index }) { autoOrient(index) } }
     }
 
     /** Sets the size of all copies on this plate relative to the size in the file. */
@@ -638,6 +665,123 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         task(BusyKind.WORKING) { change(reload = { it == index }) { setObjectFilament(index, -1, filament) } }
     }
 
+    // --- painting -------------------------------------------------------------------------------
+
+    fun beginPainting(kind: PaintKind) {
+        val before = mutableState.value
+        val index = before.selectedObject
+        val obj = before.scene.objects.getOrNull(index) ?: return
+        if (before.pendingImport != null || obj.instances.none { it.index == before.selectedInstance && it.plate == before.scene.currentPlate }) return
+        if (kind == PaintKind.COLOR && before.catalog.projectFilaments.size < 2) return
+        task(BusyKind.WORKING) {
+            val (paint, mesh, scene) = SlicerEngine.run {
+                try {
+                    val session = beginPainting(index, kind)
+                    val surface = PaintSurface().updated(paintDisplay())
+                    val active = Painting(session, before.selectedInstance, session.initialBrush(obj.filament), surface)
+                    // A color session supplies its own overlay. Ask for the plain mesh underneath it.
+                    Triple(active, ObjectMesh(meshIds.incrementAndGet(), objectMesh(index)), scene())
+                } catch (e: Throwable) {
+                    endPainting(false)
+                    throw e
+                }
+            }
+            mutableState.update {
+                it.copy(
+                    paint = paint,
+                    scene = scene,
+                    meshes = it.meshes.toMutableList().also { list -> list[index] = mesh },
+                    selectedObject = index,
+                    selectedInstance = paint.instanceIndex,
+                    pendingCopies = 0,
+                )
+            }
+        }
+    }
+
+    fun paintBrush(brush: Brush) {
+        mutableState.update { state ->
+            val active = state.paint ?: return@update state
+            if (state.busy != null || finishAfterEdits != null || brush.state !in 0..active.session.maxState) return@update state
+            if (!brush.radius.isFinite()) return@update state
+            val radius = brush.radius.coerceIn(active.session.radiusMin, active.session.radiusMax)
+            state.copy(paint = active.copy(brush = brush.copy(radius = radius)))
+        }
+    }
+
+    fun paintSamples(rays: List<Ray>, start: Boolean, end: Boolean) {
+        val active = mutableState.value.paint ?: return
+        if (rays.isEmpty() && !start && !end) return
+        enqueuePaint(PaintEdit.Samples(rays.toList(), active.brush, start, end))
+    }
+
+    fun paintUndo() = enqueuePaint(PaintEdit.Undo)
+
+    fun paintRedo() = enqueuePaint(PaintEdit.Redo)
+
+    fun paintClear() = enqueuePaint(PaintEdit.Clear)
+
+    private fun enqueuePaint(edit: PaintEdit) {
+        val current = mutableState.value
+        val active = current.paint ?: return
+        if (current.busy != null || finishAfterEdits != null) return
+        paintQueue.add(edit)
+        if (active.pending) return
+        mutableState.update { it.copy(paint = active.copy(pending = true)) }
+        scope.launch {
+            while (paintQueue.hasEdits()) {
+                val before = mutableState.value.paint ?: break
+                val result = try {
+                    SlicerEngine.run { editPainting(before, paintQueue.take()) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    report(e)
+                    // End a failed stroke without losing earlier work. Leave the editor only
+                    // when even the native session or its display can no longer be recovered.
+                    runCatching {
+                        val up = PaintEdit.Samples(emptyList(), before.brush, start = false, end = true)
+                        SlicerEngine.run { editPainting(before, up) }
+                    }.getOrElse {
+                        paintQueue.clear()
+                        finishAfterEdits = false
+                        before.copy(cursor = null)
+                    }
+                }
+                mutableState.update { state ->
+                    // The slider or swatch may already have changed while this batch was running.
+                    state.copy(paint = result.copy(brush = state.paint?.brush ?: result.brush, pending = paintQueue.hasEdits()))
+                }
+            }
+            finishAfterEdits?.let { apply ->
+                finishAfterEdits = null
+                endPainting(apply)
+            }
+        }
+    }
+
+    fun endPainting(apply: Boolean) {
+        val state = mutableState.value
+        val active = state.paint ?: return
+        if (state.busy != null || finishAfterEdits != null) return
+        if (active.pending) {
+            // Finish after all samples already sent, including an up event with no new ray.
+            finishAfterEdits = apply
+            return
+        }
+        task(BusyKind.WORKING, finishingPaint = true) {
+            val changed = SlicerEngine.run { endPainting(apply && active.session.modified) }
+            val index = active.session.objectIndex
+            if (changed) {
+                change(reload = { it == index }) {}
+            } else {
+                // Cancel and a completely undone session do not touch the print archive or preview.
+                val snapshot = SlicerEngine.run { takeSnapshot(state.meshes, { it == index }, persist = false, failure = null) }
+                this@EngineRepository.apply(snapshot, state.slices)
+            }
+        }
+    }
+
     // --- presets --------------------------------------------------------------------------------
 
     private fun configure(block: EngineSession.() -> Unit) {
@@ -675,7 +819,21 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
 
     fun setFilaments(filaments: List<FilamentChoice>) {
         if (filaments.isEmpty()) return
-        configure { setFilaments(filaments.take(MAX_FILAMENTS)) }
+        configure { replaceFilaments(filaments) }
+    }
+
+    /** The engine also removes that color from the painted regions and renumbers later ones. */
+    fun removeFilament(filament: Int) = configure { removeFilament(filament, 0) }
+
+    private fun EngineSession.replaceFilaments(choices: List<FilamentChoice>) {
+        val selected = choices.take(MAX_FILAMENTS)
+        val current = catalog().projectFilaments.size
+        if (current > selected.size && mutableState.value.scene.objects.any { it.paint.color }) {
+            // A shorter list by itself would leave paint referring to the old numbers. Remove
+            // from the end, without changing the indices of the filaments being kept.
+            for (index in current downTo selected.size + 1) removeFilament(index, 0)
+        }
+        setFilaments(selected)
     }
 
     /** Takes over the nozzle size, the kinds of hotend and the filaments of a printer in one step. */
@@ -696,7 +854,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
             setNozzleVolumeType(extruder, type)
             hotends.remember(catalog(), extruder, kind = type)
         }
-        if (!filaments.isNullOrEmpty()) attempt { setFilaments(filaments.take(MAX_FILAMENTS)) }
+        if (!filaments.isNullOrEmpty()) attempt { replaceFilaments(filaments) }
         failure?.let { throw it }
     }
 
@@ -719,7 +877,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
 
     /** @return null if the value was accepted, otherwise the reason why not */
     suspend fun setSetting(scope: String, key: String, value: String): String? =
-        try {
+        if (mutableState.value.paint != null || mutableState.value.busy != null) app.getString(R.string.notice_busy) else try {
             change(persist = true) { setSetting(scope, key, value) }
             null
         } catch (e: EngineException) {

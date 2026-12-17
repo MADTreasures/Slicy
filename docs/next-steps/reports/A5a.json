@@ -1,0 +1,93 @@
+{
+  "step": "A5a",
+  "base": "5e73ea1ebe041973f04f8acc488a3e9e86c7bee4",
+  "summary": "Select an object in Files, choose Paint and select colour, support or seam. A project with one filament offers the existing filament editor for colour. The paint screen takes over the workspace until Done or Cancel.",
+  "tools": [
+    "Circle, sphere, single triangle and erase work for all three kinds. The engine accepts single triangles for supports and seams as well as colours. The two round brushes use a radius in mm. The size slider rounds to 0.05 mm and observes the limits reported by the session.",
+    "Numbered swatches select one-based project filament IDs. Support uses green enforcers and red blockers. Seam uses cyan enforcers and amber blockers. Removing a filament remaps existing colours in the engine, including when a printer takeover shortens the list.",
+    "Each stroke and each confirmed clear of the current kind can be undone and redone. Back and Cancel ask before discarding changes. Done applies the changes to the object across all copies. Other files wait in the import queue until editing ends. A fully undone or cancelled edit keeps the previous print archive and preview. An applied change invalidates the previous slice results."
+  ],
+  "gestures": [
+    "Fit the selected copy in a separate close-up. The plate and editor keep distinct camera positions across activity recreation. A single finger paints with a 32 dp vertical offset so the model and cursor stay visible above the fingertip. A tap leaves a dot. The first down waits for movement or release to avoid a mark when a second finger lands.",
+    "Two fingers pinch to zoom and twist to orbit. Drag side by side vertically to tilt, including below the bed. Drag with one finger above the other to pan vertically. After a camera gesture lift both fingers before painting again.",
+    "The renderer camera produces rays in plate mm, including historical motion samples. A queue combines consecutive samples with the same brush in batches up to 64, preserving stroke boundaries. JNI runs on the engine thread. Done waits for already submitted edits."
+  ],
+  "drawing": [
+    "During editing show only the selected copy. Hide the plate underneath the model when looking from below. Its paint uses the mesh shader and a depth offset. The high-contrast cursor ring uses the projected hit, depth and brush radius.",
+    "Merge engine display deltas by revision on the engine thread. The GL thread can skip frames and reuse buffers of unchanged chunks. The base mesh remains on the GPU during strokes. After editing the regular mesh carries filament colours and cached object paint supplies support and seam overlays."
+  ],
+  "strings_added_both_languages": {
+    "value or accessible description": [
+      "paint_radius_value",
+      "paint_filament"
+    ],
+    "explanation behind ⓘ": [
+      "paint_clear_info",
+      "paint_color_info",
+      "paint_discard_info",
+      "paint_help_info",
+      "paint_seam_info",
+      "paint_support_info"
+    ],
+    "label or action": [
+      "paint_block",
+      "paint_circle",
+      "paint_clear",
+      "paint_clear_title",
+      "paint_color",
+      "paint_discard",
+      "paint_discard_title",
+      "paint_done",
+      "paint_enforce",
+      "paint_entry",
+      "paint_erase",
+      "paint_radius",
+      "paint_redo",
+      "paint_seam",
+      "paint_sphere",
+      "paint_support",
+      "paint_triangle",
+      "paint_undo"
+    ]
+  },
+  "shared_files": {
+    "ui/AppRoot.kt": "Isolate the editor from other navigation and retain a separate camera.",
+    "gl/PlateView.kt": "Route editor gestures and frame the selected copy.",
+    "gl/PlateRenderer.kt": "Select the matching copy and draw overlays incrementally.",
+    "gl/Shaders.kt": "Register the cursor shader with the shared compilation tests.",
+    "journey/InfoAuditJourneyTest.kt": "Exercise the chooser, three modes and both confirmation dialogs in both languages. Explanations.names includes all new *_info strings automatically.",
+    "docs/next-steps/reports/A5a.json": "Record the implementation and checks."
+  },
+  "verification": {
+    "app": {
+      "tests": 377,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 61 screens, 78 info boxes opened, 193 engine texts checked",
+      "audit: 61 screens, 79 info boxes opened, 184 engine texts checked"
+    ],
+    "commands": [
+      ":app:testDebugUnitTest with the native host library, required software EGL rig, sample project and status files, Mosquitto and vsftpd in an isolated container, screenshots, one JVM per test class and first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "screenshots_reviewed": [
+      "The colour stripe, support blocker and seam enforcer each end at a white ring edged in black. The GL-only captures show both states of each kind and all six marks after application.",
+      "On a 640 × 360 dp landscape screen at 1.3× font size the shapes and the enforce, block and erase controls wrap onto complete lines."
+    ],
+    "journeys": [
+      "Use Android motion events to paint a stripe on a cube. Undo and redo through screen recreation. Check persistence through a new session, cancelled clear, move to plate 2 and switch to an A1 mini. Verify the second filament in the sliced outer wall at the stripe.",
+      "Paint support and seam marks. Exercise erase, clear, undo and both ways to discard. Verify that clearing one kind preserves the other. A small landscape screen receives another file during painting and imports it after Done.",
+      "Compare real GL renders before, during and after strokes. Check cursor pixels, changed chunks, base mesh uploads and recovery after context loss."
+    ],
+    "lint": "No errors or warnings.",
+    "api_28": "1676 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 849 different uses of the platform"
+  },
+  "open_issues": [
+    "Finger precision, the offset on different screens, driver behaviour, memory pressure and frame times on an actual phone still need device tests. No physical printer was used.",
+    "Additional fill tools, the support action, seam setting guidance and dense-model timings belong to A5b."
+  ]
+}

@@ -1,0 +1,28 @@
+<resources>
+    <string name="paint_entry">Malen</string>
+    <string name="paint_color">Farbe</string>
+    <string name="paint_support">Stützen</string>
+    <string name="paint_seam">Naht</string>
+    <string name="paint_color_info">Zum Malen mit Farbe brauchst du mindestens zwei Filamente im Projekt. Unter „Filamente“ kannst du ein weiteres Filament hinzufügen und seine Farbe wählen. Du bemalst alle Kopien des Objekts, auch auf anderen Platten.</string>
+    <string name="paint_help_info">Male mit einem Finger. Der Pinsel berührt das Modell knapp über deiner Fingerspitze. Tippe für einen Punkt oder ziehe für einen Strich. Deine Änderungen gelten für alle Kopien des Objekts.\n\nZiehe zwei Finger auseinander oder zusammen, um zu zoomen. Drehe beide Finger, um das Modell zu drehen. Ziehe sie gemeinsam, um die Ansicht zu verschieben. Um die Unterseite zu sehen, lege zwei Finger nebeneinander und ziehe sie nach oben oder unten. Zum senkrechten Verschieben lege die Finger übereinander.\n\nDer Kreis bemalt dir zugewandte Flächen. Die Kugel erreicht auch die Rückseite dünner Wände. Mit dem Dreieck bemalst du einzelne Dreiecke des Modells.</string>
+    <string name="paint_support_info">Grün markiert Stellen, an denen du Stützen möchtest. Rot blockiert Stützen. Schalte Stützen ein, damit die grünen Markierungen wirken.</string>
+    <string name="paint_seam_info">Markiere in Türkis, wo du die Naht haben möchtest, und in Orange, wo du sie vermeiden möchtest. Auch die eingestellte Nahtposition beeinflusst die Lage der Naht.</string>
+    <string name="paint_done">Fertig</string>
+    <string name="paint_undo">Rückgängig</string>
+    <string name="paint_redo">Wiederholen</string>
+    <string name="paint_circle">Kreis</string>
+    <string name="paint_sphere">Kugel</string>
+    <string name="paint_triangle">Dreieck</string>
+    <string name="paint_radius">Radius</string>
+    <string name="paint_radius_value">%1$s mm</string>
+    <string name="paint_filament">Mit Filament %1$d malen</string>
+    <string name="paint_enforce">Erzwingen</string>
+    <string name="paint_block">Blockieren</string>
+    <string name="paint_erase">Radieren</string>
+    <string name="paint_clear">Markierungen löschen</string>
+    <string name="paint_clear_title">Alle Markierungen dieser Art löschen?</string>
+    <string name="paint_clear_info">Damit entfernst du auch frühere Markierungen dieser Art von allen Kopien des Objekts. Mit „Rückgängig“ kannst du sie wiederherstellen.</string>
+    <string name="paint_discard">Verwerfen</string>
+    <string name="paint_discard_title">Änderungen verwerfen?</string>
+    <string name="paint_discard_info">Nur die Änderungen aus diesem Malvorgang gehen verloren. Frühere Markierungen bleiben erhalten.</string>
+</resources>

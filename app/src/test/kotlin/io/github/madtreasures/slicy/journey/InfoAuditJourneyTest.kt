@@ -21,9 +21,11 @@ import io.github.madtreasures.slicy.core.history.JobDetails
 import io.github.madtreasures.slicy.core.history.JobPrinter
 import io.github.madtreasures.slicy.core.modelName
 import io.github.madtreasures.slicy.engine.EngineSession
+import io.github.madtreasures.slicy.engine.PaintKind
 import io.github.madtreasures.slicy.engine.SettingType
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.TestProjects
+import io.github.madtreasures.slicy.gl.PAINT_OFFSET_DP
 import io.github.madtreasures.slicy.printerlink.PrintJob
 import java.io.File
 import java.util.Properties
@@ -92,6 +94,14 @@ abstract class InfoAudit : Journey() {
 
     private fun dialogWith(id: Int) = hasText(text(id)) and hasAnyAncestor(isDialog())
 
+    private fun enterPaintMode(label: Int, kind: PaintKind) {
+        press(R.string.paint_entry)
+        pressInDialog(label)
+        waitFor("the $kind tools", 30) { engine.paint?.session?.kind == kind && engine.busy == null }
+        assertThePlateHasRoom()
+        assertWhole(text(R.string.paint_done))
+    }
+
     /** The screens of the walk, in order. */
     protected open fun screens(): List<AuditScreen> = listOf(
         // before anything is set up
@@ -156,7 +166,50 @@ abstract class InfoAudit : Journey() {
             waitFor("the object to be selected") { engine.selectedObject == 0 }
             assertShown(text(R.string.object_copies))
         },
+        AuditScreen("paint-choose-kind") {
+            press(R.string.paint_entry)
+            assertShown(text(R.string.filament_add))
+        },
+        AuditScreen("paint-color") {
+            pressInDialog(R.string.paint_color)
+            press(R.string.filament_add)
+            waitFor("a second filament", 30) { engine.busy == null && engine.catalog.projectFilaments.size == 2 }
+            press(R.string.action_back)
+            enterPaintMode(R.string.paint_color, PaintKind.COLOR)
+        },
+        AuditScreen("paint-clear") {
+            val plate = checkNotNull(find(activity.window.decorView))
+            tapPlate(0.5f, 0.5f + PAINT_OFFSET_DP * activity.resources.displayMetrics.density / plate.height)
+            waitFor("a dot on the cube") { engine.paint?.let { it.session.canUndo && !it.pending } == true }
+            press(R.string.paint_clear)
+            waitFor("the clear question") { exists(dialogWith(R.string.paint_clear_title)) }
+        },
+        AuditScreen("paint-discard") {
+            pressInDialog(R.string.action_cancel)
+            systemBack()
+            waitFor("the discard question") { exists(dialogWith(R.string.paint_discard_title)) }
+        },
+        AuditScreen("paint-support") {
+            pressInDialog(R.string.paint_discard)
+            waitFor("the unpainted cube") { engine.paint == null && engine.busy == null }
+            assertTrue(!engine.scene.objects.single().paint.color)
+            enterPaintMode(R.string.paint_support, PaintKind.SUPPORT)
+        },
+        AuditScreen("paint-seam") {
+            press(R.string.paint_done)
+            waitFor("the end of support painting") { engine.paint == null && engine.busy == null }
+            enterPaintMode(R.string.paint_seam, PaintKind.SEAM)
+        },
         AuditScreen("copies") {
+            press(R.string.paint_done)
+            waitFor("the end of seam painting") { engine.paint == null && engine.busy == null }
+            press(R.string.action_deselect)
+            press(R.string.filaments_title)
+            press(R.string.filament_remove_last)
+            waitFor("the original filament") { engine.busy == null && engine.catalog.projectFilaments.size == 1 }
+            press(R.string.action_back)
+            tapPlate(0.5f, 0.5f)
+            waitFor("the cube to be selected again") { engine.selectedObject == 0 }
             press("1")
             waitFor("the question for the copies", 15) { exists(dialogWith(R.string.object_copies)) }
         },
