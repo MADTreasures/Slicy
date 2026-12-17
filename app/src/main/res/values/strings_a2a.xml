@@ -1,7 +1,7 @@
 <resources>
     <string name="job_3d_loading">Loading 3D view…</string>
     <string name="job_3d_missing">No 3D data for this job</string>
-    <string name="job_3d_missing_info">The 3D view needs a matching model saved on this phone when you sent the job. Check the selected printer and plate.</string>
+    <string name="job_3d_missing_info">Slicy has no matching model on this phone. The 3D view also works if the printer shares the print file for the current plate over Wi-Fi. Some printers do not share jobs from internal storage.</string>
     <string name="job_3d_error">3D view unavailable</string>
     <string name="job_3d_error_info">The model could not be loaded or displayed. The printer can continue printing.</string>
     <string name="print_aux_fan">Auxiliary fan</string>

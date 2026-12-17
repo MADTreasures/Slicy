@@ -1,0 +1,23 @@
+<resources>
+    <string name="foreign_fetch">Loading print file…</string>
+    <string name="foreign_fetch_info">Slicy loads the print file directly from your printer over Wi-Fi to show this job in 3D. The copy is temporary. Cancelling here stops only the transfer.</string>
+    <string name="foreign_extract">Reading plate…</string>
+    <string name="foreign_extract_info">Slicy extracts the print instructions for the current plate from the archive. Cancelling the preview leaves the print running.</string>
+    <string name="foreign_read">Building 3D view…</string>
+    <string name="foreign_read_info">Slicy uses the tool paths in the print file to show each layer. Your project in Files stays unchanged. Cancelling the preview leaves the print running.</string>
+    <string name="foreign_confirm">Load large print file?</string>
+    <string name="foreign_confirm_info">This file exceeds 200 MiB. Loading it from your printer over Wi-Fi can take time and needs temporary space on your phone. You can skip the 3D view without interrupting the print.</string>
+    <string name="foreign_load">Load</string>
+    <string name="foreign_storage">Low storage space</string>
+    <string name="foreign_storage_info">Free up space on your phone and try again. The 3D view needs room for the print file and the instructions for the current plate.</string>
+    <string name="foreign_too_large">File too large</string>
+    <string name="foreign_too_large_info">The print file exceeds the size limit or needs more memory than your phone has available. You can still follow the print progress.</string>
+    <string name="foreign_broken">Invalid print file</string>
+    <string name="foreign_broken_info">Slicy could not read the print instructions. The file may be incomplete or use a format Slicy cannot display.</string>
+    <string name="foreign_transfer">Transfer failed</string>
+    <string name="foreign_transfer_info">Slicy could not load the file from your printer. Check the Wi-Fi connection and whether the printer allows access to its files.</string>
+    <string name="foreign_cancelled">Loading cancelled</string>
+    <string name="foreign_cancelled_info">You cancelled the 3D view for this job. The print continues. You can load the view again at any time during the print.</string>
+    <string name="foreign_progress">%1$d%%</string>
+    <string name="foreign_size">%1$.1f MiB</string>
+</resources>

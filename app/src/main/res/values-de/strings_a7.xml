@@ -1,0 +1,23 @@
+<resources>
+    <string name="foreign_fetch">Druckdatei wird geladen …</string>
+    <string name="foreign_fetch_info">Slicy lädt die Druckdatei über dein WLAN direkt vom Drucker, um den Auftrag in 3D zu zeigen. Die Kopie ist nur vorübergehend gespeichert. Wenn du hier abbrichst, endet nur die Übertragung.</string>
+    <string name="foreign_extract">Platte wird gelesen …</string>
+    <string name="foreign_extract_info">Slicy entpackt die Druckanweisungen für die aktuelle Platte. Wenn du die Vorschau abbrichst, läuft der Druck weiter.</string>
+    <string name="foreign_read">3D-Ansicht wird erstellt …</string>
+    <string name="foreign_read_info">Slicy zeigt anhand der Druckbahnen aus der Datei jede Schicht an. Dein Projekt unter „Dateien“ bleibt unverändert. Wenn du die Vorschau abbrichst, läuft der Druck weiter.</string>
+    <string name="foreign_confirm">Große Druckdatei laden?</string>
+    <string name="foreign_confirm_info">Die Datei ist größer als 200 MiB. Das Laden vom Drucker über dein WLAN kann dauern und belegt vorübergehend Speicher auf deinem Smartphone. Du kannst die 3D-Ansicht überspringen, der Druck läuft weiter.</string>
+    <string name="foreign_load">Laden</string>
+    <string name="foreign_storage">Zu wenig Speicherplatz</string>
+    <string name="foreign_storage_info">Schaffe Platz auf deinem Smartphone und versuche es erneut. Die 3D-Ansicht braucht Platz für die Druckdatei und die Druckanweisungen der aktuellen Platte.</string>
+    <string name="foreign_too_large">Datei zu groß</string>
+    <string name="foreign_too_large_info">Die Druckdatei überschreitet die Größenbegrenzung oder braucht mehr Arbeitsspeicher, als dein Smartphone gerade frei hat. Du kannst den Druckfortschritt weiterhin verfolgen.</string>
+    <string name="foreign_broken">Ungültige Druckdatei</string>
+    <string name="foreign_broken_info">Slicy konnte die Druckanweisungen nicht lesen. Die Datei ist möglicherweise unvollständig oder hat ein Format, das Slicy nicht anzeigen kann.</string>
+    <string name="foreign_transfer">Laden fehlgeschlagen</string>
+    <string name="foreign_transfer_info">Slicy konnte die Datei nicht vom Drucker laden. Prüfe die WLAN-Verbindung und ob der Drucker den Zugriff auf seine Dateien erlaubt.</string>
+    <string name="foreign_cancelled">Laden abgebrochen</string>
+    <string name="foreign_cancelled_info">Du hast die 3D-Ansicht für diesen Auftrag abgebrochen. Der Druck läuft weiter. Du kannst die Ansicht während des Drucks jederzeit erneut laden.</string>
+    <string name="foreign_progress">%1$d %%</string>
+    <string name="foreign_size">%1$.1f MiB</string>
+</resources>

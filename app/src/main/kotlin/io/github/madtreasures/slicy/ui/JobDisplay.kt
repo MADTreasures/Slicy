@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.ui
 
 import io.github.madtreasures.slicy.core.PrintersState
+import io.github.madtreasures.slicy.core.foreign.jobPlate
 import io.github.madtreasures.slicy.core.history.HistoryState
 import io.github.madtreasures.slicy.core.history.JobEntry
 import io.github.madtreasures.slicy.core.history.JobOutcome
@@ -16,13 +17,6 @@ internal data class JobDisplay(
     val missing: Boolean = false,
     val loading: Boolean = false,
 )
-
-private val plateFile = Regex("""plate_(\d{1,4})\.gcode$""", RegexOption.IGNORE_CASE)
-
-/** One-based, as in the file and the history. Some printers only name the plate in the g-code path. */
-internal val PrinterStatus.jobPlate: Int?
-    get() = plateIndex?.takeIf { it > 0 }
-        ?: plateFile.find(gcodeFile.trim())?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
 
 /**
  * One per dashboard owner. Follow status updates even when the user switches tabs or looks

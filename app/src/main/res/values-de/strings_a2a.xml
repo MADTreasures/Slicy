@@ -1,7 +1,7 @@
 <resources>
     <string name="job_3d_loading">3D-Ansicht wird geladen …</string>
     <string name="job_3d_missing">Keine 3D-Daten für diesen Auftrag</string>
-    <string name="job_3d_missing_info">Für die 3D-Ansicht braucht Slicy das Modell, das beim Senden des Auftrags auf diesem Smartphone gespeichert wurde. Prüfe, ob Drucker und Druckplatte zum Auftrag passen.</string>
+    <string name="job_3d_missing_info">Auf diesem Smartphone fehlt das passende Modell. Die 3D-Ansicht funktioniert auch, wenn der Drucker die Druckdatei für die aktuelle Platte über dein WLAN bereitstellt. Manche Drucker geben Aufträge aus dem internen Speicher nicht frei.</string>
     <string name="job_3d_error">3D-Ansicht nicht verfügbar</string>
     <string name="job_3d_error_info">Das Modell konnte nicht geladen oder angezeigt werden. Der Drucker kann trotzdem weiterdrucken.</string>
     <string name="print_aux_fan">Zusatzlüfter</string>

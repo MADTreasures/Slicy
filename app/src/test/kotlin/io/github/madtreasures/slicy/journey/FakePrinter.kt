@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.journey
 
+import io.github.madtreasures.slicy.printerlink.FtpsClient
 import io.github.madtreasures.slicy.printerlink.LanGuard
 import io.github.madtreasures.slicy.printerlink.MqttClient
 import io.github.madtreasures.slicy.printerlink.MqttListener
@@ -34,6 +35,7 @@ class FakePrinter(config: Properties) : Closeable {
     val accessCode: String = config.getProperty("accessCode")
     val certificate: String = config.getProperty("certSha256")
     val storage = File(config.getProperty("ftpRoot"))
+    private val ftpPort = config.getProperty("ftpPort", "990").toInt()
 
     // A single broker, identity and certificate stand in for each model. Set this before
     // connecting the app so get_version and subsequent status reports describe the same model.
@@ -178,6 +180,55 @@ class FakePrinter(config: Properties) : Closeable {
             put("fan_gear", fan * 255 / 100)
         }
         publishStatus()
+    }
+
+    /** A job started elsewhere. Its identity and file survive requests for a fresh report. */
+    fun publishForeign(
+        name: String,
+        id: String,
+        layer: Int,
+        total: Int,
+        plate: Int = 1,
+        state: String = "RUNNING",
+        gcode: String = "Metadata/plate_${plate}.gcode",
+    ) {
+        check(!a1Mini && !h2c)
+        jobName = name
+        jobId = id
+        echoesJobId = true
+        gcodeState = state
+        progress = buildJsonObject {
+            put("layer_num", layer)
+            put("total_layer_num", total)
+            put("mc_percent", layer * 100 / total)
+            put("mc_remaining_time", total - layer)
+            put("gcode_file", gcode)
+            put("fan_gear", 204)
+        }
+        publishStatus()
+    }
+
+    /** Put a file on the stand-in's storage independently of the app and its print history. */
+    fun withPrintFile(file: File, remoteName: String, body: () -> Unit) {
+        require(remoteName.isNotBlank() && remoteName.none { it.isISOControl() || it == '/' || it == '\\' })
+        val path = "/$remoteName"
+        fun transfer(block: (FtpsClient) -> Unit) {
+            val tls = SSLContext.getInstance("TLSv1.2")
+            tls.init(null, arrayOf<TrustManager>(PrinterTrustManager(serial, certificate)), SecureRandom())
+            FtpsClient(LanGuard.resolve(host), tls, ftpPort).use {
+                it.connect("bblp", accessCode)
+                block(it)
+            }
+        }
+        transfer { ftp ->
+            check(ftp.size(path) == null) { "The stand-in already has $remoteName" }
+            file.inputStream().use { ftp.upload(path, it, file.length()) }
+        }
+        try {
+            body()
+        } finally {
+            transfer { check(it.delete(path)) { "Could not remove $remoteName from the stand-in" } }
+        }
     }
 
     /** Reply to this particular V0 request, even if the user has moved on to another plate. */

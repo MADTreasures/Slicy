@@ -95,6 +95,8 @@ object ImportFiles {
     /** Removes copies that an earlier run of the app left behind. */
     fun clearCache(context: Context) {
         File(context.cacheDir, "import").deleteRecursively()
+        // A process killed during a preview cannot run its normal FTPS cleanup.
+        File(context.cacheDir, "dashboard").deleteRecursively()
     }
 
     private fun displayName(context: Context, uri: Uri): String {

@@ -152,6 +152,20 @@ class PrinterRepository(
 
     // --- connection -----------------------------------------------------------------------------
 
+    /** A dashboard load belongs to exactly the online connection it observed. */
+    internal fun foreignSession(printerId: String, connection: Long): PrinterSession? {
+        val current = session ?: return null
+        val state = mutableState.value
+        val printer = state.active ?: return null
+        val endpoint = current.endpoint
+        return current.takeIf {
+            state.isOnline && printer.id == printerId && state.connectionId == connection &&
+                printer.serial == endpoint.serial && printer.ip == endpoint.ip &&
+                printer.pinnedCertificate == endpoint.pinnedCertificate && printer.accessCode == endpoint.accessCode &&
+                current.linkState is LinkState.Online && current === session
+        }
+    }
+
     /** The app came to the screen or left it. Without a reason the connection is not kept open in the background. */
     fun setVisible(nowVisible: Boolean) {
         visible = nowVisible

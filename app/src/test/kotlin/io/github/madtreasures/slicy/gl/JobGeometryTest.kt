@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.gl
 
+import io.github.madtreasures.slicy.engine.ToolpathData
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +12,22 @@ import org.junit.Test
 
 class JobGeometryTest {
     private val cube = TestModels.cube(20f)
+
+    @Test
+    fun frameThePartAndSupportWithoutDroppingThePurgeLineOrGuessingAtUnlabelledPaths() {
+        fun paths(roles: ByteArray) = ToolpathData(
+            floatArrayOf(0f, 1f, 0.2f, 320f, 1f, 0.2f, 120f, 80f, 1f, 140f, 100f, 1f, 116f, 86f, 1f, 121f, 86f, 1f),
+            roles, ByteArray(6), intArrayOf(0, 1, -1, 2, 3, -1, 4, 5), intArrayOf(3, 8), floatArrayOf(0.2f, 1f),
+        )
+        val labelled = paths(byteArrayOf(19, 19, 2, 2, 14, 14))
+        val framed = JobGeometry(JobScene(toolpaths = labelled))
+        assertSame(labelled, framed.paths)
+        assertArrayEquals(floatArrayOf(116f, 80f, 0f), framed.low, 0f)
+        assertArrayEquals(floatArrayOf(140f, 100f, 1f), framed.high, 0f)
+        val plain = JobGeometry(JobScene(toolpaths = paths(ByteArray(6))))
+        assertArrayEquals(floatArrayOf(0f, 1f, 0f), plain.low, 0f)
+        assertArrayEquals(floatArrayOf(320f, 100f, 1f), plain.high, 0f)
+    }
 
     private fun flipped(shape: Shape): Shape =
         Shape(shape.positions, IntArray(shape.indices.size) { shape.indices[it - it % 3 + (2 - it % 3)] })

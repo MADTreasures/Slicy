@@ -196,7 +196,10 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
         ui.jobDisplay.update(printerState, historyState, System.currentTimeMillis())
     }
     val dashboardVisible = !painting && screen == null && tab == Tab.PRINTER
-    val dashboardScene = dashboardJobScene(display, visible = dashboardVisible && ui.heroMode == HeroMode.MODEL)
+    val modelVisible = dashboardVisible && ui.heroMode == HeroMode.MODEL
+    val dashboardScene = dashboardJobScene(display, visible = modelVisible)
+    val remotePrint = printerState.foreignJob(display)
+    val foreign = foreignPreview(printers, printerState, state, remotePrint, visible = modelVisible)
     // Keep a single camera connection when the picture moves between the tab and full screen.
     val camera = rememberLiveCamera(printerState, visible = dashboardVisible && ui.heroMode == HeroMode.LIVE)
     LaunchedEffect(painting) {
@@ -295,7 +298,19 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                             DashboardTab(
                                 printerState, printers, prefs, ui, onOpen = navigator::open,
                                 hero3d = {
-                                    DashboardJobHero(dashboardScene, display.progress, ui.heroFullScreen, Modifier.fillMaxSize())
+                                    if (foreign == null || state.status == EngineStatus.FAILED) {
+                                        val scene = when {
+                                            remotePrint == null -> dashboardScene
+                                            state.status == EngineStatus.FAILED -> JobSceneState.Failed
+                                            else -> JobSceneState.Loading
+                                        }
+                                        DashboardJobHero(scene, display.progress, ui.heroFullScreen, Modifier.fillMaxSize())
+                                    } else {
+                                        ForeignHero(
+                                            foreign.state, display.progress, ui.heroFullScreen, Modifier.fillMaxSize(),
+                                            onCancel = foreign::cancel, onRetry = foreign::retry,
+                                        )
+                                    }
                                 },
                                 heroLive = { CameraHero(camera, ui.heroFullScreen, Modifier.fillMaxSize()) },
                                 profileSwitch = { if (printerState.printers.size == 1 && prefs.profileUntouched) profileSwitch() },

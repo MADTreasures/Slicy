@@ -123,7 +123,7 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
     val paths: ToolpathData? = made.paths
     val pathWidths: Widths? = made.pathWidths
 
-    /** The box around everything that is drawn (mm, on the plate); for an empty job the plate itself. */
+    /** The frame around the printed objects (mm, on the plate). An empty job frames the plate. */
     val low: FloatArray = made.low
     val high: FloatArray = made.high
 
@@ -215,6 +215,11 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
                 paths = lines
                 val widths = Widths(top)
                 val p = lines.positions
+                // A purge line on the edge of a large bed can make a small part barely visible.
+                // Frame the model and its supports. Keep every line for viewing when zoomed out.
+                // G-code without role annotations still uses the full extrusion bounds.
+                val objectLow = boxLow.copyOf()
+                val objectHigh = boxHigh.copyOf()
                 for (i in 0 until lines.vertexCount) {
                     val x = p[i * 3]
                     val y = p[i * 3 + 1]
@@ -225,7 +230,19 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
                     if (x > boxHigh[0]) boxHigh[0] = x
                     if (y > boxHigh[1]) boxHigh[1] = y
                     if (z > boxHigh[2]) boxHigh[2] = z
+                    val role = lines.roles.getOrNull(i)?.toInt() ?: 0
+                    if (role in 1..11 || role in 14..17) {
+                        for (axis in 0..2) {
+                            val value = p[3 * i + axis]
+                            objectLow[axis] = min(objectLow[axis], value)
+                            objectHigh[axis] = max(objectHigh[axis], value)
+                        }
+                    }
                     if (top > 0f) widths.add(widths.bandOf(z), x, y)
+                }
+                if (objectLow[0] < objectHigh[0] && objectLow[1] < objectHigh[1]) {
+                    objectLow.copyInto(boxLow)
+                    objectHigh.copyInto(boxHigh)
                 }
                 pathWidths = widths
             }

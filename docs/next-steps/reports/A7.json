@@ -1,0 +1,104 @@
+{
+  "step": "A7",
+  "base": "bc621d45c4797d525cf12bf0d15822549b33194d",
+  "summary": "Show live tool paths for prints started elsewhere or on a different plate when the active printer exposes the print file over local FTPS.",
+  "selection": [
+    "Start on the visible 3D tab or its full screen only for RUNNING or PAUSE, after checking the local history. Require the configured connected printer and match id, name, G-code file and plate. Positive plate index wins over plate_N.gcode, otherwise use plate 1. Updates to layer and time keep the same view.",
+    "Use PrintJob.printFileCandidates plus safe plain G-code names and the existing FtpsClient. A fresh lookup avoids a stale archive associated with a reused task id and checks SIZE before RETR. Prefer explicit standalone G-code, then newest known copy of the requested type, then /cache if times are unavailable. An internal plate_N.gcode is never a standalone candidate.",
+    "Use the online session endpoint only, with LanGuard, PrinterTrustManager and TLS 1.2. A missing file or a different plate shows the short missing-data state and retry. No upload, new server or history entry."
+  ],
+  "limits": [
+    "Load automatically up to 200 MiB. Ask above that and remember approval during the same job and connection. Hard download cap 1 GiB. Recheck actual bytes even with unknown or incorrect SIZE. Without SIZE stop when the threshold is crossed and ask before restarting.",
+    "Reserve 16 MiB of currently free disk on transfer and extraction. The local UsableSpace lint exception documents why this optional automatic operation cannot rely on displacing unrelated app caches. One serialized temporary directory under cache/dashboard. Delete after reading, on cancellation, error and at startup after process death.",
+    "Bound ZIP and ZIP64 central directories to 8192 entries and 2 MiB. Stream only Metadata/plate_N.gcode to a fixed private location, checking length and CRC, with 256 MiB maximum expanded size. The optional plate PNG is at most 2 MiB, 4 megapixels and downsampled to at most 512 pixels on its longest edge. No ZIP path is used as a filesystem path.",
+    "Cap native loading to two thirds of available memory and leave at least 64 MiB above the low-memory threshold. Check the engine estimate and allow two G-code sizes plus 16 MiB of available Java heap. Decline in a low memory state. With no memory figures allow a native estimate of at most 128 MiB."
+  ],
+  "engine": [
+    "Use only the standalone loadGcode call on SlicerEngine.run. Loading is cancelled when hidden, when the app is paused, on a new job, connection loss or while Files needs the engine. Automatically restart parked work on return. User cancellation instead persists until retry. Arm the engine cancellation hook only while the read owns the engine thread.",
+    "Keep one scene in memory for the active job. Release on job replacement or end, or 30 seconds after hiding. The GL view frames model and support extrusions while preserving the purge line and other geometry. For files with no annotated object paths, frame all extrusions."
+  ],
+  "strings_added_both_languages": {
+    "explanation behind ⓘ": [
+      "foreign_broken_info",
+      "foreign_cancelled_info",
+      "foreign_confirm_info",
+      "foreign_extract_info",
+      "foreign_fetch_info",
+      "foreign_read_info",
+      "foreign_storage_info",
+      "foreign_too_large_info",
+      "foreign_transfer_info"
+    ],
+    "state, action or value": [
+      "foreign_broken",
+      "foreign_cancelled",
+      "foreign_confirm",
+      "foreign_extract",
+      "foreign_fetch",
+      "foreign_load",
+      "foreign_progress",
+      "foreign_read",
+      "foreign_size",
+      "foreign_storage",
+      "foreign_too_large",
+      "foreign_transfer"
+    ]
+  },
+  "shared_files": {
+    "core/ImportFiles.kt": "Clear interrupted previews on the next engine start.",
+    "core/PrinterRepository.kt": "Return the online session only for an exact current connection.",
+    "ui/AppRoot.kt": "Supply the 3D slot with a local or downloaded scene and observe dashboard visibility.",
+    "ui/JobDisplay.kt": "Share the plate number rule with FTPS selection.",
+    "gl/JobGeometry.kt and gl/JobGeometryTest.kt": "Frame the object for print files with a distant start line and verify unlabelled data retains all bounds.",
+    "values and values-de/strings_a2a.xml": "Explain missing print files, internal storage and plate availability in job_3d_missing_info.",
+    "journey/FakePrinter.kt": "Supply actual FTPS files and status reports for external jobs.",
+    "docs/next-steps/reports/A7.json": "Record implementation and verification."
+  },
+  "verification": {
+    "app": {
+      "tests": 513,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 75 screens, 101 info boxes opened, 193 engine texts checked",
+      "audit: 75 screens, 102 info boxes opened, 184 engine texts checked"
+    ],
+    "foreign_tests": {
+      "ForeignArchiveTest": 7,
+      "ForeignTransferTest": 7,
+      "ForeignLookTest": 1,
+      "EnglishForeignLookTest": 1,
+      "ForeignDashboardTest": 6,
+      "ForeignJourneyTest": 1,
+      "ForeignPathsTest": 3,
+      "ForeignCancelJourneyTest": 1
+    },
+    "gl": {
+      "tests": 158,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "foreign_info": "ForeignLookTest and EnglishForeignLookTest cover loading stages, thumbnail, size confirmation, cancellation, missing files and errors in both languages, including large fonts and landscape.",
+    "journey": "Slice two plates, leave a 20 mm cube in Files, then present the second plate as a remote job. Compare six arrays of downloaded paths for the 28 mm part with the original slice. Check the growing walls and current-layer progress, a missing archive, a paused standalone print and a same-name archive. Verify the local project and slice bytes remain unchanged.",
+    "growth": [
+      "Foreign tool paths at 10–50 and 50–90%, fraction of pixels changed: bottom (1.0, 0.0), top (0.0, 1.0)"
+    ],
+    "abort": "A padded 201 MiB archive triggers confirmation. Invoke Cancel during an observed incomplete FTPS transfer. Check cleanup, no print stop, no automatic retry, no second confirmation on retry. Disconnect during that retry. Reconnect with a job missing plate 2, then display its valid plate 1.",
+    "isolation": "Native loader tests preserve the local project, slice and paint session through a valid load, malformed data and cancellation. Unit tests cover size, low memory, folder selection, cache replacement, inactivity, stale callbacks and resuming.",
+    "screenshots": "Under /workspace/.slicy/screenshots for this run, foreign-010.png, foreign-050.png, foreign-090.png, foreign-paused.png, foreign-01-missing.png and foreign-{de,en}-*.png.",
+    "commands": [
+      ":app:testDebugUnitTest with host library, SLICY_GL_RIG=required, sample project, status recordings, STEP models, disposable LAN stand-in with Mosquitto, vsftpd, ffmpeg and both camera servers. One JVM per test class with first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "scripts/check-android-api.py on the debug APK"
+    ],
+    "lint": "No errors or warnings.",
+    "api_28": "1976 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 998 different uses of the platform"
+  },
+  "limitations": [
+    "Check firmware-specific filenames, internal and removable storage availability, throughput and real GPU performance with physical printers and phones. If the printer exposes no file, no matching plate or indistinguishable copies, the model can be unavailable or ambiguous.",
+    "A blocked transfer can take until the socket timeout to unwind. The view discards stale results immediately. Memory estimates are conservative and cannot guarantee the phone will keep a large print in memory."
+  ]
+}
