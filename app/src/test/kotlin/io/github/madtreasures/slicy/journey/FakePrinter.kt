@@ -20,7 +20,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Plays the part of the printer at the MQTT broker that scripts/lan-testserver.sh starts: it
- * answers the app's questions with what an H2D reports and accepts its commands.
+ * answers as an H2D by default or as a single-nozzle A1 mini with an AMS lite.
  */
 class FakePrinter(config: Properties) : Closeable {
     val host: String = config.getProperty("host")
@@ -28,6 +28,11 @@ class FakePrinter(config: Properties) : Closeable {
     val accessCode: String = config.getProperty("accessCode")
     val certificate: String = config.getProperty("certSha256")
     val storage = File(config.getProperty("ftpRoot"))
+
+    // A single broker, identity and certificate stand in for either model. Set this before
+    // connecting the app so get_version and subsequent status reports describe the same model.
+    @Volatile
+    var a1Mini = false
 
     /** everything the app has asked for, in order */
     val requests = CopyOnWriteArrayList<JsonObject>()
@@ -83,7 +88,7 @@ class FakePrinter(config: Properties) : Closeable {
         val info = root["info"] as? JsonObject
         val print = root["print"] as? JsonObject
         when {
-            info?.text("command") == "get_version" -> publish(versionTemplate)
+            info?.text("command") == "get_version" -> publish(if (a1Mini) miniVersion else versionTemplate)
             root["pushing"] is JsonObject -> publishStatus()
             print != null -> {
                 val command = print.text("command").orEmpty()
@@ -112,7 +117,8 @@ class FakePrinter(config: Properties) : Closeable {
 
     /** Sends a complete status report, as the printer does when asked and whenever something changes. */
     fun publishStatus() {
-        publish(JsonObject(mapOf("print" to report(gcodeState, jobName, jobId.takeIf { echoesJobId }, printError))))
+        val status = report(gcodeState, jobName, jobId.takeIf { echoesJobId }, printError)
+        publish(JsonObject(mapOf("print" to if (a1Mini) miniStatus(status) else status)))
     }
 
     /** The printer ends the job it works on, and says so. */
@@ -132,6 +138,26 @@ class FakePrinter(config: Properties) : Closeable {
         publishStatus()
         printError = 0
         publishStatus()
+    }
+
+    private val miniVersion by lazy {
+        Json.parseToJsonElement(
+            """{"info":{"command":"get_version","sequence_id":"1002","module":[
+                {"name":"ota","product_name":"Bambu Lab A1 mini","project_name":"N1","sn":"$serial","sw_ver":"01.05.00.00"},
+                {"name":"ams/0","product_name":"AMS lite","sw_ver":"00.00.07.00"}]}}""",
+        ) as JsonObject
+    }
+
+    // Earlier families report one nozzle in the top-level fields, without the H2D's device
+    // tree or capability bitsets. Only slot 2 is loaded, so the start must include its number.
+    private fun miniStatus(status: JsonObject): JsonObject {
+        val hardware = Json.parseToJsonElement(
+            """{"nozzle_diameter":"0.6","nozzle_type":"stainless_steel","flag3":0,
+                "ams":{"ams":[{"id":"0","tray":[{"id":"0"},{"id":"1"},
+                {"id":"2","tray_type":"PLA","tray_info_idx":"GFA00","tray_color":"00AE42FF"},{"id":"3"}]}],
+                "tray_exist_bits":"4","tray_now":"2"}}""",
+        ) as JsonObject
+        return JsonObject(status - setOf("device", "fun", "aux", "cfg", "stat", "vir_slot", "chamber_temper") + hardware)
     }
 
     companion object {

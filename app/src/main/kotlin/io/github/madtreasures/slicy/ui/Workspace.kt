@@ -132,6 +132,7 @@ fun WorkspaceScreen(
     onAddFiles: () -> Unit,
     onSave: () -> Unit,
     onOpen: (Screen) -> Unit,
+    profileSwitch: @Composable () -> Unit = {},
 ) {
     val outcome = state.slice.takeIf { showPreview }
     val handle = remember { PlateHandle() }
@@ -173,25 +174,28 @@ fun WorkspaceScreen(
         PlateAndPanel(
             beside = beside,
             bar = {
-                if (outcome != null) {
-                    TopBar(stringResource(R.string.preview_title), onBack = onClosePreview)
-                } else {
-                    TopBar(state.projectName.ifBlank { stringResource(R.string.tab_files) }) {
-                        IconAction(SlicyIcons.Add, stringResource(R.string.action_open_file), onAddFiles)
-                        Box {
-                            IconAction(SlicyIcons.More, stringResource(R.string.action_more), onClick = { menuOpen = true })
-                            SlicyMenu(expanded = menuOpen, onDismiss = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_clear_plate)) },
-                                    enabled = !state.scene.isEmpty,
-                                    onClick = {
-                                        menuOpen = false
-                                        confirmClear = true
-                                    },
-                                )
+                Column {
+                    if (outcome != null) {
+                        TopBar(stringResource(R.string.preview_title), onBack = onClosePreview)
+                    } else {
+                        TopBar(state.projectName.ifBlank { stringResource(R.string.tab_files) }) {
+                            IconAction(SlicyIcons.Add, stringResource(R.string.action_open_file), onAddFiles)
+                            Box {
+                                IconAction(SlicyIcons.More, stringResource(R.string.action_more), onClick = { menuOpen = true })
+                                SlicyMenu(expanded = menuOpen, onDismiss = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_clear_plate)) },
+                                        enabled = !state.scene.isEmpty,
+                                        onClick = {
+                                            menuOpen = false
+                                            confirmClear = true
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
+                    profileSwitch()
                 }
             },
             plate = {
@@ -487,7 +491,7 @@ fun filamentSummary(filaments: List<ProjectFilament>): String = when {
 fun machineSummary(catalog: Catalog): String {
     val nozzle = catalog.currentPrinter?.nozzle?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.machine_nozzle_size, it) }
     val plate = catalog.bedTypes.firstOrNull { it.key == catalog.bedType }?.let { bedTypeLabel(it.key, it.label) }
-    return listOfNotNull(nozzle, plate).joinToString(" · ")
+    return listOfNotNull(catalog.currentModel?.shortName, nozzle, plate).joinToString(" · ")
 }
 
 /** The name of the process profile, and whether settings differ from it. */
@@ -790,7 +794,7 @@ internal fun PreviewPanel(
                 Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                     ColorDot(Format.parseColor(filament.color), size = 16.dp)
                     Spacer(Modifier.width(8.dp))
-                    val nozzle = if (catalog.extruders.size > 1) " · " + nozzleName(filament.extruder) else ""
+                    val nozzle = if (catalog.extruders.size > 1) " · " + catalog.nozzleLabel(filament.extruder) else ""
                     Text(
                         "${filament.type} · ${Format.grams(filament.usedGrams)} · ${Format.meters(filament.usedMeters)}$nozzle",
                         style = MaterialTheme.typography.bodyMedium,

@@ -63,6 +63,9 @@ enum class SendProblem {
 
     /** the file is on the printer, but the printer did not confirm the start */
     NO_ANSWER,
+
+    /** The printer or one of the spools changed while sending the job. */
+    SETUP_CHANGED,
 }
 
 data class SendState(
@@ -179,8 +182,13 @@ class PrinterRepository(
                 mutableState.update { it.copy(status = status) }
                 history?.onStatus(printer.serial, status)
                 val product = status.productName
-                if (product.isNotEmpty() && mutableState.value.printers.any { it.id == printer.id && it.product != product }) {
-                    scope.launch { rememberProduct(printer.id, product) }
+                val active = mutableState.value.active
+                if (product.isNotEmpty() && active != null && active.withProduct(product) !== active) {
+                    scope.launch {
+                        if (session === created && mutableState.value.active?.serial == printer.serial) {
+                            rememberProduct(printer.id, product)
+                        }
+                    }
                 }
             }
         })
@@ -214,8 +222,8 @@ class PrinterRepository(
     /** The printer has said what it is: that is its name on the screen until the user gives it one. */
     private fun rememberProduct(id: String, product: String) {
         val old = mutableState.value.printers
-        if (old.none { it.id == id && it.product != product }) return
-        val printers = old.map { if (it.id == id) it.copy(product = product) else it }
+        val printers = old.map { if (it.id == id) it.withProduct(product) else it }
+        if (printers == old) return
         mutableState.update { it.copy(printers = printers) }
         persist(printers)
     }
@@ -383,6 +391,7 @@ class PrinterRepository(
         options: PrintOptions,
         plate: Int = 1,
         details: JobDetails? = null,
+        confirmedStatus: PrinterStatus = state.value.status,
     ) {
         val current = session ?: return
         if (mutableState.value.send?.inProgress == true) return
@@ -402,6 +411,14 @@ class PrinterRepository(
                 }
             }
             try {
+                // The printer's version, rack support or available spools may have changed since
+                // the screen was drawn. Never upload an incompatible job, even on a direct call.
+                if (current !== session || current.linkState !is LinkState.Online ||
+                    !SendRules.canStart(current.capabilities, current.status, details?.estimate, sources, confirmedStatus)
+                ) {
+                    finish(SendProblem.SETUP_CHANGED)
+                    return@launch
+                }
                 var lastPercent = -1
                 current.upload(
                     file,
@@ -419,14 +436,23 @@ class PrinterRepository(
                 mutableState.update { it.copy(send = SendState(SendPhase.STARTING, total, total, fileName = remoteName)) }
                 WorkService.update(token, remoteName, -1)
                 val jobId = PrintJob.newJobId()
-                val dualNozzle = current.status.isDualNozzle
+                val capabilities = current.capabilities
+                if (current !== session || current.linkState !is LinkState.Online ||
+                    !SendRules.canStart(capabilities, current.status, details?.estimate, sources, confirmedStatus)
+                ) {
+                    finish(SendProblem.SETUP_CHANGED)
+                    return@launch
+                }
                 val result = current.startPrint(jobId) { sequenceId ->
-                    PrintJob.startCommand(sequenceId, remoteName, plate, filamentCount, sources, options, dualNozzle, jobId)
+                    PrintJob.startCommand(
+                        sequenceId, remoteName, filamentCount, sources, options,
+                        printer = capabilities, jobId = jobId, plateIndex = plate,
+                    )
                 }
                 when (result) {
                     is StartResult.Accepted -> {
                         if (pending != null && details != null && printer != null) {
-                            history?.recordSent(pending, details, JobPrinter(printer.id, printer.title, printer.model, printer.serial), remoteName, jobId)
+                            history?.recordSent(pending, details, JobPrinter(printer.id, printer.title, capabilities.model.code, printer.serial), remoteName, jobId)
                             recorded = true
                         }
                         finish(null)

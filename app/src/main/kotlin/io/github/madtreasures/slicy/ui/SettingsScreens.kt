@@ -60,6 +60,7 @@ import io.github.madtreasures.slicy.engine.Catalog
 import io.github.madtreasures.slicy.engine.EngineSession
 import io.github.madtreasures.slicy.engine.FilamentChoice
 import io.github.madtreasures.slicy.engine.FilamentPreset
+import io.github.madtreasures.slicy.engine.PrinterModel
 import io.github.madtreasures.slicy.engine.SettingsGroup
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.SettingsPage
@@ -186,18 +187,73 @@ private fun trimNumber(value: Double): String {
     return text.ifEmpty { "0" }
 }
 
-// --- nozzles and plate --------------------------------------------------------------------------
+// --- printer, nozzles and plate -----------------------------------------------------------------
+
+private fun PrintersState.matches(catalog: Catalog): Boolean =
+    isOnline && (PrinterSync.profileModel(this, catalog)?.modelId ?: catalog.printerModelId) == catalog.printerModelId
+
+@Composable
+internal fun Catalog.nozzleLabel(index: Int): String = when {
+    extruders.size == 1 -> stringResource(R.string.machine_nozzle)
+    currentModel?.nozzleNames?.getOrNull(index - 1) == "main" -> stringResource(R.string.machine_main)
+    currentModel?.nozzleNames?.getOrNull(index - 1) == "auxiliary" -> stringResource(R.string.machine_auxiliary)
+    else -> nozzleName(index)
+}
+
+@Composable
+private fun ModelPicker(catalog: Catalog, onDismiss: () -> Unit, onSelect: (PrinterModel) -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        SubScreen(title = stringResource(R.string.machine_models), onBack = onDismiss, info = stringResource(R.string.machine_model_info)) {
+            for ((series, models) in catalog.printerModels.groupBy { it.series }) {
+                SectionTitle(stringResource(R.string.machine_series, series))
+                Panel(Modifier.padding(horizontal = 16.dp)) {
+                    models.forEachIndexed { index, model ->
+                        if (index != 0) Hairline()
+                        val bed = model.bed
+                        val nozzles = when {
+                            model.hasNozzleRack -> R.string.machine_rack
+                            model.nozzleCount > 1 -> R.string.machine_dual
+                            else -> R.string.machine_single
+                        }
+                        RadioRow(
+                            selected = model.name == catalog.printerModel,
+                            label = model.shortName,
+                            detail = stringResource(
+                                R.string.machine_volume, trimNumber(bed.width), trimNumber(bed.depth), trimNumber(bed.height),
+                                stringResource(nozzles),
+                            ),
+                            onClick = { onSelect(model) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
 
 @Composable
 fun MachineScreen(state: EngineState, printerState: PrintersState, engine: EngineRepository, onBack: () -> Unit) {
     val catalog = state.catalog
-    var choosingNozzle by remember { mutableIntStateOf(0) }
+    var choosingModel by rememberSaveable { mutableStateOf(false) }
+    var choosingNozzle by remember(catalog.printer) { mutableIntStateOf(0) }
+    var choosingCount by remember(catalog.printer) { mutableIntStateOf(0) }
 
     SubScreen(title = stringResource(R.string.machine_title), onBack = onBack) {
-        val setup = if (printerState.isOnline) PrinterSync.nozzles(printerState.status, catalog) else null
+        val selected = catalog.currentModel
+        if (selected != null) {
+            ValueRow(
+                label = stringResource(R.string.machine_model),
+                value = selected.shortName,
+                chevron = true,
+                onClick = { choosingModel = true },
+            )
+            Hairline()
+        }
+        val setup = if (printerState.matches(catalog)) PrinterSync.nozzles(printerState.status, catalog) else null
         if (setup != null && setup.differs) {
             val text = setup.description.entries.map { (extruder, text) ->
-                if (catalog.extruders.size > 1) "${nozzleName(extruder)}: $text" else text
+                if (catalog.extruders.size > 1) "${catalog.nozzleLabel(extruder)}: $text" else text
             }.joinToString("\n")
             StatusLine(
                 stringResource(R.string.machine_printer_differs),
@@ -211,12 +267,34 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
             }
         }
 
-        SectionTitle(stringResource(R.string.machine_nozzle_diameter), info = stringResource(R.string.machine_nozzle_info))
-        for (printer in catalog.printers) {
-            RadioRow(
-                selected = printer.name == catalog.printer,
-                label = stringResource(R.string.machine_nozzle_size, printer.nozzle),
-                onClick = { if (printer.name != catalog.printer) engine.selectPrinter(printer.name) },
+        if (catalog.printers.size == 1) {
+            ValueRow(
+                label = stringResource(R.string.machine_nozzle_diameter),
+                value = stringResource(R.string.machine_nozzle_size, catalog.printers.single().nozzle),
+                info = stringResource(R.string.machine_nozzle_info),
+            )
+        } else {
+            SectionTitle(stringResource(R.string.machine_nozzle_diameter), info = stringResource(R.string.machine_nozzle_info))
+            for (printer in catalog.printers) {
+                RadioRow(
+                    selected = printer.name == catalog.printer,
+                    label = stringResource(R.string.machine_nozzle_size, printer.nozzle),
+                    onClick = {
+                        if (printer.name != catalog.printer) {
+                            if (selected == null) engine.selectPrinter(printer.name) else engine.selectPrinter(selected, printer.nozzle)
+                        }
+                    },
+                )
+            }
+        }
+
+        for (extruder in catalog.extruders.filter { it.nozzleSlots > 1 }) {
+            ValueRow(
+                label = stringResource(R.string.machine_hotends),
+                value = stringResource(R.string.machine_hotends_count, extruder.nozzleCount, extruder.nozzleSlots),
+                info = stringResource(R.string.machine_hotends_info),
+                chevron = true,
+                onClick = { choosingCount = extruder.index },
             )
         }
 
@@ -224,7 +302,7 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
             SectionTitle(stringResource(R.string.machine_nozzle_kind))
             for (extruder in catalog.extruders) {
                 ValueRow(
-                    label = if (catalog.extruders.size > 1) nozzleName(extruder.index) else stringResource(R.string.machine_nozzle),
+                    label = catalog.nozzleLabel(extruder.index),
                     value = extruder.nozzleType,
                     onClick = if (extruder.nozzleTypes.size > 1) ({ choosingNozzle = extruder.index }) else null,
                 )
@@ -242,9 +320,29 @@ fun MachineScreen(state: EngineState, printerState: PrintersState, engine: Engin
         Spacer(Modifier.height(24.dp))
     }
 
+    if (choosingModel) {
+        ModelPicker(catalog, onDismiss = { choosingModel = false }) { model ->
+            choosingModel = false
+            if (model != catalog.currentModel) engine.selectPrinter(model)
+        }
+    }
+
+    catalog.extruders.firstOrNull { it.index == choosingCount }?.let { extruder ->
+        ChoiceDialog(
+            title = stringResource(R.string.machine_hotends),
+            choices = (1..extruder.nozzleSlots).map { Choice(it.toString(), it.toString()) },
+            selected = extruder.nozzleCount.toString(),
+            onDismiss = { choosingCount = 0 },
+            onSelect = { count ->
+                choosingCount = 0
+                if (count.toInt() != extruder.nozzleCount) engine.setNozzleCount(extruder.index, count.toInt())
+            },
+        )
+    }
+
     catalog.extruders.firstOrNull { it.index == choosingNozzle }?.let { extruder ->
         ChoiceDialog(
-            title = if (catalog.extruders.size > 1) nozzleName(extruder.index) else stringResource(R.string.machine_nozzle),
+            title = catalog.nozzleLabel(extruder.index),
             choices = extruder.nozzleTypes.map { Choice(it, it) },
             selected = extruder.nozzleType,
             onDismiss = { choosingNozzle = 0 },
@@ -280,7 +378,7 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
                 label = "${index + 1} · ${filament.label}",
                 value = listOfNotNull(
                     filament.type.takeIf { it.isNotEmpty() },
-                    if (dual) nozzleName(filament.extruder) else null,
+                    if (dual) catalog.nozzleLabel(filament.extruder) else null,
                     if (filament.modified) stringResource(R.string.settings_modified) else null,
                 ).joinToString(" · "),
                 leading = { ColorDot(Format.parseColor(filament.color), size = 32.dp) },
@@ -313,7 +411,7 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
             }
         }
 
-        if (printerState.isOnline) {
+        if (printerState.matches(catalog)) {
             val fromPrinter = remember(printerState.status, catalog) { PrinterSync.filaments(printerState.status, catalog) }
             if (fromPrinter.isNotEmpty()) {
                 Hairline(Modifier.padding(vertical = 8.dp))
@@ -433,7 +531,7 @@ private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalo
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (e in catalog.extruders) {
-                        Chip(nozzleName(e.index), onClick = { extruder = e.index }, selected = extruder == e.index)
+                        Chip(catalog.nozzleLabel(e.index), onClick = { extruder = e.index }, selected = extruder == e.index)
                     }
                 }
             }

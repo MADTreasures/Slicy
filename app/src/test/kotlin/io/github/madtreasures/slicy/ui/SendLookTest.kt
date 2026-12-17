@@ -46,6 +46,8 @@ import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.NOZZLE_LEFT
 import io.github.madtreasures.slicy.printerlink.NOZZLE_RIGHT
 import io.github.madtreasures.slicy.printerlink.Nozzle
+import io.github.madtreasures.slicy.printerlink.PrinterCapabilities
+import io.github.madtreasures.slicy.printerlink.PrinterModels
 import io.github.madtreasures.slicy.printerlink.PrinterStatus
 import io.github.madtreasures.slicy.printerlink.StorageState
 import java.io.File
@@ -255,6 +257,38 @@ class SendLookTest {
     }
 
     @Test
+    fun oneNozzleOptionsAndRackProtection() {
+        start()
+        fun show(code: String, kind: Int) {
+            val model = PrinterModels.byCode(code)
+            val saved = printer.copy(model = code, product = model.name, serial = model.serialPrefix + "000000001")
+            val status = idle.copy(
+                capabilities = PrinterCapabilities.of(model),
+                productName = model.name,
+                nozzles = listOf(nozzle(NOZZLE_RIGHT)),
+                amsUnits = listOf(spools.first().copy(kind = kind)),
+            )
+            val slice = result.copy(printerModelId = code, printerModel = model.name, filaments = result.filaments.map { it.copy(extruder = 1) })
+            showSend("send-$code", online(status, saved), sliced.copy(slice = SliceOutcome(slice, null, File(slice.output), "Polarwolf", 1L)))
+        }
+        show("N1", AmsUnit.KIND_AMS_LITE)
+        assertShown("AMS lite", text(R.string.send_bed_leveling), text(R.string.send_flow_calibration), text(R.string.option_on))
+        assertNotShown(text(R.string.send_nozzle_offset), text(R.string.option_auto))
+        assertTrue(canSend())
+        show("C11", AmsUnit.KIND_AMS)
+        assertNotShown(text(R.string.send_flow_calibration), text(R.string.send_nozzle_offset), text(R.string.option_auto))
+        assertTrue(canSend())
+        show("N10", AmsUnit.KIND_AMS_3H)
+        assertShown(text(R.string.send_rack_blocked))
+        assertNotShown(text(R.string.send_rack_blocked_info))
+        assertFalse(canSend())
+        show("unlisted", AmsUnit.KIND_AMS)
+        assertShown(text(R.string.send_unknown_model))
+        assertNotShown(text(R.string.send_unknown_model_info))
+        assertFalse(canSend())
+    }
+
+    @Test
     fun theSendingTellsHowItGoesAndWhyItFailed() {
         start()
         val sending = online()
@@ -274,6 +308,7 @@ class SendLookTest {
             SendProblem.NOT_SIGNED to R.string.send_failed_not_signed,
             SendProblem.REFUSED to R.string.send_failed_refused,
             SendProblem.NO_ANSWER to R.string.send_failed_no_answer,
+            SendProblem.SETUP_CHANGED to R.string.send_setup_changed,
         )
         assertTrue("every way of failing is looked at", lines.keys == SendProblem.entries.toSet())
         for ((problem, line) in lines) {
@@ -283,6 +318,27 @@ class SendLookTest {
             )
             assertShown(text(R.string.send_failed), text(line))
         }
+    }
+
+    @Test
+    fun printerFilamentsNameEachAmsAndEachRackInlet() {
+        start()
+        val holder = tray(255, 0, "PETG", "PETG HF", "#224466")
+        val rack = holder.copy(amsId = 253)
+        val units = spools + listOf(
+            AmsUnit(16, AmsUnit.KIND_AMS_LITE_A2, null, null, listOf(holder.copy(amsId = 16))),
+            AmsUnit(32, AmsUnit.KIND_AMS_3H, null, null, listOf(holder.copy(amsId = 32))),
+            AmsUnit(36, AmsUnit.KIND_AMS_3P, null, null, listOf(holder.copy(amsId = 36))),
+        )
+        val single = PrinterStatus(amsUnits = units, externalSpools = listOf(holder), rackSpools = listOf(rack))
+        page = { PrinterFilaments(single) }
+        shot("one-nozzle-tray-labels")
+        assertShown("AMS 2 Pro A", "AMS HT A", "AMS lite", "AMS 3H", "AMS 3P", text(R.string.tray_external), text(R.string.tray_rack_inlet, 253))
+        assertNotShown(text(R.string.tray_external_left), text(R.string.tray_external_right))
+
+        page = { PrinterFilaments(idle.copy(externalSpools = listOf(holder, holder.copy(amsId = 254)))) }
+        shot("two-nozzle-tray-labels")
+        assertShown(text(R.string.tray_external_left), text(R.string.tray_external_right))
     }
 
     @Test
@@ -308,12 +364,19 @@ class SendLookTest {
         assertShown(text(R.string.discovery_failed))
         assertNotShown(text(R.string.discovery_failed_info))
 
-        // a printer of a model that the app does not support yet: the form says so
+        // A known non-H2D printer has the same setup flow as the H2D.
         val other = printer.copy(model = "N2S", accessCode = "12345678", product = "")
         page = { PrinterFormScreen(other, online(saved = other), app.printers, app.prefs, onClose = {}) }
         shot("form-other-model")
-        assertShown(text(R.string.form_other_model, modelName("N2S")), text(R.string.form_code_saved))
-        assertNotShown("12345678", text(R.string.form_other_model_info))
+        assertShown("Bambu Lab A1", text(R.string.form_code_saved))
+        assertNotShown("12345678", text(R.string.printer_unknown_model), text(R.string.help_a3_a_info))
+
+        // Unknown codes remain editable. A single warning opens its details on demand.
+        val unknown = other.copy(model = "FUTURE", serial = "ZZZ000000001")
+        page = { PrinterFormScreen(unknown, online(saved = unknown), app.printers, app.prefs, onClose = {}) }
+        shot("form-unknown-model")
+        assertShown("FUTURE", text(R.string.printer_unknown_model), text(R.string.form_code_saved), text(R.string.form_save))
+        assertNotShown("12345678", text(R.string.printer_unknown_model_info, "FUTURE"))
     }
 
     @Test

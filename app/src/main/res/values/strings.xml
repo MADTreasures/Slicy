@@ -90,7 +90,7 @@
     <string name="clear_plate_title">Clear the plate?</string>
     <string name="clear_plate_info">All objects are removed from the plate. The files themselves are not touched.</string>
     <string name="empty_title">Open an STL or 3MF file</string>
-    <string name="empty_info">The model is prepared for the H2D on this phone and sent to the printer over your own Wi-Fi network. Nothing leaves your network.</string>
+    <string name="empty_info">Slicy prepares the model for your printer on this phone and sends it over your Wi-Fi network. Nothing leaves your network.</string>
     <string name="legend_left_limit">Limit of the left nozzle</string>
     <string name="legend_right_limit">Limit of the right nozzle</string>
     <string name="nozzle_left">Left nozzle</string>
@@ -147,11 +147,11 @@
     <string name="reset_title">Reset the settings?</string>
     <string name="reset_process_info">All print settings go back to the values of the profile.</string>
     <string name="reset_filament_info">All settings of this filament go back to the values of its profile.</string>
-    <string name="machine_title">Nozzles and plate</string>
+    <string name="machine_title">Printer and build plate</string>
     <string name="machine_printer_differs">The printer reports other nozzles</string>
     <string name="machine_nozzle_diameter">Nozzle size</string>
     <string name="machine_nozzle_size">%1$s mm nozzle</string>
-    <string name="machine_nozzle_info">The size applies to both nozzles. It has to match the nozzles that are installed.</string>
+    <string name="machine_nozzle_info">Choose the diameter of the nozzle in your printer. If it has several nozzles, the selected diameter applies to all of them.</string>
     <string name="machine_nozzle_kind">Nozzle type</string>
     <string name="machine_nozzle">Nozzle</string>
     <string name="machine_plate">Build plate</string>
@@ -171,7 +171,7 @@
     <string name="filament_color">Colour</string>
     <string name="filament_color_code">Colour code</string>
     <string name="filament_nozzle">Printed with</string>
-    <string name="filament_nozzle_info">The spool has to be loaded on the side of this nozzle.</string>
+    <string name="filament_nozzle_info">Choose the nozzle that the spool feeds.</string>
     <string name="filament_search">Search</string>
 
     <!-- printers -->
@@ -184,14 +184,14 @@
     <string name="printer_none_info">The app finds printers in the same Wi-Fi network; the IP address can be entered by hand as well.</string>
     <string name="printer_saved">My printers</string>
     <string name="printer_help_title">What the printer needs</string>
-    <string name="printer_help_info">1. On the printer\'s screen, open the settings and switch on “LAN Only Mode”. The printer then no longer connects to the Bambu Lab cloud.\n2. On the same page, switch on “Developer Mode”. Without it the printer accepts print jobs from Bambu Lab\'s own software only.\n3. The page also shows the IP address and the access code that this app asks for.\n4. Plug a USB stick into the printer: the print file is stored on it before the print starts.\n5. Phone and printer have to be in the same Wi-Fi network.</string>
+    <string name="printer_help_info">Connect your phone and printer to the same Wi-Fi network.</string>
     <string name="printer_help_privacy_info">The app talks to the printer directly and only inside your own network. The access code is stored encrypted on this phone.</string>
     <string name="printer_not_developer_mode">Developer Mode is switched off.</string>
     <string name="printer_not_developer_mode_info">The printer does not accept commands from this app: Developer Mode is switched off. It is found in the printer\'s settings, next to LAN Only Mode.</string>
-    <string name="printer_no_storage">There is no USB stick in the printer.</string>
-    <string name="printer_no_storage_info">One is needed for sending print files.</string>
-    <string name="printer_bad_storage">The printer cannot write to its USB stick.</string>
-    <string name="printer_bad_storage_info">It may be defective, full, or formatted in a way the printer cannot use.</string>
+    <string name="printer_no_storage">No storage detected.</string>
+    <string name="printer_no_storage_info">The printer needs writable storage to receive a print file.</string>
+    <string name="printer_bad_storage">The printer cannot write to storage.</string>
+    <string name="printer_bad_storage_info">Check the storage device for free space, write protection and a compatible file system.</string>
     <string name="printer_messages">The printer reports: %1$s</string>
     <string name="printer_messages_info">Its screen shows what that means.</string>
     <string name="printer_filaments">Filaments in the printer</string>
@@ -289,8 +289,6 @@
     <string name="form_serial_missing">Please enter the serial number of the printer.</string>
     <string name="form_serial_missing_info">It is shown in the printer\'s settings under device information.</string>
     <string name="form_name">Name (optional)</string>
-    <string name="form_other_model">This is a %1$s.</string>
-    <string name="form_other_model_info">The app prepares prints for the H2D only and does not send to other models.</string>
     <string name="form_save">Check and save</string>
     <string name="form_checking">Asking the printer…</string>
     <string name="discovery_title">Found in the Wi-Fi network</string>
@@ -310,9 +308,9 @@
     <string name="send_printer_busy">The printer is busy with a print.</string>
     <string name="send_printer_busy_info">A new job can only be sent once it has finished.</string>
     <string name="send_other_model">This file was sliced for the %1$s, but the printer is a %2$s.</string>
-    <string name="send_nozzle_size">Sliced for %1$s mm nozzles, but the printer has a %2$s mm nozzle.</string>
-    <string name="send_nozzle_size_info">Change the nozzle size under “Nozzles and plate” and slice again.</string>
-    <string name="send_nozzle_differs_info">The printer has other nozzles than the ones set under “Nozzles and plate”. The print may still succeed, but flow and speed are not tuned for them.</string>
+    <string name="send_nozzle_size">Sliced for %1$s mm, installed size %2$s mm.</string>
+    <string name="send_nozzle_size_info">Change the nozzle size under “Printer and build plate” and slice again.</string>
+    <string name="send_nozzle_differs_info">The installed nozzle type differs from the profile. Check the nozzle type under “Printer and build plate” so the flow and speed match your printer.</string>
     <string name="send_filament_missing">At least one filament has no spool in the printer.</string>
     <string name="send_filament_missing_info">Load a matching spool or choose one below.</string>
     <string name="send_filaments">Spools</string>
@@ -323,10 +321,10 @@
     <string name="send_flow_calibration">Flow dynamics calibration</string>
     <string name="send_flow_calibration_info">The printer measures how the filament flows, for cleaner corners and seams.</string>
     <string name="send_nozzle_offset">Nozzle offset calibration</string>
-    <string name="send_nozzle_offset_info">The printer measures the offset between its two nozzles. Useful after a nozzle has been changed.</string>
+    <string name="send_nozzle_offset_info">The printer measures the offset between the nozzles. This is useful after you change a nozzle.</string>
     <string name="send_timelapse">Record a timelapse</string>
     <string name="send_start">Send and print</string>
-    <string name="send_info">The file is transferred over your Wi-Fi network to the USB stick in the printer; the print starts right afterwards. Please make sure beforehand that the build plate is empty.</string>
+    <string name="send_info">The print starts as soon as the printer receives the file over your Wi-Fi network. Check that the build plate is empty before sending.</string>
     <string name="send_choose_spool">Spool for filament %1$d (%2$s)</string>
     <string name="send_no_spools">The printer reports no spool for this nozzle.</string>
     <string name="send_spool_none">no matching spool</string>
@@ -343,14 +341,14 @@
     <string name="send_failed_access_code">The printer rejected the access code.</string>
     <string name="send_failed_access_code_info">The current code is shown on the printer\'s screen; it can be corrected in the printer settings of this app.</string>
     <string name="send_failed_storage">The printer could not store the file.</string>
-    <string name="send_failed_storage_info">Is there a USB stick in the printer, and is there space left on it?</string>
+    <string name="send_failed_storage_info">Check that the printer detects its storage device and has space for the file.</string>
     <string name="send_failed_connection">The connection to the printer broke.</string>
     <string name="send_failed_connection_info">Please look at the printer to see what happened before sending again.</string>
     <string name="send_failed_not_signed">The printer ignores the start command because Developer Mode is switched off.</string>
-    <string name="send_failed_not_signed_info">Switch it on in the printer\'s settings (next to LAN Only Mode) and send again. The file is already on the USB stick and can also be started on the printer itself.</string>
+    <string name="send_failed_not_signed_info">Turn on Developer Mode in the LAN settings and send again. You can also start the saved file on the printer.</string>
     <string name="send_failed_refused">The printer has refused the print.</string>
     <string name="send_failed_no_answer">The file is on the printer, but the printer did not confirm the start.</string>
-    <string name="send_failed_no_answer_info">Please look at the printer: the print may be running; otherwise the file can be started there from the USB stick.</string>
+    <string name="send_failed_no_answer_info">Check whether the printer has started. If it has not, you can start the saved file on the printer.</string>
     <string name="send_show_printer">Show printer</string>
     <string name="option_auto">Automatic</string>
     <string name="option_auto_info">the printer decides whether it is needed</string>
@@ -360,12 +358,12 @@
     <!-- about -->
     <string name="about_title">About this app</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_summary_info">Slicy prepares STL and 3MF files for the Bambu Lab H2D right on the phone and sends them to the printer over the local network – without a PC and without a cloud.</string>
+    <string name="about_summary_info">Slicy prepares STL, OBJ and 3MF files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service.</string>
     <string name="about_privacy_title">The data stays here</string>
     <string name="about_privacy_info">• Models are sliced on this phone. No file, no setting and no statistic goes to any server.\n• The app contains no advertising, no usage analysis and no crash reporting.\n• Network connections exist to the printer that was set up only – and only if its address belongs to a local network. The connections are encrypted.\n• The access code of the printer is stored encrypted on this phone. The data of the app is excluded from Android\'s cloud backup.\n• Android demands the “Internet” permission for every network connection, also inside the home network; the app does not use it for anything else.</string>
     <string name="about_engine_title">Slicing engine</string>
     <string name="about_engine_name" translatable="false">Bambu Studio %1$s</string>
-    <string name="about_engine_info">Slicing is done by the engine of Bambu Studio %1$s (libslic3r), with Bambu Lab\'s profiles for the H2D. It runs completely inside this app.</string>
+    <string name="about_engine_info">Slicy uses the Bambu Studio %1$s slicing engine (libslic3r) and the Bambu Lab profiles for your printer. The engine runs entirely on your phone.</string>
     <string name="about_license_title">Licence</string>
     <string name="about_license_name">GNU Affero General Public License, version 3</string>
     <string name="about_license_info">Slicy is free software under the GNU Affero General Public License, version 3. Whoever receives the app is entitled to its complete source code; it is part of the project that the app was built from. The app comes without any warranty.</string>
@@ -374,5 +372,5 @@
     <string name="about_license_show">Licence text</string>
     <string name="about_notices_show">Components and their licences</string>
     <string name="about_disclaimer_title">An independent project</string>
-    <string name="about_disclaimer_info">Slicy is not a product of Bambu Lab and is not connected with Bambu Lab in any way. “Bambu Lab”, “Bambu Studio” and “H2D” are names of their respective owners. Use at your own risk: always check the preview before printing, and do not leave a running printer unattended.</string>
+    <string name="about_disclaimer_info">Slicy is independent of Bambu Lab. “Bambu Lab”, “Bambu Studio” and the printer names belong to their respective owners. Use Slicy at your own risk. Check the preview before printing and never leave the printer running unattended.</string>
 </resources>

@@ -59,12 +59,16 @@ import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
+import io.github.madtreasures.slicy.core.PrinterSync
 import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.core.ProbeResult
 import io.github.madtreasures.slicy.core.SavedPrinter
 import io.github.madtreasures.slicy.core.modelName
+import io.github.madtreasures.slicy.core.printerModel
+import io.github.madtreasures.slicy.printerlink.AmsUnit
 import io.github.madtreasures.slicy.printerlink.CertificateInfo
 import io.github.madtreasures.slicy.printerlink.DiscoveredPrinter
+import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_FIRST
 import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_LEFT
 import io.github.madtreasures.slicy.printerlink.EXTERNAL_SPOOL_RIGHT
 import io.github.madtreasures.slicy.printerlink.FilamentTray
@@ -72,12 +76,13 @@ import io.github.madtreasures.slicy.printerlink.LanGuard
 import io.github.madtreasures.slicy.printerlink.LinkProblem
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.PrinterEndpoint
+import io.github.madtreasures.slicy.printerlink.PrinterModel
+import io.github.madtreasures.slicy.printerlink.PrinterModels
+import io.github.madtreasures.slicy.printerlink.PrinterSeries
 import io.github.madtreasures.slicy.printerlink.PrinterStatus
+import io.github.madtreasures.slicy.printerlink.StorageKind
 import io.github.madtreasures.slicy.printerlink.nozzleToSlicerExtruder
 import kotlinx.coroutines.launch
-
-/** Model code of the printer this app prepares prints for. */
-const val SUPPORTED_MODEL = "O1D"
 
 /** Reaching devices in the home network is a permission of its own from Android 17 on. */
 private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -133,19 +138,26 @@ fun printStateText(status: PrinterStatus): String = when (status.gcodeState) {
     else -> status.gcodeState
 }
 
-/** "AMS A", "AMS HT A": the units are lettered in the order of their numbers. */
+/** Regular units and high-temperature units each count from A. Built-in units have a fixed name. */
 @Composable
-fun amsName(amsId: Int): String =
-    if (amsId >= 128) stringResource(R.string.tray_ams_ht, ('A' + (amsId - 128).coerceIn(0, 25)).toString())
-    else stringResource(R.string.tray_ams, ('A' + amsId.coerceIn(0, 25)).toString())
+fun amsName(amsId: Int, unit: AmsUnit? = null): String = when {
+    amsId >= 128 -> stringResource(R.string.tray_ams_ht, ('A' + (amsId - 128).coerceIn(0, 25)).toString())
+    unit?.kind == AmsUnit.KIND_AMS_2_PRO -> stringResource(R.string.tray_ams_pro, ('A' + amsId.coerceIn(0, 25)).toString())
+    unit != null && unit.kind != AmsUnit.KIND_UNKNOWN && unit.kind != AmsUnit.KIND_AMS -> unit.name
+    else -> stringResource(R.string.tray_ams, ('A' + amsId.coerceIn(0, 25)).toString())
+}
 
 /** Where a spool sits, e.g. "AMS A · slot 2". */
 @Composable
-fun trayName(amsId: Int, slotId: Int, dualNozzle: Boolean): String = when {
-    amsId == EXTERNAL_SPOOL_LEFT -> stringResource(R.string.tray_external_left)
-    amsId == EXTERNAL_SPOOL_RIGHT -> stringResource(if (dualNozzle) R.string.tray_external_right else R.string.tray_external)
-    amsId >= 128 -> amsName(amsId)
-    else -> stringResource(R.string.tray_slot, amsName(amsId), slotId + 1)
+fun trayName(amsId: Int, slotId: Int, dualNozzle: Boolean, status: PrinterStatus? = null): String {
+    val unit = status?.amsUnits?.firstOrNull { it.id == amsId }
+    return when {
+        amsId == EXTERNAL_SPOOL_LEFT -> stringResource(if (dualNozzle) R.string.tray_external_left else R.string.tray_external)
+        amsId == EXTERNAL_SPOOL_RIGHT -> stringResource(if (dualNozzle) R.string.tray_external_right else R.string.tray_external)
+        amsId >= EXTERNAL_SPOOL_FIRST -> stringResource(R.string.tray_rack_inlet, amsId)
+        amsId >= 128 || unit?.kind == AmsUnit.KIND_AMS_HT -> amsName(amsId, unit)
+        else -> stringResource(R.string.tray_slot, amsName(amsId, unit), slotId + 1)
+    }
 }
 
 /** What is in a slot, e.g. "PLA Basic". */
@@ -156,9 +168,48 @@ fun trayContent(tray: FilamentTray): String = when {
     else -> tray.type
 }
 
-/** What a printer needs before the app can talk to it: the help of the screens that set one up. */
 @Composable
-private fun printerHelp(): String = stringResource(R.string.printer_help_info) + "\n\n" + stringResource(R.string.printer_help_privacy_info)
+fun storageName(storage: StorageKind): String = stringResource(
+    when (storage) {
+        StorageKind.SD_CARD -> R.string.printer_storage_sd
+        StorageKind.USB -> R.string.printer_storage_usb
+        StorageKind.UNKNOWN -> R.string.printer_storage_generic
+    },
+)
+
+/** Family-specific instructions only appear inside the help dialog. */
+@Composable
+private fun printerHelp(model: PrinterModel?, storage: StorageKind = StorageKind.UNKNOWN): String {
+    val lan = when (model?.series) {
+        PrinterSeries.P1 -> R.string.help_a3_p1_info
+        PrinterSeries.A1, PrinterSeries.A2 -> R.string.help_a3_a_info
+        PrinterSeries.X1 -> R.string.help_a3_x1_info
+        PrinterSeries.H2, PrinterSeries.H3, PrinterSeries.X2, PrinterSeries.P2, PrinterSeries.P3 -> R.string.help_a3_touch_info
+        else -> R.string.help_a3_unknown_info
+    }
+    val medium = storage.takeUnless { it == StorageKind.UNKNOWN } ?: model?.storage ?: StorageKind.UNKNOWN
+    return listOf(
+        stringResource(R.string.printer_help_info),
+        stringResource(lan),
+        stringResource(R.string.help_a3_developer_info),
+        stringResource(if (model?.series == PrinterSeries.P1 || model?.series == PrinterSeries.A1 || model?.series == PrinterSeries.A2)
+            R.string.help_a3_camera_local_info else R.string.help_a3_camera_info),
+        stringResource(R.string.help_a3_storage_info, storageName(medium)),
+        stringResource(R.string.printer_help_privacy_info),
+    ).joinToString("\n\n")
+}
+
+@Composable
+private fun UnknownModel(code: String) {
+    if (code.isNotBlank() && PrinterModels.find(PrinterSync.canonicalCode(code)) == null) {
+        StatusLine(
+            stringResource(R.string.printer_unknown_model),
+            Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            StatusKind.WARNING,
+            info = stringResource(R.string.printer_unknown_model_info, modelName(code)),
+        )
+    }
+}
 
 // --- the connection -----------------------------------------------------------------------------
 
@@ -260,13 +311,22 @@ private fun CertificateDialog(certificate: CertificateInfo, ip: String, changed:
 // --- the printers that are set up ---------------------------------------------------------------
 
 @Composable
-fun PrinterSettingsScreen(printerState: PrintersState, printers: PrinterRepository, prefs: Prefs, onBack: () -> Unit, onOpen: (Screen) -> Unit) {
+fun PrinterSettingsScreen(
+    printerState: PrintersState,
+    printers: PrinterRepository,
+    prefs: Prefs,
+    onBack: () -> Unit,
+    onOpen: (Screen) -> Unit,
+    profileSwitch: @Composable () -> Unit = {},
+) {
     LocalNetworkPermission(printers, prefs, wanted = true)
+    val current = printerState.status.takeIf { printerState.isOnline }
+    val activeModel = current?.model?.takeIf { it.known } ?: printerState.active?.resolvedModel
 
     SubScreen(
         title = stringResource(R.string.printer_settings),
         onBack = onBack,
-        info = printerHelp(),
+        info = printerHelp(activeModel, current?.capabilities?.storage ?: StorageKind.UNKNOWN),
         infoTitle = stringResource(R.string.printer_help_title),
         actions = { IconAction(SlicyIcons.Add, stringResource(R.string.printer_add), onClick = { onOpen(Screen.PrinterForm(null)) }) },
     ) {
@@ -298,10 +358,13 @@ fun PrinterSettingsScreen(printerState: PrintersState, printers: PrinterReposito
             }
         }
 
+        if (active != null) profileSwitch()
         if (printerState.printers.isNotEmpty()) {
             SectionTitle(stringResource(R.string.printer_saved))
             for (printer in printerState.printers) {
                 val selected = printer.id == printerState.activeId
+                val model = if (selected && activeModel != null) activeModel else printer.resolvedModel
+                val shortName = if (model.known) model.shortName else modelName(printer.model)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -320,13 +383,14 @@ fun PrinterSettingsScreen(printerState: PrintersState, printers: PrinterReposito
                     Column(Modifier.weight(1f)) {
                         Text(printer.title, style = MaterialTheme.typography.bodyLarge, color = SlicyColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            listOf(modelName(printer.model).takeIf { it != printer.title }, printer.ip).filter { !it.isNullOrBlank() }.joinToString(" · "),
+                            listOfNotNull(shortName.takeIf { it.isNotBlank() && it != printer.title && model.name != printer.title }, printer.ip).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                             color = SlicyColors.TextSecondary,
                         )
                     }
                     IconAction(SlicyIcons.Edit, stringResource(R.string.printer_edit), onClick = { onOpen(Screen.PrinterForm(printer.id)) })
                 }
+                UnknownModel(printer.model)
             }
         }
         Spacer(Modifier.height(32.dp))
@@ -337,17 +401,18 @@ fun PrinterSettingsScreen(printerState: PrintersState, printers: PrinterReposito
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrinterFilaments(status: PrinterStatus, modifier: Modifier = Modifier) {
-    if (status.amsUnits.isEmpty() && status.externalSpools.isEmpty()) return
+    if (status.amsUnits.isEmpty() && status.externalSpools.isEmpty() && status.rackSpools.isEmpty()) return
     val dual = status.isDualNozzle
     Column(modifier) {
         SectionTitle(stringResource(R.string.printer_filaments))
         val groups = ArrayList<Pair<String, List<FilamentTray>>>()
         for (unit in status.amsUnits) {
             val nozzle = unit.nozzleId
-            val title = if (dual && nozzle != null) amsName(unit.id) + " · " + nozzleName(nozzleToSlicerExtruder(nozzle)) else amsName(unit.id)
+            val name = amsName(unit.id, unit)
+            val title = if (dual && nozzle != null) name + " · " + nozzleName(nozzleToSlicerExtruder(nozzle)) else name
             groups.add(title to unit.trays)
         }
-        for (spool in status.externalSpools) groups.add(trayName(spool.amsId, 0, dual) to listOf(spool))
+        for (spool in status.externalSpools + status.rackSpools) groups.add(trayName(spool.amsId, 0, dual) to listOf(spool))
         for ((title, trays) in groups) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyMedium, color = SlicyColors.Text)
@@ -383,7 +448,12 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
     val savedCode = existing?.accessCode.orEmpty()
     var code by remember { mutableStateOf("") }
     var codeShown by remember { mutableStateOf(false) }
-    var model by remember { mutableStateOf(existing?.model.orEmpty()) }
+    // A discovery code belongs to one serial. Editing the serial must not keep the old model.
+    var announcedModel by remember { mutableStateOf(existing?.model.orEmpty()) }
+    var announcedSerial by remember { mutableStateOf(existing?.serial.orEmpty()) }
+    fun modelCode(number: String) = announcedModel.takeIf { number.equals(announcedSerial, ignoreCase = true) }.orEmpty()
+    val model = modelCode(serial)
+    val selectedModel = printerModel(model, existing?.product?.takeIf { existing.serial == serial }.orEmpty(), serial)
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Issue?>(null) }
     var question by remember { mutableStateOf<CertificateInfo?>(null) }
@@ -411,7 +481,7 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
                 ip = address,
                 serial = serialNumber,
                 accessCode = accessCode(),
-                model = model,
+                model = modelCode(serialNumber),
                 pinnedCertificate = pinned,
                 product = existing?.product?.takeIf { existing.serial == serialNumber }.orEmpty(),
             ),
@@ -421,7 +491,7 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
 
     /** Logs in once with what was entered; only a printer that answers is saved. */
     suspend fun login(address: String, serialNumber: String, pinned: String?) {
-        when (val result = printers.test(PrinterEndpoint(address, serialNumber, accessCode(), pinned))) {
+        when (val result = printers.test(PrinterEndpoint(address, serialNumber, accessCode(), pinned, model = modelCode(serialNumber)))) {
             is LinkState.Online -> store(address, serialNumber, pinned)
             is LinkState.Offline -> error = linkProblemText(resources, result.problem, result.detail, address)
             else -> error = Issue(resources.getString(R.string.link_failed))
@@ -480,13 +550,14 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
     SubScreen(
         title = stringResource(if (existing == null) R.string.printer_add else R.string.printer_edit),
         onBack = onClose,
-        info = printerHelp(),
+        info = printerHelp(selectedModel),
         infoTitle = stringResource(R.string.printer_help_title),
     ) {
         if (existing == null) Discovery(printerState) { found ->
             ip = found.ip
             serial = found.serial
-            model = found.model
+            announcedSerial = found.serial
+            announcedModel = found.model
             if (name.isBlank()) name = found.name
             error = null
         }
@@ -559,13 +630,9 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
             modifier = fieldModifier,
         )
 
-        if (model.isNotEmpty() && model != SUPPORTED_MODEL) {
-            StatusLine(
-                stringResource(R.string.form_other_model, modelName(model)),
-                Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                StatusKind.WARNING,
-                info = stringResource(R.string.form_other_model_info),
-            )
+        if (selectedModel.known || model.isNotBlank()) {
+            ValueRow(stringResource(R.string.printer_model_label), if (selectedModel.known) selectedModel.name else modelName(model))
+            UnknownModel(model)
         }
         error?.let { StatusLine(it.line, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), StatusKind.ERROR, info = it.info) }
 
@@ -659,8 +726,9 @@ internal fun Discovery(printerState: PrintersState, onPick: (DiscoveredPrinter) 
     SectionTitle(stringResource(R.string.discovery_title), info = if (found.isEmpty()) "" else stringResource(R.string.discovery_pick_info))
     val known = printerState.printers.map { it.serial.uppercase() }.toSet()
     for (printer in found) {
+        val model = printerModel(printer.model, "", printer.serial)
         val details = listOfNotNull(
-            modelName(printer.model).takeIf { it.isNotBlank() },
+            if (model.known) model.shortName else modelName(printer.model).takeIf { it.isNotBlank() },
             printer.ip,
             if (printer.serial.uppercase() in known) stringResource(R.string.discovery_known) else null,
             if (printer.connectType == "cloud") stringResource(R.string.discovery_cloud) else null,
@@ -671,6 +739,7 @@ internal fun Discovery(printerState: PrintersState, onPick: (DiscoveredPrinter) 
             leading = { Icon(SlicyIcons.Printer, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(26.dp)) },
             onClick = { onPick(printer) },
         )
+        UnknownModel(printer.model)
     }
     when {
         printerState.discoveryFailed -> StatusLine(

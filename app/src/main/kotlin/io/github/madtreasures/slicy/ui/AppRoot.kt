@@ -185,6 +185,17 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     val heroFullScreen = screen == null && tab == Tab.PRINTER && ui.heroFullScreen
     val barVisible = screen == null && !previewOpen && !heroFullScreen
 
+    val profileSwitch: @Composable () -> Unit = {
+        ProfileSwitchRow(state, printerState, onSwitch = { target ->
+            engine.selectPrinter(target.model, target.nozzle)
+            // A new printer invalidates the slice. A stored job cannot change with the profile.
+            if (screen == Screen.Send || screen is Screen.SendAgain) {
+                ui.previewWanted = false
+                navigator.select(Tab.FILES)
+            }
+        })
+    }
+
     LaunchedEffect(engine) {
         engine.notices.collectOnMain { notice ->
             when (notice) {
@@ -263,7 +274,11 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                             val job = printerState.active?.let { active ->
                                 JobTracker.current(historyState.jobs, active.serial, printerState.status, System.currentTimeMillis())
                             }
-                            DashboardTab(printerState, printers, prefs, ui, onOpen = navigator::open, hero3d = { JobHero(job, Modifier.fillMaxSize()) })
+                            DashboardTab(
+                                printerState, printers, prefs, ui, onOpen = navigator::open,
+                                hero3d = { JobHero(job, Modifier.fillMaxSize()) },
+                                profileSwitch = { if (printerState.printers.size == 1 && prefs.profileUntouched) profileSwitch() },
+                            )
                         }
                         Tab.FILES -> EngineGate(state, stringResource(R.string.tab_files)) {
                             WorkspaceScreen(
@@ -272,6 +287,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                                 memory = ui.plateCamera,
                                 showPreview = showPreview,
                                 onShowPreview = { ui.previewWanted = true },
+                                profileSwitch = profileSwitch,
                                 onClosePreview = { ui.previewWanted = false },
                                 onAddFiles = { runCatching { openFiles.launch(arrayOf("*/*")) } },
                                 onSave = {
@@ -293,7 +309,9 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                 Screen.Filaments -> FilamentsScreen(state, printerState, engine, onBack = navigator::back, onOpen = navigator::open)
                 is Screen.FilamentSettings -> FilamentSettingsScreen(state, engine, screen.index, onBack = navigator::back)
                 Screen.Process -> ProcessScreen(state, engine, onBack = navigator::back)
-                Screen.PrinterSettings -> PrinterSettingsScreen(printerState, printers, prefs, onBack = navigator::back, onOpen = navigator::open)
+                Screen.PrinterSettings -> PrinterSettingsScreen(
+                    printerState, printers, prefs, onBack = navigator::back, onOpen = navigator::open, profileSwitch = profileSwitch,
+                )
                 is Screen.PrinterForm -> {
                     val existing = printerState.printers.firstOrNull { it.id == screen.printerId }
                     if (screen.printerId != null && existing == null) {
@@ -304,6 +322,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                     }
                 }
                 Screen.Send -> SendScreen(
+                    profileSwitch = profileSwitch,
                     job = remember(state.slice, state.catalog) { SendJob.of(state) },
                     catalog = state.catalog,
                     printerState = printerState,
@@ -333,6 +352,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                     }
                 }
                 is Screen.SendAgain -> SendAgainScreen(
+                    profileSwitch = profileSwitch,
                     entry = historyState.job(screen.id),
                     printerState = printerState,
                     printers = printers,

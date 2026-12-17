@@ -1,0 +1,296 @@
+{
+  "step": "A3",
+  "base": "e41cad71fb19931e854557397b83377c24070e2c",
+  "summary": "All 16 printer profiles are selectable. The same model, nozzle, material and readiness checks apply to new jobs and reprints. Rack starts require the per-plate mapping introduced in A4.",
+  "bundle": {
+    "version": "9d7d8169d3693ebe",
+    "files": 2874,
+    "models": 16
+  },
+  "screens": {
+    "Profile": "Choose a printer by series, name, volume and nozzle system. The selected model sets the default diameter (normally 0.4 mm), available plates, presets and extruders. Change diameter, hotend types and rack inventory on the same page. Display the effective materials and main/auxiliary nozzle names for X2D.",
+    "Files": "Display model, bed and nozzles. Suggest a matching printer profile when the active printer or its known diameter differs. Switching requires an explicit tap, refreshes the scene and profile and invalidates the slice.",
+    "Printer and printer settings": "Show the family name on discovery, setup, saved printers and dashboard. Accept unknown codes with a warning. Offer an explicit switch during first setup when the profile is untouched. Tailor setup, LAN mode, developer mode, live view and storage help to the family.",
+    "Send and history": "Use model IDs and revision aliases, the working nozzle diameters, available slots, storage and calibration capabilities. A stored job retains its original requirements even when the current profile changes. Recheck the live connection, printer and spool IDs before upload and before starting. Block unknown printers and printers requiring nozzle mapping. Return to Files when the user switches the profile from Send. A changed spool type, material ID or colour in the same slot also stops the start. A reported change in the remaining amount alone does not.",
+    "About": "Remove the old H2D limitation and describe the bundled profiles."
+  },
+  "persistence": [
+    "Restore by stable printer model ID and nozzle diameter, accepting older name-only selections. Restore process, bed, filament choices and applicable overrides. On stale values keep the engine defaults, persist the repaired choices and show a short warning with details behind ⓘ.",
+    "Store explicit hotend types and rack counts by model and extruder. For a single hotend, also key by diameter. Do not force a mixed rack to one type just because its current inventory happens to be uniform.",
+    "Keep original printer IDs and certificate pins. Read existing Android Keystore AES-GCM records and migrate legacy Base64 records on load. On encryption failure a new code lives only for this session. Preserve unchanged ciphertext across a temporary key failure and metadata edits.",
+    "A recognized version reply corrects a conflicting discovery code for later connections. Ignore delayed replies belonging to a previous session."
+  ],
+  "sync": "Prefer a recognized live status. Resolve aliases and product/serial hints against the engine catalog. Synchronize AMS, AMS lite, AMS 2 Pro, AMS HT, external spools and rack inlets, assigning the main extruder when there is no side. Do not guess a common diameter for mismatched nozzles.",
+  "shared_files": {
+    "app/build.gradle.kts": "Pass the optional sample directory to tests. Recorded status files stay outside the app and repository.",
+    "ui/Dashboard.kt": "Offer first-printer switching and show the appropriate storage medium for storage faults.",
+    "ui/AppRoot.kt": "Route explicit profile switches, including from a reprint.",
+    "journey/FakePrinter.kt": "Add flat A1 mini status and version alongside the existing H2D reports.",
+    "journey/InfoAuditJourneyTest.kt": "Visit the picker, rack and count dialog in English and German. Explanations.names() also picks up all new *_info strings automatically.",
+    "docs/next-steps/reports/A3.json": "Record implementation, evidence and limitations."
+  },
+  "strings_added_both_languages": {
+    "label": [
+      "machine_model",
+      "machine_models",
+      "machine_series",
+      "machine_hotends",
+      "machine_main",
+      "machine_auxiliary",
+      "printer_model_label",
+      "profile_switch_action"
+    ],
+    "value": [
+      "machine_volume",
+      "machine_single",
+      "machine_dual",
+      "machine_rack",
+      "machine_hotends_count",
+      "printer_storage_sd",
+      "printer_storage_usb",
+      "printer_storage_generic",
+      "tray_ams_pro",
+      "tray_rack_inlet"
+    ],
+    "short warning": [
+      "printer_unknown_model",
+      "send_unknown_model",
+      "send_rack_blocked",
+      "send_setup_changed",
+      "profile_restored_default"
+    ],
+    "explanation behind ⓘ": [
+      "help_a3_a_info",
+      "help_a3_camera_info",
+      "help_a3_camera_local_info",
+      "help_a3_developer_info",
+      "help_a3_p1_info",
+      "help_a3_storage_info",
+      "help_a3_touch_info",
+      "help_a3_unknown_info",
+      "help_a3_x1_info",
+      "machine_hotends_info",
+      "machine_model_info",
+      "printer_unknown_model_info",
+      "profile_restored_default_info",
+      "profile_switch_info",
+      "send_rack_blocked_info",
+      "send_setup_changed_info",
+      "send_storage_info",
+      "send_unknown_model_info"
+    ]
+  },
+  "strings_changed_or_removed": {
+    "en": {
+      "about_disclaimer_info": {
+        "old": "Slicy is not a product of Bambu Lab and is not connected with Bambu Lab in any way. “Bambu Lab”, “Bambu Studio” and “H2D” are names of their respective owners. Use at your own risk: always check the preview before printing, and do not leave a running printer unattended.",
+        "new": "Slicy is independent of Bambu Lab. “Bambu Lab”, “Bambu Studio” and the printer names belong to their respective owners. Use Slicy at your own risk. Check the preview before printing and never leave the printer running unattended."
+      },
+      "about_engine_info": {
+        "old": "Slicing is done by the engine of Bambu Studio %1$s (libslic3r), with Bambu Lab\\'s profiles for the H2D. It runs completely inside this app.",
+        "new": "Slicy uses the Bambu Studio %1$s slicing engine (libslic3r) and the Bambu Lab profiles for your printer. The engine runs entirely on your phone."
+      },
+      "about_summary_info": {
+        "old": "Slicy prepares STL and 3MF files for the Bambu Lab H2D right on the phone and sends them to the printer over the local network – without a PC and without a cloud.",
+        "new": "Slicy prepares STL, OBJ and 3MF files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service."
+      },
+      "empty_info": {
+        "old": "The model is prepared for the H2D on this phone and sent to the printer over your own Wi-Fi network. Nothing leaves your network.",
+        "new": "Slicy prepares the model for your printer on this phone and sends it over your Wi-Fi network. Nothing leaves your network."
+      },
+      "filament_nozzle_info": {
+        "old": "The spool has to be loaded on the side of this nozzle.",
+        "new": "Choose the nozzle that the spool feeds."
+      },
+      "form_other_model": {
+        "old": "This is a %1$s.",
+        "new": null
+      },
+      "form_other_model_info": {
+        "old": "The app prepares prints for the H2D only and does not send to other models.",
+        "new": null
+      },
+      "machine_nozzle_info": {
+        "old": "The size applies to both nozzles. It has to match the nozzles that are installed.",
+        "new": "Choose the diameter of the nozzle in your printer. If it has several nozzles, the selected diameter applies to all of them."
+      },
+      "machine_title": {
+        "old": "Nozzles and plate",
+        "new": "Printer and build plate"
+      },
+      "printer_bad_storage": {
+        "old": "The printer cannot write to its USB stick.",
+        "new": "The printer cannot write to storage."
+      },
+      "printer_bad_storage_info": {
+        "old": "It may be defective, full, or formatted in a way the printer cannot use.",
+        "new": "Check the storage device for free space, write protection and a compatible file system."
+      },
+      "printer_help_info": {
+        "old": "1. On the printer\\'s screen, open the settings and switch on “LAN Only Mode”. The printer then no longer connects to the Bambu Lab cloud.\\n2. On the same page, switch on “Developer Mode”. Without it the printer accepts print jobs from Bambu Lab\\'s own software only.\\n3. The page also shows the IP address and the access code that this app asks for.\\n4. Plug a USB stick into the printer: the print file is stored on it before the print starts.\\n5. Phone and printer have to be in the same Wi-Fi network.",
+        "new": "Connect your phone and printer to the same Wi-Fi network."
+      },
+      "printer_no_storage": {
+        "old": "There is no USB stick in the printer.",
+        "new": "No storage detected."
+      },
+      "printer_no_storage_info": {
+        "old": "One is needed for sending print files.",
+        "new": "The printer needs writable storage to receive a print file."
+      },
+      "send_failed_no_answer_info": {
+        "old": "Please look at the printer: the print may be running; otherwise the file can be started there from the USB stick.",
+        "new": "Check whether the printer has started. If it has not, you can start the saved file on the printer."
+      },
+      "send_failed_not_signed_info": {
+        "old": "Switch it on in the printer\\'s settings (next to LAN Only Mode) and send again. The file is already on the USB stick and can also be started on the printer itself.",
+        "new": "Turn on Developer Mode in the LAN settings and send again. You can also start the saved file on the printer."
+      },
+      "send_failed_storage_info": {
+        "old": "Is there a USB stick in the printer, and is there space left on it?",
+        "new": "Check that the printer detects its storage device and has space for the file."
+      },
+      "send_info": {
+        "old": "The file is transferred over your Wi-Fi network to the USB stick in the printer; the print starts right afterwards. Please make sure beforehand that the build plate is empty.",
+        "new": "The print starts as soon as the printer receives the file over your Wi-Fi network. Check that the build plate is empty before sending."
+      },
+      "send_nozzle_differs_info": {
+        "old": "The printer has other nozzles than the ones set under “Nozzles and plate”. The print may still succeed, but flow and speed are not tuned for them.",
+        "new": "The installed nozzle type differs from the profile. Check the nozzle type under “Printer and build plate” so the flow and speed match your printer."
+      },
+      "send_nozzle_offset_info": {
+        "old": "The printer measures the offset between its two nozzles. Useful after a nozzle has been changed.",
+        "new": "The printer measures the offset between the nozzles. This is useful after you change a nozzle."
+      },
+      "send_nozzle_size": {
+        "old": "Sliced for %1$s mm nozzles, but the printer has a %2$s mm nozzle.",
+        "new": "Sliced for %1$s mm, installed size %2$s mm."
+      },
+      "send_nozzle_size_info": {
+        "old": "Change the nozzle size under “Nozzles and plate” and slice again.",
+        "new": "Change the nozzle size under “Printer and build plate” and slice again."
+      }
+    },
+    "de": {
+      "about_disclaimer_info": {
+        "old": "Slicy ist kein Produkt von Bambu Lab und steht in keiner Verbindung zu Bambu Lab. „Bambu Lab“, „Bambu Studio“ und „H2D“ sind Namen ihrer jeweiligen Inhaber. Nutzung auf eigene Gefahr: vor dem Druck immer die Vorschau prüfen und einen laufenden Drucker nicht unbeaufsichtigt lassen.",
+        "new": "Slicy ist unabhängig von Bambu Lab. „Bambu Lab“, „Bambu Studio“ und die Modellnamen gehören den jeweiligen Inhabern. Du nutzt Slicy auf eigene Gefahr. Prüfe die Vorschau vor dem Druck und lass den laufenden Drucker nie unbeaufsichtigt."
+      },
+      "about_engine_info": {
+        "old": "Gesliced wird mit der Engine von Bambu Studio %1$s (libslic3r) und den Profilen von Bambu Lab für den H2D. Sie läuft vollständig in dieser App.",
+        "new": "Slicy verwendet die Slicing-Engine von Bambu Studio %1$s (libslic3r) und die Bambu-Lab-Profile für deinen Drucker. Die Engine läuft vollständig auf deinem Telefon."
+      },
+      "about_summary_info": {
+        "old": "Slicy bereitet STL- und 3MF-Dateien direkt auf dem Telefon für den Bambu Lab H2D vor und sendet sie über das lokale Netz an den Drucker – ohne PC und ohne Cloud.",
+        "new": "Slicy bereitet STL-, OBJ- und 3MF-Dateien für Bambu-Lab-Drucker direkt auf deinem Telefon vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud."
+      },
+      "empty_info": {
+        "old": "Das Modell wird auf diesem Telefon für den H2D vorbereitet und über das eigene WLAN an den Drucker gesendet. Nichts verlässt das eigene Netz.",
+        "new": "Slicy bereitet das Modell auf diesem Telefon für deinen Drucker vor und sendet es über dein WLAN. Alle Daten bleiben in deinem Netzwerk."
+      },
+      "filament_nozzle_info": {
+        "old": "Die Spule muss auf der Seite dieser Düse eingelegt sein.",
+        "new": "Wähle die Düse, zu der das Filament von dieser Spule geführt wird."
+      },
+      "form_other_model": {
+        "old": "Das ist ein %1$s.",
+        "new": null
+      },
+      "form_other_model_info": {
+        "old": "Die App bereitet Drucke nur für den H2D vor und sendet nicht an andere Modelle.",
+        "new": null
+      },
+      "machine_nozzle_info": {
+        "old": "Die Größe gilt für beide Düsen. Sie muss zu den eingebauten Düsen passen.",
+        "new": "Wähle die Größe der eingebauten Düse. Bei mehreren Düsen gilt die Größe für alle."
+      },
+      "machine_title": {
+        "old": "Düsen und Druckplatte",
+        "new": "Drucker und Druckplatte"
+      },
+      "printer_bad_storage": {
+        "old": "Der Drucker kann seinen USB-Stick nicht beschreiben.",
+        "new": "Der Drucker kann die Datei nicht speichern."
+      },
+      "printer_bad_storage_info": {
+        "old": "Er ist möglicherweise defekt, voll oder für den Drucker unpassend formatiert.",
+        "new": "Prüfe, ob noch Platz frei ist, der Schreibschutz ausgeschaltet ist und der Drucker das Dateisystem unterstützt."
+      },
+      "printer_help_info": {
+        "old": "1. Am Bildschirm des Druckers in den Einstellungen den Modus „Nur LAN“ (LAN Only) einschalten. Der Drucker verbindet sich dann nicht mehr mit der Bambu-Lab-Cloud.\\n2. Auf derselben Seite den Entwicklermodus (Developer Mode) einschalten. Ohne ihn nimmt der Drucker Druckaufträge nur von Bambu Labs eigener Software an.\\n3. Dort stehen auch die IP-Adresse und der Zugangscode, nach denen diese App fragt.\\n4. Einen USB-Stick in den Drucker stecken: Darauf wird die Druckdatei abgelegt, bevor der Druck beginnt.\\n5. Telefon und Drucker müssen im selben WLAN sein.",
+        "new": "Verbinde dein Handy und den Drucker mit demselben WLAN."
+      },
+      "printer_no_storage": {
+        "old": "Im Drucker steckt kein USB-Stick.",
+        "new": "Kein Speicher erkannt."
+      },
+      "printer_no_storage_info": {
+        "old": "Er wird gebraucht, um Druckdateien zu senden.",
+        "new": "Der Drucker braucht einen beschreibbaren Speicher, um die Druckdatei zu empfangen."
+      },
+      "send_failed_no_answer_info": {
+        "old": "Bitte am Drucker nachsehen: Vielleicht läuft der Druck; sonst lässt sich die Datei dort vom USB-Stick starten.",
+        "new": "Prüfe am Drucker, ob der Druck schon läuft. Falls nicht, kannst du die gespeicherte Datei dort starten."
+      },
+      "send_failed_not_signed_info": {
+        "old": "Ihn in den Einstellungen des Druckers (beim Modus „Nur LAN“) einschalten und erneut senden. Die Datei liegt bereits auf dem USB-Stick und lässt sich auch direkt am Drucker starten.",
+        "new": "Schalte den Entwicklermodus in den LAN-Einstellungen ein und sende die Datei erneut. Du kannst die gespeicherte Datei auch direkt am Drucker starten."
+      },
+      "send_failed_storage_info": {
+        "old": "Steckt ein USB-Stick im Drucker, und ist darauf noch Platz?",
+        "new": "Prüfe, ob der Drucker den Speicher erkennt und genug Platz für die Datei frei ist."
+      },
+      "send_info": {
+        "old": "Die Datei wird über das eigene WLAN auf den USB-Stick im Drucker übertragen, danach startet der Druck sofort. Bitte vorher sicherstellen, dass die Druckplatte leer ist.",
+        "new": "Der Druck beginnt, sobald der Drucker die Datei über dein WLAN empfangen hat. Prüfe vor dem Senden, ob die Druckplatte leer ist."
+      },
+      "send_nozzle_differs_info": {
+        "old": "Im Drucker sitzen andere Düsen, als unter „Düsen und Druckplatte“ eingestellt sind. Der Druck kann trotzdem gelingen, Fluss und Tempo sind aber nicht darauf abgestimmt.",
+        "new": "Die eingebaute Düsenart weicht vom Profil ab. Prüfe die Auswahl unter „Drucker und Druckplatte“, damit Fluss und Tempo zu deinem Drucker passen."
+      },
+      "send_nozzle_offset_info": {
+        "old": "Der Drucker misst den Versatz zwischen seinen beiden Düsen. Sinnvoll nach einem Düsenwechsel.",
+        "new": "Der Drucker misst den Versatz zwischen den Düsen. Das ist nach einem Düsenwechsel sinnvoll."
+      },
+      "send_nozzle_size": {
+        "old": "Erstellt für %1$s-mm-Düsen, im Drucker sitzt aber eine %2$s-mm-Düse.",
+        "new": "Für %1$s mm gesliced, %2$s mm eingebaut."
+      },
+      "send_nozzle_size_info": {
+        "old": "Die Düsengröße unter „Düsen und Druckplatte“ anpassen und neu slicen.",
+        "new": "Passe die Düsengröße unter „Drucker und Druckplatte“ an und slice erneut."
+      }
+    }
+  },
+  "verification": {
+    "app": {
+      "tests": 324,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "commands": [
+      ":app:testDebugUnitTest with slicyHostLib, slicyLan, slicySamples, slicySampleProject and slicyShots. SLICY_GL_RIG=required with software EGL in an isolated disposable LAN.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "coverage": [
+      "Real host engine with the bundled profiles, Robolectric and native graphics. Slice a cube on a 180 mm A1 mini, switch to a connected A1 mini with a 0.6 mm nozzle, verify the upload and MQTT start fields, then block the reprint on an H2D.",
+      "Load an independently generated legacy AES-GCM record with a test-only JVM key provider and compare the H2D start command field for field. Exercise migration, key loss and profile fallback.",
+      "Parse recorded status JSON for multiple families and exercise model resolution, nozzle selection, spool mapping, calibration options and print guards."
+    ],
+    "lint": "No issues in the offline debug run. The online check also reported nine dependency-update hints and no errors or warnings.",
+    "android_api": "All 831 distinct platform references in 1492 app classes exist on API 28.",
+    "screenshots_reviewed": [
+      "printermodels-01 and both info audits 15–17: readable, grouped model rows with volume and nozzle summary. H2C shows six rack positions and the choice dialog.",
+      "switchprinter-01: the profile switch is above the view and the H2D profile is still visible below before the tap. Robolectric does not capture the separate OpenGL surface in this view. Inspected the separately rendered plate-h2d-selected and plate-preview EGL images.",
+      "switchprinter-02: AMS lite slot 3, no left/right selector, no nozzle offset or automatic calibration choice. Start is enabled.",
+      "switchprinter-03: both mismatch warnings fit above the disabled start button. The profile action is separate from the warnings."
+    ],
+    "runner": "The first pass lacked the Android 9 Robolectric artifact in the isolated test network. Cached the jar and POM on the host and checked both SHA-512 hashes. Repeated the whole suite with the same test settings and short-lived JVMs limited to first-tier JIT compilation. Some Robolectric temp directories can remain busy during test process shutdown in the disposable container."
+  },
+  "open_issues": [
+    "No physical Android device or printer. Verify firmware menus, model announcements, reported nozzle and AMS topology, storage, actual printing, and hardware-backed Android Keystore behavior on real equipment.",
+    "A4 must request and verify per-plate nozzle mappings before enabling starts for H2C, H3C and P3C."
+  ]
+}

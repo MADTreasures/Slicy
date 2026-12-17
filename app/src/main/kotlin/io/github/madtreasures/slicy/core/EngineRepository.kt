@@ -10,6 +10,7 @@ import io.github.madtreasures.slicy.engine.FilamentChoice
 import io.github.madtreasures.slicy.engine.ImportInfo
 import io.github.madtreasures.slicy.engine.ImportOptions
 import io.github.madtreasures.slicy.engine.MeshData
+import io.github.madtreasures.slicy.engine.PrinterModel
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.SettingInfo
 import io.github.madtreasures.slicy.engine.SettingsLayout
@@ -104,6 +105,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     private val meshIds = AtomicLong()
     private var sliceSerial = 0L
     private var started = false
+    // Accessed only on the engine thread, like the nozzle inventory itself.
+    private var hotends = HotendSettings()
 
     private val outputFile: File get() = File(File(app.filesDir, "output"), "plate.gcode.3mf")
 
@@ -131,8 +134,14 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 val language = engineLanguage()
                 val snapshot = SlicerEngine.run {
                     if (!isInitialized) initialize(resources, File(app.filesDir, "engine/data"), language)
-                    restore(saved)
-                    takeSnapshot(emptyList(), { true }, persist = false, failure = null)
+                    hotends = HotendSettings(saved.hotends)
+                    val restored = restoreProfile(saved, hotends)
+                    takeSnapshot(emptyList(), { true }, persist = !restored, failure = null)
+                }
+                // Replace stale names once, so the next launch needs no warning.
+                snapshot.selections?.let {
+                    prefs.selections = it
+                    profileFallback()
                 }
                 mutableState.update {
                     it.copy(status = EngineStatus.READY, catalog = snapshot.catalog, scene = snapshot.scene, meshes = snapshot.meshes, busy = null)
@@ -165,25 +174,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         }
     }
 
-    private fun EngineSession.restore(saved: Selections) {
-        fun attempt(block: () -> Unit): Boolean = try {
-            block()
-            true
-        } catch (e: EngineException) {
-            false // e.g. a preset that this version of the app does not have anymore
-        }
-        if (saved.printer.isNotEmpty()) attempt { selectPrinter(saved.printer) }
-        for ((extruder, type) in saved.nozzleTypes) attempt { setNozzleVolumeType(extruder, type) }
-        if (saved.bedType.isNotEmpty()) attempt { setBedType(saved.bedType) }
-        if (saved.process.isNotEmpty()) attempt { selectProcess(saved.process) }
-        for ((key, value) in saved.processOverrides) attempt { setSetting(EngineSession.SCOPE_PROCESS, key, value) }
-        if (saved.filaments.isNotEmpty() && attempt { setFilaments(saved.filaments) }) {
-            saved.filamentOverrides.forEachIndexed { index, overrides ->
-                if (index < saved.filaments.size) {
-                    for ((key, value) in overrides) attempt { setSetting(EngineSession.filamentScope(index), key, value) }
-                }
-            }
-        }
+    private fun profileFallback() {
+        notify(Notice.Failure(R.string.tab_profile, app.getString(R.string.profile_restored_default), R.string.profile_restored_default_info))
     }
 
     // --- plumbing -------------------------------------------------------------------------------
@@ -216,6 +208,9 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         }
         return Selections(
             printer = catalog.printer,
+            printerModelId = catalog.printerModelId,
+            nozzle = catalog.currentPrinter?.nozzle.orEmpty(),
+            hotends = hotends.choices,
             process = catalog.process,
             bedType = catalog.bedType,
             nozzleTypes = catalog.extruders.filter { it.nozzleType.isNotEmpty() }.associate { it.index to it.nozzleType },
@@ -226,7 +221,10 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     }
 
     private fun apply(snapshot: Snapshot, invalidate: Boolean = true) {
-        snapshot.selections?.let { prefs.selections = it }
+        snapshot.selections?.let {
+            // Opening plain geometry does not count as editing the initial profile.
+            if (!prefs.profileUntouched || mutableState.value.catalog != snapshot.catalog) prefs.selections = it
+        }
         mutableState.update { old ->
             val selected = old.selectedObject.takeIf { it in snapshot.scene.objects.indices } ?: -1
             val instances = snapshot.scene.objects.getOrNull(selected)?.instances?.size ?: 0
@@ -491,13 +489,33 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         if (!accepted) notify(Notice.Message(R.string.notice_busy))
     }
 
-    fun selectPrinter(name: String) = configure { selectPrinter(name) }
+    fun selectPrinter(name: String) = configure {
+        selectPrinter(name)
+        if (!hotends.applyTo(this)) profileFallback()
+    }
+
+    fun selectPrinter(model: String, nozzle: String) = configure {
+        val target = catalog().printerModels.firstOrNull { it.name == model }
+            ?: throw EngineException(EngineException.ERROR, "Unknown printer model")
+        selectPrinter(target, nozzle)
+        if (!hotends.applyTo(this)) profileFallback()
+    }
+
+    fun selectPrinter(model: PrinterModel, nozzle: String = model.defaultNozzle) = selectPrinter(model.name, nozzle)
 
     fun selectProcess(name: String) = configure { selectProcess(name) }
 
     fun setBedType(key: String) = configure { setBedType(key) }
 
-    fun setNozzleType(extruder: Int, key: String) = configure { setNozzleVolumeType(extruder, key) }
+    fun setNozzleType(extruder: Int, key: String) = configure {
+        setNozzleVolumeType(extruder, key)
+        hotends.remember(catalog(), extruder, kind = key)
+    }
+
+    fun setNozzleCount(extruder: Int, count: Int) = configure {
+        setNozzleCount(extruder, count)
+        hotends.remember(catalog(), extruder, count = count)
+    }
 
     fun setFilaments(filaments: List<FilamentChoice>) {
         if (filaments.isEmpty()) return
@@ -514,8 +532,14 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 failure = failure ?: e
             }
         }
-        if (printer != null) attempt { selectPrinter(printer) }
-        for ((extruder, type) in nozzleTypes) attempt { setNozzleVolumeType(extruder, type) }
+        if (printer != null) attempt {
+            selectPrinter(printer)
+            if (!hotends.applyTo(this)) profileFallback()
+        }
+        for ((extruder, type) in nozzleTypes) attempt {
+            setNozzleVolumeType(extruder, type)
+            hotends.remember(catalog(), extruder, kind = type)
+        }
         if (!filaments.isNullOrEmpty()) attempt { setFilaments(filaments.take(MAX_FILAMENTS)) }
         failure?.let { throw it }
     }

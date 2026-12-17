@@ -1,0 +1,48 @@
+<resources>
+    <string name="profile_switch_action">Switch profile to %1$s</string>
+    <string name="profile_switch_info">The active printer differs from your profile. Switching to %1$s (%2$s) can move objects and replace incompatible materials or settings. Check the plate and slice again before sending.</string>
+
+    <string name="machine_model">Printer model</string>
+    <string name="machine_models">Printer models</string>
+    <string name="machine_model_info">Choose the model you want to print on. Slicy selects its default nozzle size and adapts the plate, filaments and print settings. Check the layout and materials before slicing again.</string>
+    <string name="machine_series">%1$s series</string>
+    <string name="machine_volume">%1$s × %2$s × %3$s mm · %4$s</string>
+    <string name="machine_single">1 nozzle</string>
+    <string name="machine_dual">2 nozzles</string>
+    <string name="machine_rack">Nozzle rack</string>
+    <string name="machine_hotends">Hotends in rack</string>
+    <string name="machine_hotends_count">%1$d of %2$d</string>
+    <string name="machine_hotends_info">Select the number of hotends available in the rack. The nozzle size applies to all of them. Choosing a type sets it for the whole rack. Hybrid restores the mix supplied with the printer, where available.</string>
+    <string name="machine_main">Main nozzle</string>
+    <string name="machine_auxiliary">Auxiliary nozzle</string>
+    <string name="profile_restored_default">Some profile settings were reset.</string>
+    <string name="profile_restored_default_info">Some saved settings are no longer available for this printer or nozzle. Slicy used the matching defaults. Check the printer, filaments and print settings in Profile.</string>
+
+    <string name="send_unknown_model">Printer model unknown.</string>
+    <string name="send_unknown_model_info">Slicy needs to identify the printer to check that it can print this file. Check the model and serial number in the printer settings.</string>
+    <string name="send_rack_blocked">Nozzle assignment required.</string>
+    <string name="send_rack_blocked_info">This printer changes hotends during the print. Slicy needs the printer to confirm which hotend will print each filament before it can send this job.</string>
+    <string name="send_setup_changed">Printer setup changed.</string>
+    <string name="send_setup_changed_info">The print did not start. Check the selected printer, nozzle size and spools before trying again.</string>
+    <string name="send_storage_info">Storage medium · %1$s</string>
+
+    <string name="printer_model_label">Printer model</string>
+    <string name="printer_unknown_model">Unknown model</string>
+    <string name="printer_unknown_model_info">Slicy doesn’t recognize the model code “%1$s”. You can still save the printer. Where possible, Slicy identifies it by its serial number or the name it reports when connected.</string>
+
+    <string name="printer_storage_sd">microSD card</string>
+    <string name="printer_storage_usb">USB drive</string>
+    <string name="printer_storage_generic">printer storage</string>
+    <string name="tray_ams_pro">AMS 2 Pro %1$s</string>
+    <string name="tray_rack_inlet">Rack inlet %1$d</string>
+
+    <string name="help_a3_p1_info">On the P1 display, open the Wi-Fi settings. Turn on “LAN Only” and check the IP address and access code there.</string>
+    <string name="help_a3_a_info">On your A-series printer, open Settings → Network. Turn on “LAN Only Mode” and check the IP address and access code there.</string>
+    <string name="help_a3_x1_info">On the X1 display, open Settings → General and turn on “LAN Only Mode”. Check the access code there and the IP address in the network settings.</string>
+    <string name="help_a3_touch_info">Open the network settings on the printer display. Turn on “LAN Only Mode” and check the IP address and access code there.</string>
+    <string name="help_a3_unknown_info">Turn on “LAN Only Mode” on the printer. Look for it in Wi-Fi settings on a P1, General on an X1 or Network on other models. Check the IP address and access code on the printer display.</string>
+    <string name="help_a3_developer_info">LAN mode disconnects the printer from the cloud. If you see “Developer Mode” under the LAN settings, turn it on so Slicy can start prints.</string>
+    <string name="help_a3_camera_local_info">The camera sends individual frames over your network. If the printer offers a “LAN Only Liveview” switch in its camera settings, turn it on for live video.</string>
+    <string name="help_a3_camera_info">For live video, turn on “LAN Only Liveview” in the camera settings on the printer display, if available.</string>
+    <string name="help_a3_storage_info">Check that the %1$s is ready and has space for the print file.</string>
+</resources>

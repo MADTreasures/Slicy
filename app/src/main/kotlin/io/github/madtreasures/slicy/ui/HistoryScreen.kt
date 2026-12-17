@@ -48,7 +48,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Format
+import io.github.madtreasures.slicy.core.PrinterSync
 import io.github.madtreasures.slicy.core.PrintersState
+import io.github.madtreasures.slicy.core.SendRules
 import io.github.madtreasures.slicy.core.history.HistoryState
 import io.github.madtreasures.slicy.core.history.JobEntry
 import io.github.madtreasures.slicy.core.history.JobOutcome
@@ -325,10 +327,7 @@ private fun JobRow(entry: JobEntry, time: String, onClick: () -> Unit) {
 private fun nozzleText(value: Double): String = String.format(Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
 
 /** The printer model of [record] can take its print file: the same model, or one that is not known. */
-internal fun modelFits(record: JobRecord, printerModel: String?): Boolean {
-    val wanted = record.estimate.printerModelId
-    return printerModel.isNullOrEmpty() || wanted.isEmpty() || printerModel == wanted
-}
+internal fun modelFits(record: JobRecord, printerModel: String?): Boolean = SendRules.modelFits(record.estimate, printerModel)
 
 /**
  * The page of one job: its picture, all that is known of it, and the ways to send it again or
@@ -417,12 +416,15 @@ fun JobScreen(
 
         // sending again needs the print file, and a printer that can print it
         val printer = printerState.active
-        val fits = modelFits(record, printer?.model)
+        // A manually entered address has no discovery id. The send screen verifies
+        // the live printer in all cases, including jobs opened while offline.
+        val code = printer?.model?.takeIf { it.isNotBlank() }?.let { PrinterSync.modelCode(printerState) }
+        val fits = modelFits(record, code)
         Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when {
                 entry.printFile == null -> StatusLine(stringResource(R.string.job_no_print_file))
-                !fits && printer != null -> StatusLine(
-                    stringResource(R.string.send_other_model, modelName(estimate.printerModelId), modelName(printer.model)),
+                !fits && code != null -> StatusLine(
+                    stringResource(R.string.send_other_model, model.removePrefix("Bambu Lab "), modelName(code)),
                     kind = StatusKind.WARNING,
                 )
             }

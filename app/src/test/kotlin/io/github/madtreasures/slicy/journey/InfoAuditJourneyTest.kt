@@ -160,7 +160,26 @@ abstract class InfoAudit : Journey() {
             press(R.string.machine_title)
             assertShown(text(R.string.machine_nozzle_diameter))
         },
+        AuditScreen("printer-models") {
+            assertEquals(16, engine.catalog.printerModels.size)
+            press(R.string.machine_model)
+            waitFor("model picker") { exists(dialogWith(R.string.machine_models)) }
+            assertShown("A1 mini")
+        },
+        AuditScreen("hotend-rack") {
+            press("H2C")
+            waitFor("rack profile", 60) { engine.busy == null && engine.catalog.currentModel?.shortName == "H2C" }
+            scrollTo(text(R.string.machine_hotends))
+        },
+        AuditScreen("hotend-count") {
+            press(R.string.machine_hotends)
+            waitFor("number of hotends") { exists(dialogWith(R.string.machine_hotends)) }
+        },
         AuditScreen("filaments") {
+            pressInDialog(R.string.action_cancel)
+            press(R.string.machine_model)
+            press("H2D")
+            waitFor("H2D profile", 60) { engine.busy == null && engine.catalog.printerModelId == "O1D" }
             press(R.string.action_back)
             press(R.string.filaments_title)
             assertShown(text(R.string.filament_add))

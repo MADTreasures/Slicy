@@ -87,11 +87,16 @@ android {
                 // and optionally
                 //   -PslicyLan=<it.properties>   the stand-in for a printer (scripts/lan-testserver.sh)
                 //   -PslicyShots=<directory>     where to put pictures of the screens
+                //   -PslicySamples=<directory>   recorded status files for the printer families
                 //   -PslicySampleProject=<file>  a project file of Bambu Studio (.3mf) to open, e.g. one of
                 //                                resources/calib/filament_flow in the sources of Bambu Studio
                 val hostLib = providers.gradleProperty("slicyHostLib").orNull
                 val lan = providers.gradleProperty("slicyLan").orNull
                 val shots = providers.gradleProperty("slicyShots").orNull
+                providers.gradleProperty("slicySamples").orNull?.let { directory ->
+                    test.systemProperty("slicy.samples", directory)
+                    test.inputs.dir(directory).withPropertyName("printerStatusSamples")
+                }
                 val sampleProject = providers.gradleProperty("slicySampleProject").orNull
                 if (hostLib != null) {
                     test.systemProperty("java.library.path", hostLib)

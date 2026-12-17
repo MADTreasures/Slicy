@@ -12,6 +12,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
+/** A rack belongs to the model. A single hotend is selected per nozzle diameter. */
+data class HotendChoice(
+    val modelId: String,
+    val extruder: Int,
+    val diameter: String,
+    val kind: String = "",
+    val count: Int = 0,
+)
+
 /**
  * What the user has chosen in the slicer part of the app: presets, filaments and the settings
  * that differ from the presets. Restored at the next start.
@@ -26,10 +35,28 @@ data class Selections(
     val processOverrides: Map<String, String> = emptyMap(),
     /** per filament of [filaments] */
     val filamentOverrides: List<Map<String, String>> = emptyList(),
+    val printerModelId: String = "",
+    val nozzle: String = "",
+    val hotends: List<HotendChoice> = emptyList(),
 ) {
     fun toJson(): String = JsonObject(
         mapOf(
             "printer" to JsonPrimitive(printer),
+            "printer_model_id" to JsonPrimitive(printerModelId),
+            "nozzle" to JsonPrimitive(nozzle),
+            "hotends" to JsonArray(
+                hotends.map {
+                    JsonObject(
+                        mapOf(
+                            "model" to JsonPrimitive(it.modelId),
+                            "extruder" to JsonPrimitive(it.extruder),
+                            "diameter" to JsonPrimitive(it.diameter),
+                            "kind" to JsonPrimitive(it.kind),
+                            "count" to JsonPrimitive(it.count),
+                        ),
+                    )
+                },
+            ),
             "process" to JsonPrimitive(process),
             "bed_type" to JsonPrimitive(bedType),
             "nozzle_types" to JsonObject(nozzleTypes.entries.associate { it.key.toString() to JsonPrimitive(it.value) }),
@@ -57,6 +84,18 @@ data class Selections(
             val o = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return Selections()
             return Selections(
                 printer = o["printer"].text().orEmpty(),
+                printerModelId = o["printer_model_id"].text().orEmpty(),
+                nozzle = o["nozzle"].text().orEmpty(),
+                hotends = (o["hotends"] as? JsonArray)?.mapNotNull { element ->
+                    val item = element as? JsonObject ?: return@mapNotNull null
+                    HotendChoice(
+                        modelId = item["model"].text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null,
+                        extruder = (item["extruder"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null,
+                        diameter = item["diameter"].text().orEmpty(),
+                        kind = item["kind"].text().orEmpty(),
+                        count = (item["count"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    )
+                }.orEmpty(),
                 process = o["process"].text().orEmpty(),
                 bedType = o["bed_type"].text().orEmpty(),
                 nozzleTypes = o["nozzle_types"].strings().mapNotNull { (key, value) -> key.toIntOrNull()?.let { it to value } }.toMap(),
@@ -75,6 +114,8 @@ data class Selections(
 /** Small values that the app remembers. Everything stays in the app's private storage. */
 class Prefs(context: Context) {
     private val store: SharedPreferences = context.getSharedPreferences("slicy", Context.MODE_PRIVATE)
+
+    val profileUntouched: Boolean get() = !store.contains(KEY_SELECTIONS)
 
     var selections: Selections
         get() = Selections.fromJson(store.getString(KEY_SELECTIONS, null))

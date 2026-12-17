@@ -87,7 +87,7 @@
     <string name="clear_plate_title">Platte leeren?</string>
     <string name="clear_plate_info">Alle Objekte werden von der Platte entfernt. Die Dateien selbst bleiben unverändert.</string>
     <string name="empty_title">STL- oder 3MF-Datei öffnen</string>
-    <string name="empty_info">Das Modell wird auf diesem Telefon für den H2D vorbereitet und über das eigene WLAN an den Drucker gesendet. Nichts verlässt das eigene Netz.</string>
+    <string name="empty_info">Slicy bereitet das Modell auf diesem Telefon für deinen Drucker vor und sendet es über dein WLAN. Alle Daten bleiben in deinem Netzwerk.</string>
     <string name="legend_left_limit">Grenze der linken Düse</string>
     <string name="legend_right_limit">Grenze der rechten Düse</string>
     <string name="nozzle_left">Linke Düse</string>
@@ -144,11 +144,11 @@
     <string name="reset_title">Einstellungen zurücksetzen?</string>
     <string name="reset_process_info">Alle Druckeinstellungen erhalten wieder die Werte des Profils.</string>
     <string name="reset_filament_info">Alle Einstellungen dieses Filaments erhalten wieder die Werte seines Profils.</string>
-    <string name="machine_title">Düsen und Druckplatte</string>
+    <string name="machine_title">Drucker und Druckplatte</string>
     <string name="machine_printer_differs">Der Drucker meldet andere Düsen</string>
     <string name="machine_nozzle_diameter">Düsengröße</string>
     <string name="machine_nozzle_size">%1$s-mm-Düse</string>
-    <string name="machine_nozzle_info">Die Größe gilt für beide Düsen. Sie muss zu den eingebauten Düsen passen.</string>
+    <string name="machine_nozzle_info">Wähle die Größe der eingebauten Düse. Bei mehreren Düsen gilt die Größe für alle.</string>
     <string name="machine_nozzle_kind">Düsenart</string>
     <string name="machine_nozzle">Düse</string>
     <string name="machine_plate">Druckplatte</string>
@@ -167,7 +167,7 @@
     <string name="filament_color">Farbe</string>
     <string name="filament_color_code">Farbcode</string>
     <string name="filament_nozzle">Gedruckt mit</string>
-    <string name="filament_nozzle_info">Die Spule muss auf der Seite dieser Düse eingelegt sein.</string>
+    <string name="filament_nozzle_info">Wähle die Düse, zu der das Filament von dieser Spule geführt wird.</string>
     <string name="filament_search">Suchen</string>
 
     <!-- printers -->
@@ -180,14 +180,14 @@
     <string name="printer_none_info">Die App findet Drucker im selben WLAN; die IP-Adresse lässt sich auch von Hand eingeben.</string>
     <string name="printer_saved">Meine Drucker</string>
     <string name="printer_help_title">Das braucht der Drucker</string>
-    <string name="printer_help_info">1. Am Bildschirm des Druckers in den Einstellungen den Modus „Nur LAN“ (LAN Only) einschalten. Der Drucker verbindet sich dann nicht mehr mit der Bambu-Lab-Cloud.\n2. Auf derselben Seite den Entwicklermodus (Developer Mode) einschalten. Ohne ihn nimmt der Drucker Druckaufträge nur von Bambu Labs eigener Software an.\n3. Dort stehen auch die IP-Adresse und der Zugangscode, nach denen diese App fragt.\n4. Einen USB-Stick in den Drucker stecken: Darauf wird die Druckdatei abgelegt, bevor der Druck beginnt.\n5. Telefon und Drucker müssen im selben WLAN sein.</string>
+    <string name="printer_help_info">Verbinde dein Handy und den Drucker mit demselben WLAN.</string>
     <string name="printer_help_privacy_info">Die App spricht direkt mit dem Drucker und nur innerhalb des eigenen Netzes. Der Zugangscode wird verschlüsselt auf diesem Telefon gespeichert.</string>
     <string name="printer_not_developer_mode">Der Entwicklermodus ist ausgeschaltet.</string>
     <string name="printer_not_developer_mode_info">Der Drucker nimmt keine Befehle dieser App an: Der Entwicklermodus ist ausgeschaltet. Er findet sich in den Einstellungen des Druckers beim Modus „Nur LAN“.</string>
-    <string name="printer_no_storage">Im Drucker steckt kein USB-Stick.</string>
-    <string name="printer_no_storage_info">Er wird gebraucht, um Druckdateien zu senden.</string>
-    <string name="printer_bad_storage">Der Drucker kann seinen USB-Stick nicht beschreiben.</string>
-    <string name="printer_bad_storage_info">Er ist möglicherweise defekt, voll oder für den Drucker unpassend formatiert.</string>
+    <string name="printer_no_storage">Kein Speicher erkannt.</string>
+    <string name="printer_no_storage_info">Der Drucker braucht einen beschreibbaren Speicher, um die Druckdatei zu empfangen.</string>
+    <string name="printer_bad_storage">Der Drucker kann die Datei nicht speichern.</string>
+    <string name="printer_bad_storage_info">Prüfe, ob noch Platz frei ist, der Schreibschutz ausgeschaltet ist und der Drucker das Dateisystem unterstützt.</string>
     <string name="printer_messages">Der Drucker meldet: %1$s</string>
     <string name="printer_messages_info">Was das bedeutet, zeigt sein Bildschirm.</string>
     <string name="printer_filaments">Filamente im Drucker</string>
@@ -283,8 +283,6 @@
     <string name="form_serial_missing">Bitte die Seriennummer des Druckers eingeben.</string>
     <string name="form_serial_missing_info">Sie steht in den Einstellungen des Druckers bei den Geräteinformationen.</string>
     <string name="form_name">Name (optional)</string>
-    <string name="form_other_model">Das ist ein %1$s.</string>
-    <string name="form_other_model_info">Die App bereitet Drucke nur für den H2D vor und sendet nicht an andere Modelle.</string>
     <string name="form_save">Prüfen und speichern</string>
     <string name="form_checking">Drucker wird gefragt …</string>
     <string name="discovery_title">Im WLAN gefunden</string>
@@ -304,9 +302,9 @@
     <string name="send_printer_busy">Der Drucker ist gerade mit einem Druck beschäftigt.</string>
     <string name="send_printer_busy_info">Ein neuer Auftrag lässt sich erst danach senden.</string>
     <string name="send_other_model">Diese Datei wurde für den %1$s erstellt, der Drucker ist aber ein %2$s.</string>
-    <string name="send_nozzle_size">Erstellt für %1$s-mm-Düsen, im Drucker sitzt aber eine %2$s-mm-Düse.</string>
-    <string name="send_nozzle_size_info">Die Düsengröße unter „Düsen und Druckplatte“ anpassen und neu slicen.</string>
-    <string name="send_nozzle_differs_info">Im Drucker sitzen andere Düsen, als unter „Düsen und Druckplatte“ eingestellt sind. Der Druck kann trotzdem gelingen, Fluss und Tempo sind aber nicht darauf abgestimmt.</string>
+    <string name="send_nozzle_size">Für %1$s mm gesliced, %2$s mm eingebaut.</string>
+    <string name="send_nozzle_size_info">Passe die Düsengröße unter „Drucker und Druckplatte“ an und slice erneut.</string>
+    <string name="send_nozzle_differs_info">Die eingebaute Düsenart weicht vom Profil ab. Prüfe die Auswahl unter „Drucker und Druckplatte“, damit Fluss und Tempo zu deinem Drucker passen.</string>
     <string name="send_filament_missing">Für mindestens ein Filament ist keine Spule im Drucker.</string>
     <string name="send_filament_missing_info">Eine passende Spule einlegen oder unten eine auswählen.</string>
     <string name="send_filaments">Spulen</string>
@@ -317,10 +315,10 @@
     <string name="send_flow_calibration">Flussdynamik kalibrieren</string>
     <string name="send_flow_calibration_info">Der Drucker misst, wie das Filament fließt – für sauberere Ecken und Nähte.</string>
     <string name="send_nozzle_offset">Düsenversatz kalibrieren</string>
-    <string name="send_nozzle_offset_info">Der Drucker misst den Versatz zwischen seinen beiden Düsen. Sinnvoll nach einem Düsenwechsel.</string>
+    <string name="send_nozzle_offset_info">Der Drucker misst den Versatz zwischen den Düsen. Das ist nach einem Düsenwechsel sinnvoll.</string>
     <string name="send_timelapse">Zeitraffer aufnehmen</string>
     <string name="send_start">Senden und drucken</string>
-    <string name="send_info">Die Datei wird über das eigene WLAN auf den USB-Stick im Drucker übertragen, danach startet der Druck sofort. Bitte vorher sicherstellen, dass die Druckplatte leer ist.</string>
+    <string name="send_info">Der Druck beginnt, sobald der Drucker die Datei über dein WLAN empfangen hat. Prüfe vor dem Senden, ob die Druckplatte leer ist.</string>
     <string name="send_choose_spool">Spule für Filament %1$d (%2$s)</string>
     <string name="send_no_spools">Der Drucker meldet keine Spule für diese Düse.</string>
     <string name="send_spool_none">keine passende Spule</string>
@@ -337,14 +335,14 @@
     <string name="send_failed_access_code">Der Drucker hat den Zugangscode abgelehnt.</string>
     <string name="send_failed_access_code_info">Den aktuellen Code zeigt der Bildschirm des Druckers; in den Drucker-Einstellungen dieser App lässt er sich korrigieren.</string>
     <string name="send_failed_storage">Der Drucker konnte die Datei nicht speichern.</string>
-    <string name="send_failed_storage_info">Steckt ein USB-Stick im Drucker, und ist darauf noch Platz?</string>
+    <string name="send_failed_storage_info">Prüfe, ob der Drucker den Speicher erkennt und genug Platz für die Datei frei ist.</string>
     <string name="send_failed_connection">Die Verbindung zum Drucker ist abgebrochen.</string>
     <string name="send_failed_connection_info">Bitte vor einem neuen Versuch am Drucker nachsehen, was passiert ist.</string>
     <string name="send_failed_not_signed">Der Drucker ignoriert den Startbefehl, weil der Entwicklermodus ausgeschaltet ist.</string>
-    <string name="send_failed_not_signed_info">Ihn in den Einstellungen des Druckers (beim Modus „Nur LAN“) einschalten und erneut senden. Die Datei liegt bereits auf dem USB-Stick und lässt sich auch direkt am Drucker starten.</string>
+    <string name="send_failed_not_signed_info">Schalte den Entwicklermodus in den LAN-Einstellungen ein und sende die Datei erneut. Du kannst die gespeicherte Datei auch direkt am Drucker starten.</string>
     <string name="send_failed_refused">Der Drucker hat den Druck abgelehnt.</string>
     <string name="send_failed_no_answer">Die Datei ist auf dem Drucker, er hat den Start aber nicht bestätigt.</string>
-    <string name="send_failed_no_answer_info">Bitte am Drucker nachsehen: Vielleicht läuft der Druck; sonst lässt sich die Datei dort vom USB-Stick starten.</string>
+    <string name="send_failed_no_answer_info">Prüfe am Drucker, ob der Druck schon läuft. Falls nicht, kannst du die gespeicherte Datei dort starten.</string>
     <string name="send_show_printer">Drucker anzeigen</string>
     <string name="option_auto">Automatisch</string>
     <string name="option_auto_info">der Drucker entscheidet, ob es nötig ist</string>
@@ -354,11 +352,11 @@
     <!-- about -->
     <string name="about_title">Über die App</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_summary_info">Slicy bereitet STL- und 3MF-Dateien direkt auf dem Telefon für den Bambu Lab H2D vor und sendet sie über das lokale Netz an den Drucker – ohne PC und ohne Cloud.</string>
+    <string name="about_summary_info">Slicy bereitet STL-, OBJ- und 3MF-Dateien für Bambu-Lab-Drucker direkt auf deinem Telefon vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud.</string>
     <string name="about_privacy_title">Die Daten bleiben hier</string>
     <string name="about_privacy_info">• Modelle werden auf diesem Telefon gesliced. Keine Datei, keine Einstellung und keine Statistik geht an irgendeinen Server.\n• Die App enthält keine Werbung, keine Nutzungsanalyse und keine Absturzberichte.\n• Netzwerkverbindungen gibt es nur zum eingerichteten Drucker – und nur, wenn seine Adresse zu einem lokalen Netz gehört. Die Verbindungen sind verschlüsselt.\n• Der Zugangscode des Druckers wird verschlüsselt auf diesem Telefon gespeichert. Die Daten der App sind vom Cloud-Backup von Android ausgenommen.\n• Android verlangt die Berechtigung „Internet“ für jede Netzwerkverbindung, auch im Heimnetz; für etwas anderes nutzt die App sie nicht.</string>
     <string name="about_engine_title">Slicing-Engine</string>
-    <string name="about_engine_info">Gesliced wird mit der Engine von Bambu Studio %1$s (libslic3r) und den Profilen von Bambu Lab für den H2D. Sie läuft vollständig in dieser App.</string>
+    <string name="about_engine_info">Slicy verwendet die Slicing-Engine von Bambu Studio %1$s (libslic3r) und die Bambu-Lab-Profile für deinen Drucker. Die Engine läuft vollständig auf deinem Telefon.</string>
     <string name="about_license_title">Lizenz</string>
     <string name="about_license_name">GNU Affero General Public License, Version 3</string>
     <string name="about_license_info">Slicy ist freie Software unter der GNU Affero General Public License, Version 3. Wer die App erhält, hat Anspruch auf den vollständigen Quelltext; er gehört zu dem Projekt, aus dem die App gebaut wurde. Die App wird ohne jede Gewährleistung bereitgestellt.</string>
@@ -366,5 +364,5 @@
     <string name="about_license_show">Lizenztext</string>
     <string name="about_notices_show">Bestandteile und ihre Lizenzen</string>
     <string name="about_disclaimer_title">Ein unabhängiges Projekt</string>
-    <string name="about_disclaimer_info">Slicy ist kein Produkt von Bambu Lab und steht in keiner Verbindung zu Bambu Lab. „Bambu Lab“, „Bambu Studio“ und „H2D“ sind Namen ihrer jeweiligen Inhaber. Nutzung auf eigene Gefahr: vor dem Druck immer die Vorschau prüfen und einen laufenden Drucker nicht unbeaufsichtigt lassen.</string>
+    <string name="about_disclaimer_info">Slicy ist unabhängig von Bambu Lab. „Bambu Lab“, „Bambu Studio“ und die Modellnamen gehören den jeweiligen Inhabern. Du nutzt Slicy auf eigene Gefahr. Prüfe die Vorschau vor dem Druck und lass den laufenden Drucker nie unbeaufsichtigt.</string>
 </resources>

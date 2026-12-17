@@ -1,0 +1,48 @@
+<resources>
+    <string name="profile_switch_action">Profil auf %1$s umstellen</string>
+    <string name="profile_switch_info">Der aktive Drucker weicht vom Profil ab. Beim Wechsel auf %1$s (%2$s) kann Slicy Objekte verschieben und ungeeignete Materialien oder Einstellungen ersetzen. Prüfe die Druckplatte und slice vor dem Senden erneut.</string>
+
+    <string name="machine_model">Modell</string>
+    <string name="machine_models">Druckermodell</string>
+    <string name="machine_model_info">Wähle das Modell, mit dem du drucken möchtest. Slicy wählt die Standardgröße der Düse und passt Druckplatte, Filamente und Druckeinstellungen an. Prüfe vor dem nächsten Slicen die Anordnung und die Materialien.</string>
+    <string name="machine_series">%1$s-Serie</string>
+    <string name="machine_volume">%1$s × %2$s × %3$s mm · %4$s</string>
+    <string name="machine_single">1 Düse</string>
+    <string name="machine_dual">2 Düsen</string>
+    <string name="machine_rack">Düsenwechsler</string>
+    <string name="machine_hotends">Hotends im Wechsler</string>
+    <string name="machine_hotends_count">%1$d von %2$d</string>
+    <string name="machine_hotends_info">Wähle die Anzahl der verfügbaren Hotends im Wechsler. Die Düsengröße gilt für alle Hotends. Wenn du die Düsenart änderst, gilt sie für den ganzen Wechsler. Mit „Hybrid“ kannst du bei manchen Modellen die ursprüngliche Mischung wiederherstellen.</string>
+    <string name="machine_main">Hauptdüse</string>
+    <string name="machine_auxiliary">Hilfsdüse</string>
+    <string name="profile_restored_default">Einige Profilwerte wurden zurückgesetzt.</string>
+    <string name="profile_restored_default_info">Einige gespeicherte Einstellungen sind für diesen Drucker oder diese Düse nicht mehr verfügbar. Slicy hat dafür die passenden Standardwerte eingesetzt. Prüfe Drucker, Filamente und Druckeinstellungen im Profil.</string>
+
+    <string name="send_unknown_model">Druckermodell unbekannt.</string>
+    <string name="send_unknown_model_info">Slicy muss das Druckermodell kennen, um zu prüfen, ob die Datei dazu passt. Prüfe Modell und Seriennummer in den Druckereinstellungen.</string>
+    <string name="send_rack_blocked">Düsenzuordnung erforderlich.</string>
+    <string name="send_rack_blocked_info">Dieser Drucker wechselt während des Drucks die Hotends. Bevor Slicy den Auftrag senden kann, muss der Drucker bestätigen, welches Hotend welches Filament druckt.</string>
+    <string name="send_setup_changed">Druckerkonfiguration geändert.</string>
+    <string name="send_setup_changed_info">Der Druck wurde nicht gestartet. Prüfe den ausgewählten Drucker, die Düsengröße und die Spulen, bevor du es erneut versuchst.</string>
+    <string name="send_storage_info">Speichermedium · %1$s</string>
+
+    <string name="printer_model_label">Druckermodell</string>
+    <string name="printer_unknown_model">Unbekanntes Modell</string>
+    <string name="printer_unknown_model_info">Slicy kennt den Modellcode „%1$s“ nicht. Du kannst den Drucker trotzdem speichern. Wenn möglich, erkennt Slicy ihn an der Seriennummer oder am Namen, den er beim Verbinden meldet.</string>
+
+    <string name="printer_storage_sd">microSD-Karte</string>
+    <string name="printer_storage_usb">USB-Stick</string>
+    <string name="printer_storage_generic">Druckerspeicher</string>
+    <string name="tray_ams_pro">AMS 2 Pro %1$s</string>
+    <string name="tray_rack_inlet">Magazin · Eingang %1$d</string>
+
+    <string name="help_a3_p1_info">Öffne am Display deines P1 die WLAN-Einstellungen. Schalte „Nur LAN“ ein und lies dort die IP-Adresse und den Zugangscode ab.</string>
+    <string name="help_a3_a_info">Öffne bei der A-Serie am Drucker „Einstellungen → Netzwerk“. Schalte „Nur LAN“ ein und lies dort die IP-Adresse und den Zugangscode ab.</string>
+    <string name="help_a3_x1_info">Öffne am Display deines X1 „Einstellungen → Allgemein“ und schalte „Nur LAN“ ein. Dort findest du den Zugangscode, in den Netzwerkeinstellungen die IP-Adresse.</string>
+    <string name="help_a3_touch_info">Öffne am Display des Druckers die Netzwerkeinstellungen. Schalte „Nur LAN“ ein und lies dort die IP-Adresse und den Zugangscode ab.</string>
+    <string name="help_a3_unknown_info">Schalte am Drucker „Nur LAN“ ein. Beim P1 findest du den Schalter unter WLAN, beim X1 unter Allgemein und bei den anderen Modellen unter Netzwerk. Lies die IP-Adresse und den Zugangscode am Display ab.</string>
+    <string name="help_a3_developer_info">Im LAN-Modus trennt der Drucker die Verbindung zur Cloud. Wenn du in den LAN-Einstellungen den „Entwicklermodus“ siehst, schalte ihn ein, damit Slicy Druckaufträge starten kann.</string>
+    <string name="help_a3_camera_local_info">Die Kamera sendet Einzelbilder über dein WLAN. Falls der Drucker in den Kameraeinstellungen „LAN Only Liveview“ anbietet, schalte die Option für das Livebild ein.</string>
+    <string name="help_a3_camera_info">Für das Livebild schaltest du am Display des Druckers in den Kameraeinstellungen „LAN Only Liveview“ ein, falls verfügbar.</string>
+    <string name="help_a3_storage_info">Prüfe vor dem Senden, ob genug Platz für die Druckdatei vorhanden ist (%1$s).</string>
+</resources>

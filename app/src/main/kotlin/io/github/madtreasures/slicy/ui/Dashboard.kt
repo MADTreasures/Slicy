@@ -59,6 +59,7 @@ import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.core.PrintersState
 import io.github.madtreasures.slicy.printerlink.LinkState
+import io.github.madtreasures.slicy.printerlink.StorageKind
 import io.github.madtreasures.slicy.printerlink.StorageState
 import kotlin.math.roundToInt
 
@@ -90,6 +91,7 @@ fun DashboardTab(
     onOpen: (Screen) -> Unit,
     hero3d: @Composable () -> Unit = { EmptyPlateHero(Modifier.fillMaxSize()) },
     heroLive: @Composable () -> Unit = { NoCameraHero(Modifier.fillMaxSize()) },
+    profileSwitch: @Composable () -> Unit = {},
 ) {
     // from Android 17 on the app has to ask before it may talk to the printer
     LocalNetworkPermission(printers, prefs, wanted = printerState.printers.isNotEmpty())
@@ -117,6 +119,7 @@ fun DashboardTab(
         onHeroFullScreen = { ui.heroFullScreen = true },
         hero3d = hero3d,
         heroLive = heroLive,
+        profileSwitch = profileSwitch,
     )
 }
 
@@ -132,6 +135,7 @@ fun Dashboard(
     hero3d: @Composable () -> Unit = { EmptyPlateHero(Modifier.fillMaxSize()) },
     heroLive: @Composable () -> Unit = { NoCameraHero(Modifier.fillMaxSize()) },
     localNetworkRefused: Boolean = localNetworkDenied(LocalContext.current),
+    profileSwitch: @Composable () -> Unit = {},
 ) {
     val model = remember(state) { dashboardModel(state) }
     var confirmStop by remember { mutableStateOf(false) }
@@ -142,6 +146,7 @@ fun Dashboard(
             .statusBarsPadding(),
     ) {
         DashboardBar(state, model, actions)
+        profileSwitch()
         when (model.phase) {
             DashboardPhase.LOADING -> {}
             DashboardPhase.NO_PRINTER -> NoPrinter(actions, Modifier.weight(1f))
@@ -506,11 +511,19 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
                 info = stringResource(R.string.printer_not_developer_mode_info),
             )
         }
+        val storage = state.status.capabilities.storage.takeUnless { it == StorageKind.UNKNOWN }
+            ?: state.status.model.takeIf { it.known }?.storage ?: state.active?.resolvedModel?.storage ?: StorageKind.UNKNOWN
         when (model.storage) {
             StorageState.NONE ->
-                StatusLine(stringResource(R.string.printer_no_storage), line, StatusKind.WARNING, info = stringResource(R.string.printer_no_storage_info))
+                StatusLine(
+                    stringResource(R.string.printer_no_storage), line, StatusKind.WARNING,
+                    info = stringResource(R.string.printer_no_storage_info), detail = storageName(storage),
+                )
             StorageState.ABNORMAL, StorageState.READ_ONLY ->
-                StatusLine(stringResource(R.string.printer_bad_storage), line, StatusKind.WARNING, info = stringResource(R.string.printer_bad_storage_info))
+                StatusLine(
+                    stringResource(R.string.printer_bad_storage), line, StatusKind.WARNING,
+                    info = stringResource(R.string.printer_bad_storage_info), detail = storageName(storage),
+                )
             else -> {}
         }
         if (model.messages.isNotEmpty()) {
