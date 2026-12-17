@@ -8,6 +8,7 @@ import io.github.madtreasures.slicy.printerlink.LanGuard
 import io.github.madtreasures.slicy.printerlink.LinkProblem
 import io.github.madtreasures.slicy.printerlink.PrinterEndpoint
 import io.github.madtreasures.slicy.printerlink.PrinterModels
+import io.github.madtreasures.slicy.printerlink.TlsRenegotiationException
 import io.github.madtreasures.slicy.printerlink.TrustFailure
 import java.io.Closeable
 import java.io.IOException
@@ -35,9 +36,26 @@ import javax.net.ssl.SSLException
  * The printers serve one viewer at a time (bambuddy camera_fanout.py): a second connection is
  * refused or takes the camera from the first one, also from Bambu Studio or Bambu Handy. Use
  * one stream per printer and hand its frames to every view that shows them; close a stream
- * before opening another one for the same printer. The back-off (1 s, doubling up to 30 s)
- * starts over only after a stream delivered pictures for 10 s, so that two viewers that take
- * the camera from each other wait longer and longer instead of reconnecting every second.
+ * before opening another one for the same printer.
+ *
+ * Waits before the next connection, counted over the connections that end in a row before one
+ * delivered pictures for 10 s:
+ * - after a connection that delivered pictures for 10 s or longer: 1 s;
+ * - after one that delivered pictures for a shorter time (another viewer took the camera, or
+ *   firmware that ends its sessions after a few seconds, first noted on the P2S, bambuddy
+ *   camera_profiles.py): 1, 2, 4, then 5 s, never more (bambuddy also stops at 5 s). Two
+ *   viewers that take the camera from each other so take turns every few seconds, not every
+ *   second;
+ * - after one that delivered no picture: 1, 2, 4, 8, 16, then 30 s;
+ * - after a TLS renegotiation that the printer started and that the TLS of this side refused
+ *   ([io.github.madtreasures.slicy.printerlink.TlsRenegotiationException]; Conscrypt, the TLS of
+ *   Android, does so while the printer goes on sending): at once, on a connection that
+ *   delivered pictures, but not sooner than 1 s after the start of the one before. It is
+ *   reported as [CameraState.Unreachable] with [UnreachableCause.LOST] like any other
+ *   connection that broke.
+ * States that need the user, or a status that says otherwise, wait without end. A view can
+ * keep the last picture while a stream that delivered pictures is [CameraState.Unreachable] or
+ * [CameraState.Connecting] again: those breaks usually last a few seconds.
  *
  * Only the configured address is contacted, and only if [LanGuard] accepts it. Of an RTSP
  * address in the status only the path is used, and only if it names the configured address.
@@ -92,10 +110,18 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
         val stableStreamMs: Long = 10_000,
         /** RTSP: longest time with packets but without a picture, after PLAY and between pictures. */
         val rtspPictureMs: Long = 15_000,
-        /** RTSP: instead of [rtspPictureMs] while complete frames come and only a key frame is missing. */
+        /**
+         * RTSP: instead of [rtspPictureMs] while complete frames come and decoding waits for a key
+         * frame: before the first one (whether the parameter sets are known or not, they may come
+         * with it), and after a loss.
+         */
         val rtspKeyFrameMs: Long = 60_000,
         /** close(): longest time it waits in all. */
         val closeWaitMs: Long = 2_000,
+        /** Longest wait after a connection that delivered pictures for less than [stableStreamMs]. */
+        val shortSessionBackoffMaxMs: Long = 5_000,
+        /** After a renegotiation this side refused: the next connection starts at once, but not sooner than this after the one before started. */
+        val renegotiationReconnectMs: Long = 1_000,
     )
 
     /** Connection attempts made so far (for the tests). */
@@ -237,8 +263,18 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
         /**
          * @param streamed pictures came on this connection
          * @param stable they came for [Timing.stableStreamMs] or longer
+         * @param renegotiationRefused it ended because this side refused a TLS renegotiation of the printer
+         * @param startedNanos when the connection attempt started
          */
-        class Ended(val state: CameraState, val retry: Boolean, val connectionLevel: Boolean, val streamed: Boolean, val stable: Boolean) : Outcome()
+        class Ended(
+            val state: CameraState,
+            val retry: Boolean,
+            val connectionLevel: Boolean,
+            val streamed: Boolean,
+            val stable: Boolean,
+            val renegotiationRefused: Boolean = false,
+            val startedNanos: Long = System.nanoTime(),
+        ) : Outcome()
     }
 
     private fun run() {
@@ -285,12 +321,22 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
                         if (outcome.stable) failures = 0 else failures++
                         if (!closed && !changed(seen)) {
                             post(outcome.state)
-                            waitFor(seen, if (outcome.retry) timing.backoffMs(if (outcome.stable) 0 else failures - 1) else Long.MAX_VALUE)
+                            waitFor(seen, waitAfter(outcome, failures))
                         }
                     }
                 }
             }
         }
+    }
+
+    /** The wait before the next attempt, after [failures] connections in a row that ended early (see the class description). */
+    private fun waitAfter(outcome: Outcome.Ended, failures: Int): Long = when {
+        !outcome.retry -> Long.MAX_VALUE
+        outcome.stable -> timing.backoffMs(0)
+        outcome.renegotiationRefused && outcome.streamed ->
+            maxOf(0L, timing.renegotiationReconnectMs - (System.nanoTime() - outcome.startedNanos) / 1_000_000)
+        outcome.streamed -> minOf(timing.backoffMs(failures - 1), timing.shortSessionBackoffMaxMs)
+        else -> timing.backoffMs(failures - 1)
     }
 
     private fun changed(seen: Int): Boolean = synchronized(lock) { closed || version != seen }
@@ -340,6 +386,7 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
         }
         post(CameraState.Connecting(kind))
         attempts.incrementAndGet()
+        val started = System.nanoTime()
         val streaming = StreamingReport(kind)
         try {
             val port = if (kind == CameraKind.RTSPS) endpoint.rtspPort else endpoint.chamberImagePort
@@ -383,7 +430,7 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
             }
         } catch (e: Exception) {
             if (closed || changed(seen) && current.abort.requested) return Outcome.Stopped
-            return classify(e, trust, streaming, streamedBefore)
+            return classify(e, trust, streaming, streamedBefore, started)
         } finally {
             active = null
         }
@@ -430,10 +477,11 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
         }
     }
 
-    private fun classify(e: Exception, trust: CameraTrust, streaming: StreamingReport, streamedBefore: Boolean): Outcome.Ended {
+    private fun classify(e: Exception, trust: CameraTrust, streaming: StreamingReport, streamedBefore: Boolean, started: Long): Outcome.Ended {
         val streamed = streaming.started
         val stable = streaming.ranFor(timing.stableStreamMs)
-        fun ended(state: CameraState, retry: Boolean = true, connectionLevel: Boolean = false) = Outcome.Ended(state, retry, connectionLevel, streamed, stable)
+        fun ended(state: CameraState, retry: Boolean = true, connectionLevel: Boolean = false) =
+            Outcome.Ended(state, retry, connectionLevel, streamed, stable, e is TlsRenegotiationException, started)
         fun unreachable(cause: UnreachableCause, connectionLevel: Boolean = false) = ended(CameraState.Unreachable(cause), connectionLevel = connectionLevel)
         val cause = (e as? CameraConnectException)?.cause ?: e
         val failure = trust.lastFailure
@@ -465,6 +513,8 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
                 if (streamedBefore) unreachable(UnreachableCause.STOPPED_SENDING) else ended(CameraState.Unsupported(cause.unsupported), retry = false)
             is UnsupportedStreamException -> ended(CameraState.Unsupported(cause.unsupported), retry = false)
             is ChamberRefusedException -> ended(CameraState.Refused)
+            // an ordinary end of the connection, not a refusal of the camera (see waitAfter)
+            is TlsRenegotiationException -> unreachable(UnreachableCause.LOST)
             is SocketTimeoutException -> unreachable(if (streamed) UnreachableCause.STOPPED_SENDING else UnreachableCause.CAMERA_SILENT)
             is ProtocolException -> unreachable(UnreachableCause.UNEXPECTED_DATA)
             is IOException -> unreachable(UnreachableCause.LOST)

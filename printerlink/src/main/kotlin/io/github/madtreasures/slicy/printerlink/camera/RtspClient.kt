@@ -21,7 +21,8 @@ import java.net.SocketTimeoutException
  *
  * While playing, two things end the connection besides an error: no packets for [stallMs], and
  * packets without a picture for [pictureMs] (after PLAY, and between pictures; [keyFrameMs]
- * while complete frames come and only a key frame is missing to start or resume). Keep-alive
+ * while complete frames come and decoding waits for a key frame to start or resume: before the
+ * first key frame also while the parameter sets are unknown, which may come with it). Keep-alive
  * answers other than "454 Session Not Found" never do: the packets show whether the session
  * lives, so a refused keep-alive is signed again (401) or replaced by OPTIONS.
  */
@@ -37,7 +38,7 @@ internal class RtspClient(
     private val stallMs: Long = 10_000,
     private val clock: () -> Long = System::nanoTime,
     private val pictureMs: Long = 15_000,
-    /** Instead of [pictureMs] while complete frames come and only a key frame is missing. */
+    /** Instead of [pictureMs] while complete frames come and decoding waits for a key frame. */
     private val keyFrameMs: Long = 60_000,
 ) {
     @Volatile
@@ -154,7 +155,7 @@ internal class RtspClient(
         val waited = now - (if (pictures == 0L) playStarted else lastPicture)
         if (playing && waited > pictureMs * 1_000_000) {
             val stream = depacketizer
-            // complete frames come and only a key frame is missing: key frames may be far apart
+            // complete frames come and decoding waits for a key frame: key frames may be far apart
             val keyFrameDue = stream != null && stream.waitsForKeyFrame(completeAtPicture)
             if (!keyFrameDue || waited > keyFrameMs * 1_000_000) {
                 // packets come, but nothing a decoder could show

@@ -37,6 +37,8 @@ internal object AnnexB {
 
 /** NAL unit types of H.264 (ITU-T H.264 table 7-1). */
 internal object H264Nal {
+    /** Picture data (video coding layer): slices and slice data partitions. */
+    val VCL = 1..5
     const val IDR = 5
     const val SEI = 6
     const val SPS = 7
@@ -56,12 +58,51 @@ internal object H265Nal {
 
     /** Picture data (video coding layer). */
     val VCL = 0..31
+
+    /** Broken link access picture without leading pictures. */
+    const val BLA_N_LP = 18
+
+    /** Clean random access picture. */
+    const val CRA = 21
     const val VPS = 32
     const val SPS = 33
     const val PPS = 34
     const val AUD = 35
+    const val PREFIX_SEI = 39
 
     fun type(nal: ByteArray): Int = if (nal.isEmpty()) -1 else (nal[0].toInt() shr 1) and 0x3F
+
+    /** nuh_layer_id: 0 for the base layer (the only one of a single-layer stream). */
+    fun layer(nal: ByteArray): Int = if (nal.size < 2) -1 else ((nal[0].toInt() and 1) shl 5) or ((nal[1].toInt() and 0xFF) shr 3)
+
+    /** Changes the nal_unit_type in the header of [nal] (the forbidden bit and the layer stay). */
+    fun setType(nal: ByteArray, type: Int) {
+        nal[0] = ((nal[0].toInt() and 0x81) or (type shl 1)).toByte()
+    }
+
+    /**
+     * An access unit in Annex-B format whose CRA NAL units are BLA_N_LP ones (a copy), or the
+     * same array if it has none: where decoding resumes at a CRA picture after pictures were
+     * dropped, the decoder then starts a new coded video sequence. The slice segment header of
+     * both types is the same (H.265 7.3.6.1: neither is an IDR).
+     */
+    fun craAsBla(accessUnit: ByteArray): ByteArray {
+        var copy: ByteArray? = null
+        var i = 0
+        while (i + 3 < accessUnit.size) {
+            if (accessUnit[i].toInt() == 0 && accessUnit[i + 1].toInt() == 0 && accessUnit[i + 2].toInt() == 1) {
+                // start codes cannot occur inside a NAL unit (emulation prevention)
+                if ((accessUnit[i + 3].toInt() shr 1) and 0x3F == CRA) {
+                    val target = copy ?: accessUnit.copyOf().also { copy = it }
+                    target[i + 3] = ((target[i + 3].toInt() and 0x81) or (BLA_N_LP shl 1)).toByte()
+                }
+                i += 3
+            } else {
+                i++
+            }
+        }
+        return copy ?: accessUnit
+    }
 }
 
 /** Reads bits of a NAL unit payload whose emulation prevention bytes were removed. */

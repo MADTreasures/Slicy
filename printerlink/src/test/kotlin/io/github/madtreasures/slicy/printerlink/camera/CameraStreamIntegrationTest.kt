@@ -358,6 +358,96 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
         closePromptly(stream, events)
     }
 
+    /** A packet that carries (a part of) a key picture: H.264 IDR, H.265 IRAP. */
+    private fun carriesKey(kind: RtpClip.Kind, packet: ByteArray): Boolean {
+        if (kind.codec == "h264") return carriesIdr(packet)
+        val rtp = RtpPacket.parse(packet) ?: return false
+        val p = rtp.data
+        val off = rtp.payloadOffset
+        if (rtp.payloadLength < 3) return false
+        fun irap(type: Int) = type in 16..23
+        return when (val type = (p[off].toInt() shr 1) and 0x3F) {
+            48 -> { // AP
+                var pos = off + 2
+                var key = false
+                while (pos + 2 < off + rtp.payloadLength) {
+                    val size = ((p[pos].toInt() and 0xFF) shl 8) or (p[pos + 1].toInt() and 0xFF)
+                    if (irap((p[pos + 2].toInt() shr 1) and 0x3F)) key = true
+                    pos += 2 + size
+                }
+                key
+            }
+            49 -> irap(p[off + 2].toInt() and 0x3F) // FU
+            else -> irap(type)
+        }
+    }
+
+    /** The packets of [clip] with the timestamp of a key picture: its slices, and the parameter sets and SEI sent with them. */
+    private fun keyPackets(clip: RtpClip): Set<Int> {
+        fun timestamp(packet: ByteArray) = RtpPacket.parse(packet)!!.timestamp
+        val keys = clip.packets.filter { carriesKey(clip.kind, it.data) }.map { timestamp(it.data) }.toSet()
+        return clip.packets.indices.filter { timestamp(clip.packets[it].data) in keys }.toSet()
+    }
+
+    /** A packet filter that leaves out the packets [drop] names and numbers the others without a gap. */
+    private fun leavingOut(drop: (index: Int) -> Boolean): (Int, ByteArray) -> ByteArray? {
+        var next = -1
+        return { index, packet ->
+            if (drop(index)) {
+                null
+            } else {
+                if (next < 0) next = ((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF)
+                packet[2] = (next shr 8).toByte()
+                packet[3] = next.toByte()
+                next = (next + 1) and 0xFFFF
+                packet
+            }
+        }
+    }
+
+    private fun aLateFirstKeyFrameWithParameterSetsOnlyInTheStream(kind: RtpClip.Kind) {
+        val clip = clip(kind)
+        val keys = keyPackets(clip)
+        assertTrue(keys.isNotEmpty() && keys.size < clip.packets.size)
+        val server = rtsp(kind).apply {
+            stripParameterSets = true
+            loop = true
+            speed = 1.0
+        }
+        // the key pictures of the first two rounds left out, and the parameter sets with them:
+        // the first key frame comes 4 s after PLAY, later than the 3 s for pictures
+        val withheld = 2 * clip.packets.size
+        server.packetFilter = leavingOut { index -> index < withheld && index % clip.packets.size in keys }
+        val events = Events()
+        val stream = stream(endpoint(closedPort(), server.port), events)
+        stream.start(rtspCamera())
+        waitFor("PLAY") { server.plays.get() >= 1 }
+        val played = System.nanoTime()
+        waitFor("pictures", 10_000) { events.videos.isNotEmpty() }
+        val waited = (System.nanoTime() - played) / 1_000_000
+        println("$kind: the first key frame, with the parameter sets, came $waited ms after PLAY")
+        // within the 6 s allowed for a key frame
+        assertTrue("first picture $waited ms after PLAY", waited in 3_500..5_500)
+        waitFor("50 frames", 10_000) { events.videos.size >= 50 }
+        closePromptly(stream, events)
+        assertFalse(server.description("x").contains("sprop"))
+        assertEquals(1, server.connections.get())
+        assertTrue(events.states.none { it is CameraState.Unsupported || it is CameraState.Unreachable })
+        val frames = events.videos.take(50)
+        assertTrue(frames[0].keyFrame)
+        val probe = ffprobe(annexBFile("late-key-${kind.name.lowercase()}", frames), kind.codec)
+        assertEquals(probe.toString(), 50, probe.frames)
+        assertEquals(probe.toString(), "", probe.errors)
+    }
+
+    @Test
+    fun h264ALateFirstKeyFrameWithParameterSetsOnlyInTheStreamIsWaitedFor() =
+        aLateFirstKeyFrameWithParameterSetsOnlyInTheStream(RtpClip.Kind.H264_IN_BAND)
+
+    @Test
+    fun h265ALateFirstKeyFrameWithParameterSetsOnlyInTheStreamIsWaitedFor() =
+        aLateFirstKeyFrameWithParameterSetsOnlyInTheStream(RtpClip.Kind.H265_IN_BAND)
+
     @Test
     fun packetsWithoutPicturesAfterAWorkingStartAreAStall() {
         val clip = clip(RtpClip.Kind.H264)
@@ -620,6 +710,148 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
         closePromptly(stream, events)
     }
 
+    @Test
+    fun picturesWithOneTimestampDecodeWithAndWithoutMarkerBits() {
+        // Some firmware gives every picture the same RTP timestamp (bambuddy camera_profiles.py,
+        // P2S). With marker bits pictures end there; without them where the next one starts.
+        val kinds = listOf(RtpClip.Kind.H264, RtpClip.Kind.H265, RtpClip.Kind.H264_SLICES, RtpClip.Kind.H265_SLICES)
+        for (kind in kinds) for (markers in listOf(true, false)) {
+            val name = "$kind, marker bits " + if (markers) "kept" else "cleared"
+            val clip = clip(kind)
+            val server = rtsp(kind).apply {
+                loop = true
+                speed = 4.0
+            }
+            server.packetFilter = { _, packet ->
+                for (i in 4..7) packet[i] = 0x5A
+                if (!markers) packet[1] = (packet[1].toInt() and 0x7F).toByte()
+                packet
+            }
+            val events = Events()
+            val stream = stream(endpoint(closedPort(), server.port), events)
+            stream.start(rtspCamera())
+            waitFor("${clip.frames} frames, $name", 15_000) { events.videos.size >= clip.frames }
+            closePromptly(stream, events)
+            val frames = events.videos.take(clip.frames)
+            assertTrue(name, frames[0].keyFrame)
+            assertEquals(name, 2, frames.count { it.keyFrame })
+            assertTrue(name, frames.all { it.presentationTimeUs == 0L })
+            val probe = ffprobe(annexBFile("one-timestamp-${kind.name.lowercase()}-$markers", frames), kind.codec)
+            assertEquals("$name: $probe", clip.frames, probe.frames)
+            assertEquals("$name: $probe", "", probe.errors)
+            assertEquals(name, 1, server.connections.get())
+        }
+    }
+
+    // ------------------------------------------------------------ TLS renegotiation
+
+    @Test
+    fun aRenegotiationOfThePrinterAtAQuietMomentIsCarriedOut() {
+        val clip = clip(RtpClip.Kind.H264)
+        val server = rtsp().apply {
+            loop = true
+            speed = 2.0
+            renegotiation = TlsStandIn.Renegotiation.QUIET
+            // twice a round, which lasts 1 s at this speed
+            renegotiateEveryPackets = clip.packets.size / 2
+        }
+        val events = Events()
+        val stream = stream(endpoint(closedPort(), server.port), events)
+        stream.start(rtspCamera())
+        waitFor("three renegotiations", 15_000) { server.renegotiationsCompleted.get() >= 3 }
+        val frames = events.videos.size
+        waitFor("pictures after them") { events.videos.size >= frames + 25 }
+        closePromptly(stream, events)
+        // the same connection all the time, with both TLS implementations
+        assertEquals(1, server.connections.get())
+        assertTrue(events.states.none { it is CameraState.Unreachable })
+        val decoded = events.videos.take(2 * clip.frames)
+        val probe = ffprobe(annexBFile("renegotiated-quiet", decoded), "h264")
+        assertEquals(probe.toString(), decoded.size, probe.frames)
+        assertEquals(probe.toString(), "", probe.errors)
+    }
+
+    @Test
+    fun aRenegotiationWhileThePrinterGoesOnSendingIsCarriedOutOrEndsAShortSession() {
+        // The JDK's TLS carries it out. Conscrypt (BoringSSL, the TLS of Android) refuses it:
+        // application data between the HelloRequest and the end of the new handshake is an
+        // UNEXPECTED_RECORD. The stream then connects again at once, as after an ordinary
+        // short session, not after the waits of one (2 s here).
+        val clip = clip(RtpClip.Kind.H264)
+        val server = rtsp().apply {
+            loop = true
+            speed = 1.0
+            renegotiation = TlsStandIn.Renegotiation.INTERLEAVED
+            // early in the second round of every connection (2 s), and then every round or so
+            renegotiateEveryPackets = clip.packets.size + 10
+        }
+        val events = Events()
+        val stream = stream(endpoint(closedPort(), server.port), events, fastTiming(backoffMs = 2_000))
+        stream.start(rtspCamera())
+        if (tls == "platform") {
+            waitFor("two renegotiations", 15_000) { server.renegotiationsCompleted.get() >= 2 }
+            val frames = events.videos.size
+            waitFor("pictures after them") { events.videos.size >= frames + 25 }
+            closePromptly(stream, events)
+            assertEquals(1, server.connections.get())
+            assertTrue(events.states.none { it is CameraState.Unreachable })
+        } else {
+            waitFor("pictures on a third connection", 15_000) { sessions(events).let { it.size >= 3 && it[2].firstPicture != null } }
+            closePromptly(stream, events)
+            assertEquals(0, server.renegotiationsCompleted.get())
+            assertTrue(server.renegotiationsStarted.get() >= 2)
+            val sessions = sessions(events)
+            val ended = sessions.filter { it.ended != null }
+            val waits = waits(sessions)
+            println("Conscrypt, renegotiations refused: pictures for ${ended.map { it.picturesMs }} ms, waits $waits ms")
+            assertTrue(ended.size >= 2)
+            for (session in ended) {
+                assertEquals(CameraState.Unreachable(UnreachableCause.LOST), session.end)
+                assertTrue("pictures for ${session.picturesMs} ms", session.picturesMs >= 1_500)
+            }
+            // the sessions lasted longer than 1 s: no wait at all
+            assertTrue("waits $waits ms", waits.size >= 2 && waits.all { it < 100 })
+            assertTrue(events.states.none { it === CameraState.Refused || it is CameraState.CertificateProblem || it is CameraState.Unsupported })
+        }
+    }
+
+    @Test
+    fun jpegARenegotiationOfThePrinterIsNoRefusal() {
+        for (afterFrames in listOf(10, 0)) {
+            val server = chamber().apply { renegotiateAfterFrames = afterFrames }
+            val events = Events()
+            val stream = stream(endpoint(server.port, closedPort()), events, fastTiming(backoffMs = 2_000))
+            stream.start(jpegCamera)
+            if (tls == "platform") {
+                waitFor("the renegotiation") { server.renegotiationsCompleted.get() == 1 }
+                val pictures = events.jpegs.size
+                waitFor("pictures after it") { events.jpegs.size >= pictures + 10 }
+                closePromptly(stream, events)
+                assertEquals(1, server.connections.get())
+                assertTrue(events.states.none { it is CameraState.Unreachable })
+            } else {
+                // Conscrypt refuses it: the connection is lost, it is not refused by the printer
+                waitFor("a second connection", 10_000) { server.goodLogins.get() >= 2 }
+                closePromptly(stream, events)
+                assertEquals(0, server.renegotiationsCompleted.get())
+                assertFalse(events.states.contains(CameraState.Refused))
+                val sessions = sessions(events)
+                assertEquals(CameraState.Unreachable(UnreachableCause.LOST), sessions[0].end)
+                val interval = (sessions[1].connecting - sessions[0].connecting) / 1_000_000
+                println("Conscrypt, port 6000, renegotiation after $afterFrames pictures: next connection $interval ms after the first")
+                if (afterFrames > 0) {
+                    // pictures came: at once, but not sooner than 1 s after the start of the one before
+                    assertTrue(sessions[0].firstPicture != null)
+                    assertTrue("$interval ms", interval in 950..1_500)
+                } else {
+                    // no picture: the wait after a connection without pictures (2 s here)
+                    assertTrue(sessions[0].firstPicture == null)
+                    assertTrue("$interval ms", interval in 1_950..3_000)
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------ kind selection and fallback
 
     @Test
@@ -761,15 +993,19 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
 
     // ------------------------------------------------------------ one viewer at a time
 
-    /** The production back-off, scaled down: 100 ms doubling up to 1.6 s; working after 2 s of pictures. */
+    /**
+     * The production waits, scaled down: 100 ms doubling up to 1.6 s, after a connection that
+     * showed pictures at most 500 ms; working after 2 s of pictures.
+     */
     private fun scaledTiming() = CameraStream.Timing(
         connectTimeoutMs = 3_000, handshakeTimeoutMs = 5_000, pollMs = 50, responseTimeoutMs = 5_000,
         rtspStallMs = 3_000, jpegStallMs = 3_000, rtspPictureMs = 3_000,
         backoffMs = { failures -> minOf(1_600L, 100L shl minOf(failures, 4)) }, stableStreamMs = 2_000,
+        shortSessionBackoffMaxMs = 500,
     )
 
     @Test
-    fun twoViewersThatTakeTheCameraFromEachOtherWaitLongerAndLonger() {
+    fun twoViewersThatTakeTheCameraFromEachOtherWaitLongerUpToTheLimit() {
         // A printer that serves one viewer: a new one takes the camera from the one before.
         val server = chamber().apply { viewerLimit = TlsStandIn.ViewerLimit.DROP_OLDEST }
         val first = Events()
@@ -785,10 +1021,20 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
         b.close()
         assertSame(CameraState.Closed, second.log.last())
         closePromptly(a, first)
-        println("two viewers, 8 s: $logins logins, ${server.droppedViewers.get()} taken over")
-        // Starting over after a second (100 ms here) whenever a picture had come would log in
-        // about 50 times; the growing waits allow about 13.
-        assertTrue("$logins logins in 8 s", logins <= 20)
+        val waitsA = waits(sessions(first))
+        val waitsB = waits(sessions(second))
+        println("two viewers, 8 s: $logins logins, ${server.droppedViewers.get()} taken over, waits $waitsA and $waitsB ms")
+        // Each one waits 100, 200, 400 ms, then 500 ms (in production 1, 2, 4, then 5 s): about
+        // 19 logins in 8 s. Starting over after 100 ms whenever a picture had come would log in
+        // about 50 times.
+        assertTrue("$logins logins in 8 s", logins <= 25)
+        for (waits in listOf(waitsA, waitsB)) {
+            assertTrue("waits $waits ms", waits.size >= 5)
+            assertTrue("waits $waits ms", waits.first() < 300)
+            // they grow up to the limit, not further (with no limit the fourth would be 800 ms)
+            assertTrue("waits $waits ms", waits.all { it <= 750 })
+            assertTrue("waits $waits ms", waits.takeLast(2).all { it >= 450 })
+        }
         assertTrue(server.droppedViewers.get() >= 2)
         assertTrue(first.states.contains(CameraState.Unreachable(UnreachableCause.LOST)))
     }
@@ -811,7 +1057,7 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
         assertEquals(1, server.handshakes.get())
         assertTrue(server.refusedViewers.get() >= 3)
         assertTrue(second.videos.isEmpty())
-        // 100, 200, 400, 800 ms between the attempts of the refused one
+        // 100, 200, 400, 800 ms between the attempts of the refused one: it never showed a picture
         assertTrue("${b.attempts.get()} attempts", b.attempts.get() in 3..7)
         b.close()
         assertSame(CameraState.Closed, second.log.last())

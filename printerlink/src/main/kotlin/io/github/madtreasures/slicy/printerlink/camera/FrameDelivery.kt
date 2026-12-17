@@ -8,7 +8,8 @@ import java.util.concurrent.TimeUnit
  * that a slow listener does not hold up the connection. What waits is bounded: states (at most
  * [maxStates], the oldest go first), JPEG pictures (only the newest one), video (at most
  * [maxFrames] frames or [maxBytes]; when full, the waiting frames are dropped and video resumes
- * with the next key frame, without its leading pictures, which may refer to dropped ones).
+ * with the next key frame, without its leading pictures, which may refer to dropped ones; an
+ * H.265 CRA picture where it resumes is handed on as BLA_N_LP, see [VideoDepacketizer]).
  *
  * [finish] ends it: what still waits is dropped, and [CameraState.Closed] is the next call
  * (after one that is running) and the last.
@@ -107,10 +108,17 @@ internal class FrameDelivery(
                 resumed = true
             }
             waitForKey = false
-            if (resumed) skipLeading = true
-            queue.addLast(frame)
+            var handed = frame
+            if (resumed) {
+                skipLeading = true
+                if (frame.format.codec == CameraCodec.H265) {
+                    val data = H265Nal.craAsBla(frame.data)
+                    if (data !== frame.data) handed = VideoFrame(frame.format, data, frame.keyFrame, frame.presentationTimeUs, frame.receivedNanos)
+                }
+            }
+            queue.addLast(handed)
             videoFrames++
-            videoBytes += frame.data.size
+            videoBytes += handed.data.size
             lock.notifyAll()
         }
     }

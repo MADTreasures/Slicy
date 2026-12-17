@@ -36,6 +36,9 @@ class DepacketizerTest {
     private fun radl265(size: Int = 200) = nal(byteArrayOf(0x0C, 0x01), size) // type 6, RADL_N
     private fun idrNoLeading265(size: Int = 3000) = nal(byteArrayOf(0x28, 0x01), size) // type 20, IDR_N_LP
 
+    /** The NAL unit with the type BLA_N_LP (18) instead of its own. */
+    private fun asBla(nal: ByteArray) = nal.copyOf().also { it[0] = ((it[0].toInt() and 0x81) or (18 shl 1)).toByte() }
+
     // --- packetization by hand (RFC 6184 / RFC 7798) ---
 
     private fun stapA(vararg nals: ByteArray): ByteArray {
@@ -250,6 +253,38 @@ class DepacketizerTest {
             assertEquals(2, frames.size)
             assertFalse(d.waitsForKeyFrame(complete))
         }
+    }
+
+    @Test
+    fun beforeTheFirstKeyFrameItIsWaitedForAlsoWithoutParameterSets() {
+        // parameter sets only in the stream, in front of the key frames: before the first one
+        // they are unknown, and they come with it
+        for (codec in listOf(CameraCodec.H264, CameraCodec.H265)) {
+            val frames = ArrayList<VideoFrame>()
+            val d = if (codec == CameraCodec.H264) h264(sets = emptyList(), frames = frames) else h265(sets = emptyList(), frames = frames)
+            val sender = Sender(d)
+            val picture = if (codec == CameraCodec.H264) p264() else trail265()
+            sender.accessUnit(0, listOf(picture))
+            sender.accessUnit(3600, listOf(picture))
+            assertEquals(0, frames.size)
+            assertTrue(codec.name, d.waitsForKeyFrame(0))
+            // what is told when the wait for a key frame is over: the parameter sets never came
+            assertEquals(UnsupportedCause.NO_PARAMETER_SETS, d.undecodableCause())
+            val key = if (codec == CameraCodec.H264) listOf(sps264, pps264, idr264()) else listOf(vps265, sps265, pps265, idr265())
+            sender.accessUnit(7200, key)
+            assertEquals(codec.name, 1, frames.size)
+            assertTrue(frames[0].keyFrame)
+            assertFalse(d.waitsForKeyFrame(d.framesComplete))
+        }
+        // a key frame without them ends the wait: nothing could ever be decoded
+        val d = h264(sets = emptyList(), frames = ArrayList())
+        val sender = Sender(d)
+        sender.accessUnit(0, listOf(p264()))
+        assertTrue(d.waitsForKeyFrame(0))
+        sender.accessUnit(3600, listOf(idr264()))
+        sender.accessUnit(7200, listOf(p264()))
+        assertFalse(d.waitsForKeyFrame(0))
+        assertEquals(UnsupportedCause.NO_PARAMETER_SETS, d.undecodableCause())
     }
 
     @Test
@@ -493,7 +528,8 @@ class DepacketizerTest {
             assertEquals(listOf(false, false, false, true, true, false), frames.map { it.leading })
             assertEquals(listOf(0L, 40_000L, 160_000L, 80_000L, 120_000L, 200_000L), frames.map { it.presentationTimeUs })
         }
-        // decoding resumes at a CRA after a loss: its leading pictures are dropped
+        // decoding resumes at a CRA after a loss: its leading pictures are dropped, and it comes
+        // as BLA_N_LP (a new coded video sequence for the decoder)
         run {
             val frames = ArrayList<VideoFrame>()
             val d = h265(frames = frames)
@@ -508,7 +544,7 @@ class DepacketizerTest {
             val trail = trail265()
             sender.accessUnit(6 * t, listOf(trail))
             assertEquals(3, frames.size)
-            assertArrayEquals(AnnexB.join(listOf(vps265, sps265, pps265, cra)), frames[1].data)
+            assertArrayEquals(AnnexB.join(listOf(vps265, sps265, pps265, asBla(cra))), frames[1].data)
             assertArrayEquals(AnnexB.join(listOf(trail)), frames[2].data)
             assertEquals(listOf(0L, 200_000L, 240_000L), frames.map { it.presentationTimeUs })
         }
@@ -577,6 +613,348 @@ class DepacketizerTest {
         assertEquals(0L, fromCra[0].presentationTimeUs)
         assertTrue(fromCra.none { pictureType(it.data) in 8..9 })
         assertTrue(fromCra.all { it.presentationTimeUs >= 0 })
+    }
+
+    // ------------------------------------------------------------ picture boundaries without marker bits
+
+    /** An H.264 slice of [type] (1 or 5); [first]: first_mb_in_slice 0, else 1. */
+    private fun slice264(type: Int, first: Boolean, size: Int = 300) =
+        nal(byteArrayOf((0x60 or type).toByte(), if (first) 0x88.toByte() else 0x44), size)
+
+    /** An H.265 slice segment of [type] in [layer]; [first]: first_slice_segment_in_pic_flag. */
+    private fun slice265(type: Int, first: Boolean, layer: Int = 0, size: Int = 300) =
+        nal(byteArrayOf(((type shl 1) or (layer shr 5)).toByte(), (((layer and 31) shl 3) or 1).toByte(), if (first) 0xC0.toByte() else 0x40), size)
+
+    @Test
+    fun h264PicturesEndWhereTheNextOneStartsWithoutMarkerOrNewTimestamp() {
+        val aud = byteArrayOf(0x09, 0xF0.toByte())
+        val starters = listOf(
+            "delimiter" to listOf(aud),
+            "SPS" to listOf(sps264, pps264),
+            "PPS" to listOf(pps264),
+            "SEI" to listOf(nal(byteArrayOf(0x06), 20)),
+            "type 14" to listOf(nal(byteArrayOf(0x0E), 10)),
+            "first slice" to emptyList(),
+        )
+        for ((name, before) in starters) {
+            val frames = ArrayList<VideoFrame>()
+            val sender = Sender(h264(frames = frames))
+            // a key picture in three slices, then the next picture: one timestamp, no marker bit
+            val key = listOf(slice264(5, true), slice264(5, false), slice264(5, false))
+            val next = before + listOf(slice264(1, true), slice264(1, false))
+            sender.accessUnit(0, key, marker = false)
+            assertEquals(name, 0, frames.size)
+            sender.accessUnit(0, next, marker = false)
+            assertEquals(name, 1, frames.size)
+            assertArrayEquals(name, AnnexB.join(listOf(sps264, pps264) + key), frames[0].data)
+            // the second picture is handed on when a third one starts
+            sender.accessUnit(0, listOf(aud, slice264(1, true)), marker = false)
+            assertEquals(name, 2, frames.size)
+            assertArrayEquals(name, AnnexB.join(next), frames[1].data)
+            assertFalse(frames[1].keyFrame)
+            assertEquals(listOf(0L, 0L), frames.map { it.presentationTimeUs })
+        }
+    }
+
+    @Test
+    fun h264NalUnitsOfThePictureItselfDoNotEndIt() {
+        val frames = ArrayList<VideoFrame>()
+        val sender = Sender(h264(frames = frames))
+        val filler = nal(byteArrayOf(0x0C), 30) // type 12
+        val partitionB = nal(byteArrayOf(0x23), 40) // type 3: no first_mb_in_slice
+        val picture = listOf(slice264(5, true), slice264(5, false), filler, partitionB, slice264(5, false))
+        sender.accessUnit(0, picture, marker = false)
+        assertEquals(0, frames.size)
+        // a STAP-A with the last slice of this picture and the first one of the next
+        val last = slice264(5, false)
+        val next = slice264(1, true)
+        sender.accessUnit(0, listOf(stapA(last, next)), marker = true)
+        assertEquals(2, frames.size)
+        assertArrayEquals(AnnexB.join(listOf(sps264, pps264) + picture + listOf(last)), frames[0].data)
+        assertArrayEquals(AnnexB.join(listOf(next)), frames[1].data)
+    }
+
+    @Test
+    fun h265PicturesEndWhereTheNextOneStartsWithoutMarkerOrNewTimestamp() {
+        val aud = byteArrayOf(0x46, 0x01, 0x50)
+        val starters = listOf(
+            "delimiter" to listOf(aud),
+            "VPS" to listOf(vps265, sps265, pps265),
+            "SPS" to listOf(sps265),
+            "PPS" to listOf(pps265),
+            "prefix SEI" to listOf(nal(byteArrayOf(0x4E, 0x01), 20)),
+            "type 41" to listOf(nal(byteArrayOf(0x52, 0x01), 10)),
+            "first slice segment" to emptyList(),
+        )
+        for ((name, before) in starters) {
+            val frames = ArrayList<VideoFrame>()
+            val sender = Sender(h265(frames = frames))
+            val key = listOf(slice265(19, true), slice265(19, false), slice265(19, false))
+            val next = before + listOf(slice265(1, true), slice265(1, false))
+            sender.accessUnit(0, key, marker = false)
+            assertEquals(name, 0, frames.size)
+            sender.accessUnit(0, next, marker = false)
+            assertEquals(name, 1, frames.size)
+            assertArrayEquals(name, AnnexB.join(listOf(vps265, sps265, pps265) + key), frames[0].data)
+            sender.accessUnit(0, listOf(aud), marker = false)
+            assertEquals(name, 2, frames.size)
+            assertArrayEquals(name, AnnexB.join(next), frames[1].data)
+            assertEquals(listOf(0L, 0L), frames.map { it.presentationTimeUs })
+        }
+        // NAL unit types 48 to 55 can only come in an aggregation packet
+        val frames = ArrayList<VideoFrame>()
+        val sender = Sender(h265(frames = frames))
+        val key = slice265(19, true)
+        val unspecified = nal(byteArrayOf((51 shl 1).toByte(), 0x01), 10)
+        val next = slice265(1, true)
+        sender.accessUnit(0, listOf(key), marker = false)
+        sender.accessUnit(0, listOf(ap(false, unspecified, next)), marker = true)
+        assertEquals(2, frames.size)
+        assertArrayEquals(AnnexB.join(listOf(unspecified, next)), frames[1].data)
+    }
+
+    @Test
+    fun h265NalUnitsOfThePictureItselfDoNotEndIt() {
+        val frames = ArrayList<VideoFrame>()
+        val sender = Sender(h265(frames = frames))
+        val suffixSei = nal(byteArrayOf(0x50, 0x01), 20) // type 40
+        val layer1Sei = nal(byteArrayOf(0x4E, 0x09), 20) // prefix SEI of layer 1
+        val layer1Slice = slice265(1, true, layer = 1)
+        val picture = listOf(slice265(19, true), slice265(19, false), suffixSei, layer1Sei, layer1Slice, slice265(19, false))
+        sender.accessUnit(0, picture, marker = false)
+        assertEquals(0, frames.size)
+        val next = slice265(1, true)
+        sender.accessUnit(0, listOf(next), marker = true)
+        assertEquals(2, frames.size)
+        assertArrayEquals(AnnexB.join(listOf(vps265, sps265, pps265) + picture), frames[0].data)
+        assertArrayEquals(AnnexB.join(listOf(next)), frames[1].data)
+    }
+
+    @Test
+    fun nalUnitsWithoutAPictureGoInFrontOfTheNextOne() {
+        val frames = ArrayList<VideoFrame>()
+        val d = h264(sets = emptyList(), frames = frames)
+        val sender = Sender(d)
+        // parameter sets in packets of their own, with a timestamp and marker bit of their own
+        sender.accessUnit(0, listOf(stapA(sps264, pps264)))
+        assertEquals(0, frames.size)
+        assertEquals(0L, d.framesComplete)
+        val idr = slice264(5, true)
+        sender.accessUnit(3600, listOf(idr))
+        assertEquals(1, frames.size)
+        assertArrayEquals(AnnexB.join(listOf(sps264, pps264, idr)), frames[0].data)
+        // an SEI message alone in an access unit: it goes with the next picture
+        val sei = nal(byteArrayOf(0x06), 20)
+        sender.accessUnit(7200, listOf(sei))
+        val p = slice264(1, true)
+        sender.accessUnit(10800, listOf(p))
+        assertEquals(2, frames.size)
+        assertArrayEquals(AnnexB.join(listOf(sei, p)), frames[1].data)
+        assertEquals(2L, d.framesComplete)
+    }
+
+    @Test
+    fun aLossRightBeforeTheStartOfAPictureDamagesThatPictureToo() {
+        val frames = ArrayList<VideoFrame>()
+        val d = h264(frames = frames)
+        val sender = Sender(d)
+        val aud = byteArrayOf(0x09, 0xF0.toByte())
+        sender.accessUnit(0, listOf(aud, slice264(5, true)), marker = false)
+        // lost: the delimiter and new parameter sets of the next key picture; its slice comes
+        sender.accessUnit(0, listOf(stapA(aud, sps264, pps264), slice264(5, true)), marker = false, skip = setOf(0))
+        // the key picture after that is complete
+        val idr = slice264(5, true)
+        sender.accessUnit(0, listOf(aud, idr), marker = false)
+        sender.accessUnit(0, listOf(aud), marker = false)
+        assertEquals(1L, d.packetsLost)
+        assertEquals(1, frames.size)
+        assertArrayEquals(AnnexB.join(listOf(aud, sps264, pps264, idr)), frames[0].data)
+    }
+
+    /** The access units that the depacketizer makes of [packets] of a clip of [kind]. */
+    private fun depacketize(kind: RtpClip.Kind, clip: RtpClip, packets: List<ByteArray>): List<VideoFrame> {
+        val track = VideoTrack.choose(SessionDescription.parse(clip.sdp))
+        val frames = ArrayList<VideoFrame>()
+        val codec = if (kind.codec == "h264") CameraCodec.H264 else CameraCodec.H265
+        val d = VideoDepacketizer(codec, track.payloadType, track.clockRate, track.parameterSets, track.donl, emit = { frames.add(it) })
+        for (packet in packets) d.push(RtpPacket.parse(packet)!!)
+        assertEquals(0L, d.packetsLost)
+        return frames
+    }
+
+    private fun clip(kind: RtpClip.Kind): RtpClip {
+        Assume.assumeTrue("needs ffmpeg and ffprobe", RtpClip.ffmpegAvailable())
+        return RtpClip.of(kind, File("build/camera-it/clips"))
+    }
+
+    /** Counts the pictures that ffprobe decodes from [frames] written one after the other; also gives its error output. */
+    private fun ffprobe(name: String, format: String, frames: List<VideoFrame>): Pair<Int, String> {
+        val directory = File("build/camera-it/out").apply { mkdirs() }
+        val file = File(directory, name)
+        file.outputStream().use { out -> for (frame in frames) out.write(frame.data) }
+        val errors = File(directory, "$name.errors")
+        val process = ProcessBuilder(
+            "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+            "-show_entries", "stream=nb_read_frames", "-of", "default=noprint_wrappers=1:nokey=1", "-f", format, file.path,
+        ).redirectError(errors).start()
+        val output = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
+        assertTrue("ffprobe did not finish", process.waitFor(60, TimeUnit.SECONDS))
+        return (output.toIntOrNull() ?: -1) to errors.readText().trim()
+    }
+
+    @Test
+    fun picturesWithOneTimestampAreSeparatedAsTheEncoderMadeThem() {
+        for (kind in RtpClip.Kind.values()) {
+            val clip = clip(kind)
+            val reference = depacketize(kind, clip, clip.rounds(1))
+            assertEquals("$kind", clip.frames, reference.size)
+            // the clips with slices give what the rules have to tell apart
+            val units = reference.map { frame -> AnnexB.split(frame.data) }
+            val vcl: (ByteArray) -> Boolean = if (kind.codec == "h264") { n -> H264Nal.type(n) in 1..5 } else { n -> H265Nal.type(n) in 0..31 }
+            val delimiter = if (kind.codec == "h264") H264Nal.AUD else H265Nal.AUD
+            if (kind.slices) {
+                assertTrue("$kind: several slices per picture", units.all { u -> u.count(vcl) == 4 })
+                // (ffmpeg puts the encoder's SEI message in front of the first picture's delimiter)
+                val delimiterFirst = units.drop(1).all { u -> (if (kind.codec == "h264") H264Nal.type(u[0]) else H265Nal.type(u[0])) == delimiter }
+                assertTrue("$kind: a delimiter first", delimiterFirst)
+            } else {
+                assertTrue("$kind: one slice per picture", units.all { u -> u.count(vcl) == 1 })
+            }
+            val first = clip.rounds(1)[0].let { (it[4].toLong() and 0xFF shl 24) or (it[5].toLong() and 0xFF shl 16) or (it[6].toLong() and 0xFF shl 8) or (it[7].toLong() and 0xFF) }
+            for (markers in listOf(true, false)) {
+                // every packet with the timestamp of the first one, with or without marker bits;
+                // two plays: the last picture without a marker bit waits for the next one to start
+                val packets = clip.rounds(2).map { packet ->
+                    packet.copyOf().also {
+                        for (i in 0..3) it[7 - i] = (first shr (8 * i)).toByte()
+                        if (!markers) it[1] = (it[1].toInt() and 0x7F).toByte()
+                    }
+                }
+                val all = depacketize(kind, clip, packets)
+                assertEquals("$kind markers=$markers", 2 * clip.frames - (if (markers) 0 else 1), all.size)
+                val frames = all.take(clip.frames)
+                for (i in frames.indices) {
+                    assertArrayEquals("$kind markers=$markers picture $i", reference[i].data, frames[i].data)
+                    assertEquals(reference[i].keyFrame, frames[i].keyFrame)
+                }
+                assertTrue(all.all { it.presentationTimeUs == 0L })
+                val (decoded, errors) = ffprobe("${kind.name.lowercase()}-one-timestamp-$markers", kind.codec, frames)
+                assertEquals("$kind markers=$markers: $errors", clip.frames, decoded)
+                assertEquals("$kind markers=$markers", "", errors)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ H.265: resuming at a CRA
+
+    /**
+     * Decodes [frames] (H.265, written one after the other) with ffmpeg; asserts that every frame
+     * gives a picture and returns ffmpeg's error output.
+     */
+    private fun decodeH265(name: String, frames: List<VideoFrame>): String {
+        val directory = File("build/camera-it/out").apply { mkdirs() }
+        val file = File(directory, "$name.h265")
+        file.outputStream().use { out -> for (frame in frames) out.write(frame.data) }
+        val md5 = File(directory, "$name.md5")
+        val process = ProcessBuilder("ffmpeg", "-hide_banner", "-v", "error", "-y", "-f", "hevc", "-i", file.path, "-f", "framemd5", md5.path)
+            .redirectErrorStream(true).start()
+        val errors = process.inputStream.readBytes().toString(Charsets.UTF_8).trim()
+        assertTrue("ffmpeg did not finish", process.waitFor(60, TimeUnit.SECONDS))
+        val decoded = md5.readLines().count { it.isNotBlank() && !it.startsWith("#") }
+        assertEquals("$name: every delivered picture decodes ($errors)", frames.size, decoded)
+        return errors
+    }
+
+    /** Where the CRA of the H.265 clip is, and how many leading pictures follow it, in decoding order. */
+    private fun craOf(reference: List<VideoFrame>): Pair<Int, Int> {
+        val cra = reference.indexOfFirst { it.keyFrame && pictureType(it.data) == H265Nal.CRA }
+        assertTrue(cra > 0)
+        var leading = 0
+        while (reference[cra + 1 + leading].leading) leading++
+        assertTrue(leading > 0)
+        return cra to leading
+    }
+
+    @Test
+    fun anH265LossThatSpansAKeyFrameResumesAtTheNextCraAsANewSequence() {
+        val clip = clip(RtpClip.Kind.H265)
+        val reference = depacketize(RtpClip.Kind.H265, clip, clip.rounds(1))
+        val (cra, leading) = craOf(reference)
+        // three plays (an IDR starts each); the pictures from 45 of the first to 10 of the second are lost
+        val track = VideoTrack.choose(SessionDescription.parse(clip.sdp))
+        val frames = ArrayList<VideoFrame>()
+        val d = VideoDepacketizer(CameraCodec.H265, track.payloadType, track.clockRate, track.parameterSets, track.donl, emit = { frames.add(it) })
+        var timestamp = -1L
+        var accessUnit = -1
+        for (packet in clip.rounds(3)) {
+            val parsed = RtpPacket.parse(packet)!!
+            if (parsed.timestamp != timestamp) {
+                accessUnit++
+                timestamp = parsed.timestamp
+            }
+            if (accessUnit !in 45..60) d.push(parsed)
+        }
+        assertTrue(d.packetsLost > 0)
+        // the first play up to the loss, the second from its CRA without the leading pictures, the third
+        assertEquals(45 + (clip.frames - cra - leading) + clip.frames, frames.size)
+        assertEquals(H265Nal.BLA_N_LP, pictureType(frames[45].data))
+        assertTrue(frames[45].keyFrame)
+        // the CRA of the third play is no resume: it stays one
+        assertEquals(H265Nal.CRA, pictureType(frames[45 + clip.frames - cra - leading + cra].data))
+        assertEquals("", decodeH265("h265-loss-over-a-key-frame", frames))
+    }
+
+    @Test
+    fun anH265DropForASlowListenerThatSpansAKeyFrameResumesAtTheNextCraAsANewSequence() {
+        val clip = clip(RtpClip.Kind.H265)
+        val reference = depacketize(RtpClip.Kind.H265, clip, clip.rounds(1))
+        val (cra, leading) = craOf(reference)
+        val all = depacketize(RtpClip.Kind.H265, clip, clip.rounds(3))
+        assertEquals(3 * clip.frames, all.size)
+        // the listener holds picture 35 of the first play until the CRA of the second has come
+        val delivered = java.util.concurrent.CopyOnWriteArrayList<VideoFrame>()
+        val holding = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val delivery = FrameDelivery(
+            object : CameraListener {
+                override fun onFrame(frame: CameraFrame) {
+                    delivered.add(frame as VideoFrame)
+                    if (delivered.size == 36) {
+                        holding.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            },
+            maxFrames = 30, maxBytes = 1L shl 30, maxStates = 16,
+        )
+        delivery.start()
+        fun drained() {
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (delivery.waiting() > 0 && System.nanoTime() < deadline) Thread.sleep(1)
+            assertEquals(0, delivery.waiting())
+        }
+        for (i in 0..35) {
+            delivery.video(all[i])
+            if (i < 35) drained()
+        }
+        assertTrue(holding.await(10, TimeUnit.SECONDS))
+        // 36 to 65 wait (the IDR of the second play, 50, among them); 66 overflows: all are dropped,
+        // and video resumes with the next key frame, the CRA of the second play
+        for (i in 36..clip.frames + cra) delivery.video(all[i])
+        assertEquals(1, delivery.waiting())
+        release.countDown()
+        drained()
+        for (i in clip.frames + cra + 1 until all.size) {
+            delivery.video(all[i])
+            drained()
+        }
+        delivery.finish()
+        assertTrue(delivery.awaitEnd(5_000))
+        assertEquals(36 + (clip.frames - cra - leading) + clip.frames, delivered.size)
+        assertEquals(H265Nal.BLA_N_LP, pictureType(delivered[36].data))
+        // the frame itself is not changed: the delivery hands on a copy
+        assertEquals(H265Nal.CRA, pictureType(all[clip.frames + cra].data))
+        assertEquals("", decodeH265("h265-drop-over-a-key-frame", delivered))
     }
 
     @Test

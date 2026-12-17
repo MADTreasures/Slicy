@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.printerlink.camera.standin
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -21,6 +22,8 @@ import javax.net.ssl.SSLSocket
  * A login that differs from the expected bytes in any byte is answered by closing the
  * connection without sending anything, as the printers do with a wrong access code
  * (ha-bambulab bambu_client.py:237-240, ChamberImageThread).
+ *
+ * It can start a TLS 1.2 renegotiation once per connection ([renegotiateAfterFrames]).
  */
 class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress: InetAddress, port: Int = 0) : TlsStandIn(context, bindAddress, port) {
     /** How the frames are cut into writes (and so into TLS records and TCP segments). */
@@ -59,6 +62,16 @@ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress: 
     @Volatile
     var closeAfterFrames = -1
 
+    /**
+     * Start a TLS 1.2 renegotiation after this many frames (0: right after the login, before the
+     * first one; less than 0: never), once per connection, sending as [renegotiation] says meanwhile.
+     */
+    @Volatile
+    var renegotiateAfterFrames = -1
+
+    @Volatile
+    var renegotiation = Renegotiation.INTERLEAVED
+
     /** If set, called instead of sending pictures after a good login: sends whatever a test needs. */
     @Volatile
     var afterLogin: ((OutputStream) -> Unit)? = null
@@ -91,12 +104,16 @@ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress: 
         }
         var sent = 0
         val pending = ByteArrayOutputStream()
+        val renegotiateAfter = renegotiateAfterFrames
+        // the client's part of a new handshake has to be read by someone
+        if (renegotiateAfter >= 0) readInTheBackground(input)
         while (!socket.isClosed) {
             val list = pictures
             if (list.isEmpty()) {
                 Thread.sleep(20)
                 continue
             }
+            if (sent == renegotiateAfter && pending.size() == 0) renegotiate(socket, renegotiation)
             val picture = list[sent % list.size]
             val frame = frame(picture)
             when (chunking) {
@@ -133,6 +150,22 @@ class ChamberImageStandIn(context: SSLContext, accessCode: String, bindAddress: 
                 return
             }
             if (intervalMs > 0) Thread.sleep(intervalMs)
+        }
+    }
+
+    private fun readInTheBackground(input: InputStream) {
+        Thread({
+            try {
+                val buffer = ByteArray(4096)
+                while (input.read(buffer) >= 0) {
+                    // the client sends nothing after its login
+                }
+            } catch (e: IOException) {
+                // the connection ended
+            }
+        }, "stand-in-reader-$port").apply {
+            isDaemon = true
+            start()
         }
     }
 

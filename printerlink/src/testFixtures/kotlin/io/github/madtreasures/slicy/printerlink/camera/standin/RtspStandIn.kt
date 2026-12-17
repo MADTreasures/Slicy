@@ -21,8 +21,9 @@ import javax.net.ssl.SSLSocket
  * GET_PARAMETER and TEARDOWN. Asks for Digest (RFC 2617; the printers do: bambuddy camera_bridge.py)
  * or Basic. Realm, nonce and descriptions are in the style of live555, an assumption.
  * Variants for tests: the methods it offers ([publicMethods]), a refused keep-alive
- * ([getParameterStatus]), a nonce that becomes outdated during the session ([staleNonceAfter])
- * and packets changed on their way ([packetFilter]).
+ * ([getParameterStatus]), a nonce that becomes outdated during the session ([staleNonceAfter]),
+ * packets changed on their way ([packetFilter]) and TLS 1.2 renegotiations in the middle of the
+ * stream ([renegotiateEveryPackets]).
  */
 class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddress: InetAddress, port: Int = 0) : TlsStandIn(context, bindAddress, port) {
     enum class Auth { NONE, DIGEST, DIGEST_QOP, BASIC, BASIC_AND_DIGEST }
@@ -83,6 +84,16 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
     /** Close the connection after this many packets of a PLAY (0 or less: never). */
     @Volatile
     var closeAfterPackets = -1
+
+    /**
+     * Start a TLS 1.2 renegotiation after this many packets of a PLAY, and again after each
+     * further this many (0 or less: never), sending as [renegotiation] says meanwhile.
+     */
+    @Volatile
+    var renegotiateEveryPackets = 0
+
+    @Volatile
+    var renegotiation = Renegotiation.INTERLEAVED
 
     /** Play the clip again and again, with sequence numbers and timestamps going on. */
     @Volatile
@@ -358,7 +369,7 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
     private fun send(connection: Connection, clip: RtpClip) {
         try {
             // an RTCP sender report on channel 1 first: a client has to skip it
-            connection.write(interleaved(1, ByteArray(28).also { it[0] = 0x80.toByte(); it[1] = 200.toByte(); it[3] = 6 }))
+            connection.write(senderReport())
             val start = System.nanoTime()
             val clipNanos = RtpClip.SECONDS * 1_000_000_000L
             var round = 0
@@ -371,8 +382,7 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
                         val wait = (due - System.nanoTime()) / 1_000_000
                         if (wait > 0) Thread.sleep(wait)
                     }
-                    var data = packet.data.copyOf()
-                    if (round > 0) shift(data, round * clip.packets.size, round * clip.timestampSpan)
+                    var data = if (round > 0) RtpClip.shifted(packet.data, round * clip.packets.size, round * clip.timestampSpan) else packet.data.copyOf()
                     val filter = packetFilter
                     if (filter != null) data = filter(sent, data) ?: ByteArray(0)
                     if (data.isNotEmpty()) {
@@ -383,6 +393,12 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
                         connection.socket.close()
                         return
                     }
+                    val every = renegotiateEveryPackets
+                    if (every > 0 && sent % every == 0) {
+                        renegotiate(connection.socket, renegotiation)
+                        // going on: application data right behind the HelloRequest, whatever the pace
+                        if (renegotiation == Renegotiation.INTERLEAVED) connection.write(senderReport())
+                    }
                 }
                 round++
             } while (loop)
@@ -391,15 +407,7 @@ class RtspStandIn(context: SSLContext, private val accessCode: String, bindAddre
         }
     }
 
-    private fun shift(data: ByteArray, packets: Int, ticks: Long) {
-        val sequence = ((((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)) + packets) and 0xFFFF
-        data[2] = (sequence shr 8).toByte()
-        data[3] = sequence.toByte()
-        var timestamp = 0L
-        for (i in 4..7) timestamp = (timestamp shl 8) or (data[i].toLong() and 0xFF)
-        timestamp = (timestamp + ticks) and 0xFFFFFFFFL
-        for (i in 0..3) data[7 - i] = (timestamp shr (8 * i)).toByte()
-    }
+    private fun senderReport(): ByteArray = interleaved(1, ByteArray(28).also { it[0] = 0x80.toByte(); it[1] = 200.toByte(); it[3] = 6 })
 
     private fun interleaved(channel: Int, data: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(data.size + 4)

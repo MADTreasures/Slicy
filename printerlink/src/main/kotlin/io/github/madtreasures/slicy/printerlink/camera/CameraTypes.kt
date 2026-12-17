@@ -81,11 +81,20 @@ class JpegFrame(val data: ByteArray, override val receivedNanos: Long) : CameraF
  * Video starts, and after a loss or a drop for a slow listener resumes, with a key frame. The
  * pictures that belong to that key frame but are shown before it (H.265 leading pictures,
  * RASL and RADL) are not delivered then: some of them refer to pictures the decoder never got.
+ * Where H.265 video resumes at a CRA picture (not where a connection starts), that picture
+ * comes as BLA_N_LP (NAL unit type 18), so that the decoder starts a new coded video sequence.
+ *
+ * Render each decoded picture when the decoder puts it out, not at [presentationTimeUs]: frames
+ * come as live as the network brings them, and some firmware gives every picture the same RTP
+ * timestamp (bambuddy camera_profiles.py, P2S), so that [presentationTimeUs] stays 0 for the
+ * whole stream. Pass it to the decoder as it is; a decoder puts pictures out in their order
+ * of presentation itself.
  *
  * @property presentationTimeUs from the RTP timestamps, 0 for the first key frame delivered on
  *           the connection and never negative; it can go back when the stream reorders pictures
- *           (B-frames), and it starts at 0 again, with a key frame, if the camera starts a new
- *           RTP source or restarts its packet numbering within the connection
+ *           (B-frames), it stays 0 if the timestamps do not advance, and it starts at 0 again,
+ *           with a key frame, if the camera starts a new RTP source or restarts its packet
+ *           numbering within the connection
  */
 class VideoFrame(
     val format: VideoFormat,
@@ -254,8 +263,8 @@ sealed class CameraState {
 
     /**
      * No connection could be made, or it broke or carried data that this module cannot read.
-     * [status] is the RTSP status for [UnreachableCause.ERROR_STATUS], else 0. Retries with
-     * back-off while open.
+     * [status] is the RTSP status for [UnreachableCause.ERROR_STATUS], else 0. Retries while
+     * open, after the waits that [CameraStream] describes.
      */
     data class Unreachable(val cause: UnreachableCause, val status: Int = 0) : CameraState() {
         /** A short English text for logs. */

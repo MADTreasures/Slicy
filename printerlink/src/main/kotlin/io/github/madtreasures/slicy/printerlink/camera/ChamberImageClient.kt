@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.printerlink.camera
 
+import io.github.madtreasures.slicy.printerlink.TlsRenegotiationException
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
@@ -173,6 +174,7 @@ internal class ChamberImageClient(
             channel.output.write(packet)
             channel.output.flush()
         } catch (e: IOException) {
+            if (e is TlsRenegotiationException) throw e
             throw ChamberRefusedException()
         } finally {
             packet.fill(0)
@@ -185,7 +187,8 @@ internal class ChamberImageClient(
                 val data = try {
                     reader.next()
                 } catch (e: IOException) {
-                    if (e is StopRequested || e is SocketTimeoutException) throw e
+                    // a renegotiation the printer started is no refusal of the login
+                    if (e is StopRequested || e is SocketTimeoutException || e is TlsRenegotiationException) throw e
                     if (reader.bytesReceived == 0L) throw ChamberRefusedException()
                     throw e
                 }

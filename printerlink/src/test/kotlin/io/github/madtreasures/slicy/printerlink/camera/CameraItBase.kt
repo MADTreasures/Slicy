@@ -142,6 +142,9 @@ abstract class CameraItBase(protected val tls: String) {
     /** Records what a stream delivers, in order. */
     internal class Events(private val frameDelayMs: Long = 0, private val failing: Boolean = false) : CameraListener {
         val log = CopyOnWriteArrayList<Any>()
+
+        /** What [log] holds, each with the [System.nanoTime] at which it was delivered. */
+        val timeline = CopyOnWriteArrayList<Pair<Long, Any>>()
         val threads = CopyOnWriteArraySet<String>()
 
         @Volatile
@@ -150,6 +153,7 @@ abstract class CameraItBase(protected val tls: String) {
         override fun onState(state: CameraState) {
             threads.add(Thread.currentThread().name)
             log.add(state)
+            timeline.add(System.nanoTime() to state)
             onStateHook?.invoke(state)
             if (failing) throw IllegalStateException("listener failure")
         }
@@ -157,6 +161,7 @@ abstract class CameraItBase(protected val tls: String) {
         override fun onFrame(frame: CameraFrame) {
             threads.add(Thread.currentThread().name)
             log.add(frame)
+            timeline.add(System.nanoTime() to frame)
             if (frameDelayMs > 0) Thread.sleep(frameDelayMs)
             if (failing) throw IllegalStateException("listener failure")
         }
@@ -165,6 +170,51 @@ abstract class CameraItBase(protected val tls: String) {
         val jpegs: List<JpegFrame> get() = log.filterIsInstance<JpegFrame>()
         val videos: List<VideoFrame> get() = log.filterIsInstance<VideoFrame>()
     }
+
+    /**
+     * One connection as the listener saw it, in [System.nanoTime]: from its [CameraState.Connecting]
+     * to the state that ended it ([ended], null while it runs or if it was stopped).
+     */
+    internal class Session(val connecting: Long, val firstPicture: Long?, val lastPicture: Long?, val ended: Long?, val end: CameraState?) {
+        /** From the first picture to the last one, 0 without pictures. */
+        val picturesMs: Long get() = if (firstPicture == null || lastPicture == null) 0 else (lastPicture - firstPicture) / 1_000_000
+    }
+
+    /** The connections in what [events] received. */
+    internal fun sessions(events: Events): List<Session> {
+        val out = ArrayList<Session>()
+        var connecting = -1L
+        var first: Long? = null
+        var last: Long? = null
+        fun close(at: Long?, end: CameraState?) {
+            if (connecting >= 0) out.add(Session(connecting, first, last, at, end))
+            connecting = -1
+            first = null
+            last = null
+        }
+        for ((time, item) in events.timeline) {
+            when (item) {
+                is CameraState.Connecting -> {
+                    close(null, null)
+                    connecting = time
+                }
+                is CameraFrame -> if (connecting >= 0) {
+                    if (first == null) first = time
+                    last = time
+                }
+                is CameraState.Streaming -> {}
+                // stopped, not ended
+                CameraState.Closed -> close(null, null)
+                is CameraState -> close(time, item)
+            }
+        }
+        close(null, null)
+        return out
+    }
+
+    /** The waits between the connections: from the end of one to the start of the next, in ms. */
+    internal fun waits(sessions: List<Session>): List<Long> =
+        sessions.zipWithNext().mapNotNull { (a, b) -> a.ended?.let { (b.connecting - it) / 1_000_000 } }
 
     internal fun waitFor(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000

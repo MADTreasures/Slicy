@@ -17,7 +17,11 @@ import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.HandshakeCompletedEvent
+import javax.net.ssl.HandshakeCompletedListener
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -51,6 +55,24 @@ object StandInTls {
     }
 
     fun serverContext(certificatePem: File, privateKeyPem: File): SSLContext = serverContext(certificatePem.readText(), privateKeyPem.readText())
+
+    /**
+     * Starts a TLS 1.2 renegotiation on the server side of [socket], an established connection
+     * of the JDK's TLS: sends a HelloRequest (RFC 5246 7.4.1.1) and returns at once. The thread
+     * that reads from the socket carries out the new handshake when the client answers; [done]
+     * is called (on a thread of its own) when it completed. TLS 1.3 has no renegotiation.
+     */
+    fun renegotiate(socket: SSLSocket, done: () -> Unit = {}) {
+        val protocol = socket.session.protocol
+        check(protocol == "TLSv1.2") { "a renegotiation needs TLS 1.2, not $protocol" }
+        socket.addHandshakeCompletedListener(object : HandshakeCompletedListener {
+            override fun handshakeCompleted(event: HandshakeCompletedEvent) {
+                socket.removeHandshakeCompletedListener(this)
+                done()
+            }
+        })
+        socket.startHandshake()
+    }
 
     private fun privateKey(pem: String): PrivateKey {
         val body = pem.substringAfter("-----BEGIN PRIVATE KEY-----", "").substringBefore("-----END PRIVATE KEY-----", "")
@@ -96,6 +118,15 @@ abstract class TlsStandIn(private val context: SSLContext, bindAddress: InetAddr
         DROP_OLDEST,
     }
 
+    /** What the stand-in sends while a renegotiation it started runs ([renegotiate]). */
+    enum class Renegotiation {
+        /** Nothing of its own from its HelloRequest until the client finished the new handshake, as at a quiet moment of a protocol. */
+        QUIET,
+
+        /** It goes on sending as before. */
+        INTERLEAVED,
+    }
+
     private val server = ServerSocket(port, 50, bindAddress)
     private val sockets = CopyOnWriteArrayList<Socket>()
     private val threads = CopyOnWriteArrayList<Thread>()
@@ -126,6 +157,12 @@ abstract class TlsStandIn(private val context: SSLContext, bindAddress: InetAddr
 
     /** Connections whose other side closed or broke them (seen by a read or write here). */
     val disconnects = AtomicInteger()
+
+    /** TLS renegotiations started here (HelloRequests sent). */
+    val renegotiationsStarted = AtomicInteger()
+
+    /** TLS renegotiations started here that the client completed. */
+    val renegotiationsCompleted = AtomicInteger()
 
     val address: InetAddress get() = server.inetAddress
     val port: Int get() = server.localPort
@@ -220,6 +257,22 @@ abstract class TlsStandIn(private val context: SSLContext, bindAddress: InetAddr
 
     /** Speaks the protocol on one connection; returns or throws when it is over. */
     protected abstract fun serve(socket: SSLSocket, input: InputStream, output: OutputStream)
+
+    /**
+     * Starts a TLS 1.2 renegotiation on [socket] ([StandInTls.renegotiate]). With
+     * [Renegotiation.QUIET] it returns when the client completed it, at most after [waitMs]: the
+     * caller sends nothing meanwhile.
+     * @return false if a quiet renegotiation did not complete in time
+     */
+    protected fun renegotiate(socket: SSLSocket, mode: Renegotiation, waitMs: Long = 10_000): Boolean {
+        val done = CountDownLatch(1)
+        renegotiationsStarted.incrementAndGet()
+        StandInTls.renegotiate(socket) {
+            renegotiationsCompleted.incrementAndGet()
+            done.countDown()
+        }
+        return mode == Renegotiation.INTERLEAVED || done.await(waitMs, TimeUnit.MILLISECONDS)
+    }
 
     /** Closes every open connection, as a printer that drops off would. */
     fun dropConnections() {

@@ -31,7 +31,7 @@ class RtpClip(
     /** One datagram and when it came, counted from the first one. */
     class Packet(val offsetNanos: Long, val data: ByteArray)
 
-    enum class Kind(val codec: String, val width: Int, val height: Int, val inBandParameterSets: Boolean) {
+    enum class Kind(val codec: String, val width: Int, val height: Int, val inBandParameterSets: Boolean, val slices: Boolean = false) {
         /** H.264, parameter sets only in the session description. */
         H264("h264", 480, 270, false),
 
@@ -43,6 +43,12 @@ class RtpClip(
 
         /** H.265 whose stream repeats the parameter sets before every key frame (gives AP packets). */
         H265_IN_BAND("hevc", 352, 198, true),
+
+        /** H.264 with four slices per picture and an access unit delimiter in front of every picture. */
+        H264_SLICES("h264", 480, 270, false, slices = true),
+
+        /** H.265 with four slices per picture and an access unit delimiter in front of every picture. */
+        H265_SLICES("hevc", 352, 198, false, slices = true),
     }
 
     /** RTP timestamp span of the clip (clock 90 kHz) and the packet count, to continue it in a loop. */
@@ -55,9 +61,33 @@ class RtpClip(
             return last + 90_000L / FPS
         }
 
+    /**
+     * The packets of the clip played [rounds] times in a row, as one stream: sequence numbers and
+     * timestamps go on from round to round (copies; the recording stays as it is).
+     */
+    fun rounds(rounds: Int): List<ByteArray> {
+        val span = timestampSpan
+        val out = ArrayList<ByteArray>(rounds * packets.size)
+        for (round in 0 until rounds) for (packet in packets) out.add(shifted(packet.data, round * packets.size, round * span))
+        return out
+    }
+
     companion object {
         const val FPS = 25
         const val SECONDS = 2
+
+        /** A copy of an RTP packet with [packets] added to its sequence number and [ticks] to its timestamp. */
+        fun shifted(packet: ByteArray, packets: Int, ticks: Long): ByteArray {
+            val data = packet.copyOf()
+            val sequence = ((((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)) + packets) and 0xFFFF
+            data[2] = (sequence shr 8).toByte()
+            data[3] = sequence.toByte()
+            var timestamp = 0L
+            for (i in 4..7) timestamp = (timestamp shl 8) or (data[i].toLong() and 0xFF)
+            timestamp = (timestamp + ticks) and 0xFFFFFFFFL
+            for (i in 0..3) data[7 - i] = (timestamp shr (8 * i)).toByte()
+            return data
+        }
         private val cache = ConcurrentHashMap<Kind, RtpClip>()
 
         /** True if ffmpeg and ffprobe can be run (checked once per JVM). */
@@ -84,10 +114,18 @@ class RtpClip(
             // an MP4 file keeps the timestamps (B-frames: presentation order differs from decoding order)
             val source = File(directory, "$name.mp4")
             val encoder = if (kind.codec == "h264") {
+                val params = listOfNotNull("repeat-headers=1".takeIf { kind.inBandParameterSets }, "slices=4:aud=1".takeIf { kind.slices })
                 listOf("-c:v", "libx264", "-preset", "veryfast", "-g", "$FPS", "-crf", "12") +
-                    (if (kind.inBandParameterSets) listOf("-x264-params", "repeat-headers=1") else emptyList())
+                    (if (params.isNotEmpty()) listOf("-x264-params", params.joinToString(":")) else emptyList())
             } else {
-                listOf("-c:v", "libx265", "-crf", "12", "-x265-params", "keyint=$FPS:min-keyint=$FPS:log-level=error" + if (kind.inBandParameterSets) ":repeat-headers=1" else "")
+                // With the default pool on some hosts x265 writes invalid slice headers in the
+                // source MP4. Two workers preserve all four slices and the original frame rate.
+                val params = listOfNotNull(
+                    "keyint=$FPS:min-keyint=$FPS:log-level=error",
+                    "repeat-headers=1".takeIf { kind.inBandParameterSets },
+                    "slices=4:aud=1:pools=2".takeIf { kind.slices },
+                )
+                listOf("-c:v", "libx265", "-crf", "12", "-x265-params", params.joinToString(":"))
             }
             run(
                 listOf("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=${kind.width}x${kind.height}:rate=$FPS:duration=$SECONDS") +
