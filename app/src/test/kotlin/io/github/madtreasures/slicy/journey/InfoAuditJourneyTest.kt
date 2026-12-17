@@ -150,7 +150,25 @@ abstract class InfoAudit : Journey() {
             press(R.string.about_title)
             assertShown(text(R.string.about_privacy_title))
         },
+        AuditScreen("step-options") {
+            // The options precede all native work, even for files delivered by another app.
+            val part = File(folder.root, "CAD.StP").apply { writeText("ISO-10303-21;\nHEADER;\n") }
+            checks.names += part.name
+            deliver(view(part))
+            waitFor("the STEP options") { engine.pendingStep != null && engine.busy == null }
+            assertShown(text(R.string.step_normal))
+            assertShown(text(R.string.step_split))
+        },
+        AuditScreen("step-invalid") {
+            pressInDialog(R.string.action_cancel)
+            waitFor("the STEP source to be discarded") { engine.pendingStep == null && engine.busy == null }
+            val broken = File(folder.root, "Unreadable.step").apply { writeText("No CAD model") }
+            deliver(view(broken))
+            assertShown(text(R.string.step_failed))
+            assertTrue(engine.scene.isEmpty)
+        },
         AuditScreen("import-plates") {
+            pressInDialog(R.string.action_ok)
             val project = File(folder.root, "Trio.3mf").also { TestProjects.threePlates(it) }
             checks.names += project.name
             deliver(view(project))

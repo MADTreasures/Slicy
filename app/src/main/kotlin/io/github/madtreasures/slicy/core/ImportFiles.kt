@@ -9,8 +9,13 @@ import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipFile
 
+private val STEP_EXTENSIONS = setOf(".step", ".stp")
+
 /** A model file that was copied into the app's private cache so that the engine can read it. */
 class ImportedFile(val file: File, val displayName: String) {
+    /** Only the isolated converter may read the original STEP file. */
+    val isStep: Boolean = STEP_EXTENSIONS.any { file.name.endsWith(it, ignoreCase = true) }
+
     /** Removes the copy; the engine keeps the model in memory. */
     fun delete() {
         file.parentFile?.deleteRecursively()
@@ -19,8 +24,12 @@ class ImportedFile(val file: File, val displayName: String) {
 
 class UnsupportedFileException(val displayName: String) : IOException("Unsupported file type: $displayName")
 
+class InvalidStepFileException : IOException("Invalid STEP file")
+
 object ImportFiles {
-    private val EXTENSIONS = listOf(".3mf", ".stl", ".obj")
+    private val STEP_TYPES = setOf("model/step", "application/step", "application/x-step", "application/p21")
+    private val EXTENSIONS = listOf(".3mf", ".stl", ".obj") + STEP_EXTENSIONS
+    private const val PRIVATE_STEP = ".slicystep"
 
     /**
      * Copies the document behind [uri] into the cache. The engine tells the file types apart by
@@ -34,18 +43,31 @@ object ImportFiles {
             val own = File(context.applicationInfo.dataDir).canonicalPath
             if (path == own || path.startsWith(own + File.separator)) throw IOException("Cannot open $uri")
         }
-        val name = sanitize(displayName(context, uri))
+        val original = displayName(context, uri)
+        val name = sanitize(original)
+        // The converter's handoff is private to this app. A provider may give the path and
+        // display name different extensions, or disguise a handoff as an ordinary model.
+        if (original.trimEnd().endsWith(PRIVATE_STEP, ignoreCase = true) ||
+            uri.lastPathSegment?.trimEnd()?.endsWith(PRIVATE_STEP, ignoreCase = true) == true
+        ) throw UnsupportedFileException(name)
         val directory = File(File(context.cacheDir, "import"), UUID.randomUUID().toString())
         if (!directory.mkdirs()) throw IOException("Cannot create ${directory.path}")
         try {
             val raw = File(directory, "model.bin")
             val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
             input.use { source -> raw.outputStream().use { source.copyTo(it, 256 * 1024) } }
-            if (raw.length() == 0L) throw IOException("The file is empty")
-
-            val known = EXTENSIONS.firstOrNull { name.lowercase().endsWith(it) }
-            val extension = known ?: sniff(raw) ?: throw UnsupportedFileException(name)
-            val finalName = if (known != null) name else name + extension
+            val known = EXTENSIONS.firstOrNull { name.endsWith(it, ignoreCase = true) }
+            val detected = probe(raw)
+            val extension = when {
+                // A valid Part 21 signature always goes through the isolated service.
+                detected == ".step" -> known?.takeIf { it in STEP_EXTENSIONS } ?: ".step"
+                known in STEP_EXTENSIONS -> throw InvalidStepFileException()
+                detected == PRIVATE_STEP -> throw UnsupportedFileException(name)
+                known == null && detected == null && hasStepType(context, uri) -> throw InvalidStepFileException()
+                raw.length() == 0L -> throw IOException("The file is empty")
+                else -> known ?: detected ?: throw UnsupportedFileException(name)
+            }
+            val finalName = if (extension == known) name else name + extension
             val file = File(directory, finalName)
             if (!raw.renameTo(file)) throw IOException("Cannot rename the imported file")
             return ImportedFile(file, finalName)
@@ -96,17 +118,28 @@ object ImportFiles {
         return cleaned.takeLast(120).ifEmpty { "model" }
     }
 
-    /** 3MF files are zip archives; STL files are either text starting with "solid" or have a fixed layout. */
-    internal fun sniff(file: File): String? {
+    /** MIME is only a hint for the error message. It cannot make arbitrary bytes a STEP file. */
+    private fun hasStepType(context: Context, uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return type?.substringBefore(';')?.trim()?.lowercase() in STEP_TYPES
+    }
+
+    internal fun sniff(file: File): String? = probe(file)?.takeUnless { it == PRIVATE_STEP }
+
+    /** 3MF is ZIP, STEP starts with the Part 21 signature, STL is text or has a fixed binary layout. */
+    private fun probe(file: File): String? {
         val head = ByteArray(512)
         val read = file.inputStream().use { it.read(head) }
         if (read >= 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() && head[2].toInt() == 3 && head[3].toInt() == 4) return ".3mf"
+        val text = String(head, 0, maxOf(read, 0), Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+        if (text.startsWith("SLICYSTP")) return PRIVATE_STEP
+        if (text.startsWith("ISO-10303-21;")) return ".step"
         if (read >= 84) {
             val triangles = (head[80].toLong() and 0xFF) or ((head[81].toLong() and 0xFF) shl 8) or
                 ((head[82].toLong() and 0xFF) shl 16) or ((head[83].toLong() and 0xFF) shl 24)
             if (file.length() == 84 + triangles * 50) return ".stl"
         }
-        val text = String(head, 0, maxOf(read, 0), Charsets.ISO_8859_1).trimStart()
         if (text.startsWith("solid", ignoreCase = true) && text.contains("facet", ignoreCase = true)) return ".stl"
         return null
     }

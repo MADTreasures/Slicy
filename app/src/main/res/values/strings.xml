@@ -50,10 +50,10 @@
     <string name="error_slicing">Slicing failed</string>
     <string name="error_export">The print file could not be written</string>
     <string name="error_file">The file could not be read</string>
-    <string name="error_file_type">This is not an STL, 3MF or OBJ file</string>
+    <string name="error_file_type">This is not an STL, 3MF, OBJ or STEP file</string>
     <string name="error_file_empty">The file contains no printable object.</string>
     <string name="error_file_sliced">This is a finished print file.</string>
-    <string name="error_file_sliced_info">It only holds the tool paths for the printer and no model any more. Slicing needs the original STL or 3MF file.</string>
+    <string name="error_file_sliced_info">This file contains only the printer’s tool paths. To slice the model again, open the original STL, 3MF, OBJ or STEP file.</string>
     <string name="error_memory">Not enough memory</string>
 
     <!-- start -->
@@ -89,7 +89,7 @@
     <string name="view_failed">The 3D view does not work on this device.</string>
     <string name="clear_plate_title">Clear the plate?</string>
     <string name="clear_plate_info">All objects are removed from the plate. The files themselves are not touched.</string>
-    <string name="empty_title">Open an STL or 3MF file</string>
+    <string name="empty_title">STL, 3MF, OBJ or STEP</string>
     <string name="empty_info">Slicy prepares the model for your printer on this phone and sends it over your Wi-Fi network. Nothing leaves your network.</string>
     <string name="legend_left_limit">Limit of the left nozzle</string>
     <string name="legend_right_limit">Limit of the right nozzle</string>
@@ -358,7 +358,7 @@
     <!-- about -->
     <string name="about_title">About this app</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_summary_info">Slicy prepares STL, OBJ and 3MF files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service.</string>
+    <string name="about_summary_info">Slicy prepares STL, 3MF, OBJ and STEP files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service.</string>
     <string name="about_privacy_title">The data stays here</string>
     <string name="about_privacy_info">• Models are sliced on this phone. No file, no setting and no statistic goes to any server.\n• The app contains no advertising, no usage analysis and no crash reporting.\n• Network connections exist to the printer that was set up only – and only if its address belongs to a local network. The connections are encrypted.\n• The access code of the printer is stored encrypted on this phone. The data of the app is excluded from Android\'s cloud backup.\n• Android demands the “Internet” permission for every network connection, also inside the home network; the app does not use it for anything else.</string>
     <string name="about_engine_title">Slicing engine</string>

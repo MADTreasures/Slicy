@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.core
 import android.app.Application
 import android.net.Uri
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.core.step.StepClient
 import io.github.madtreasures.slicy.engine.Brush
 import io.github.madtreasures.slicy.engine.Catalog
 import io.github.madtreasures.slicy.engine.EngineException
@@ -22,6 +23,7 @@ import io.github.madtreasures.slicy.engine.SettingInfo
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.SliceResult
 import io.github.madtreasures.slicy.engine.SlicerEngine
+import io.github.madtreasures.slicy.engine.StepOptions
 import io.github.madtreasures.slicy.engine.SupportEnforcers
 import io.github.madtreasures.slicy.engine.ToolpathData
 import io.github.madtreasures.slicy.engine.Vec3
@@ -31,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -43,7 +46,7 @@ import kotlinx.coroutines.withContext
 
 enum class EngineStatus { STARTING, READY, FAILED }
 
-enum class BusyKind { STARTING, OPENING, IMPORTING, ARRANGING, SLICING, WORKING }
+enum class BusyKind { STARTING, OPENING, IMPORTING, ARRANGING, SLICING, WORKING, STEP }
 
 /** A running task of the engine. [percent] is -1 while unknown. */
 data class Busy(val kind: BusyKind, val percent: Int = -1, val message: String = "", val cancelling: Boolean = false)
@@ -103,13 +106,21 @@ data class EngineState(
     /** Copies that did not fit when increasing the number on this plate. */
     val pendingCopies: Int = 0,
     val paint: Painting? = null,
+    /** The original CAD file stays in private cache until the quality dialog is resolved. */
+    val pendingStep: ImportedFile? = null,
 )
 
 /**
  * The slicer as the user interface sees it: one observable state, and operations that change it.
  * All work happens on the engine's own thread; the state is updated when an operation is done.
  */
-class EngineRepository(private val app: Application, private val prefs: Prefs) {
+class EngineRepository internal constructor(
+    private val app: Application,
+    private val prefs: Prefs,
+    private val stepClientFactory: () -> StepClient,
+) {
+    constructor(app: Application, prefs: Prefs) : this(app, prefs, { StepClient(app) })
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableState = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> get() = mutableState
@@ -118,6 +129,7 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     val notices: Flow<Notice> = noticeChannel.receiveAsFlow()
 
     private val incoming = ArrayDeque<Uri>()
+    @Volatile private var stepClient: StepClient? = null
     private val paintQueue = PaintQueue()
     private var finishAfterEdits: Boolean? = null
     private val meshIds = AtomicLong()
@@ -399,6 +411,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
             notify(Notice.Failure(title, describe(e)))
         } else if (e is PrintFileException) {
             notify(Notice.Failure(R.string.error_file, app.getString(R.string.error_file_sliced), R.string.error_file_sliced_info))
+        } else if (e is InvalidStepFileException) {
+            stepFailure()
         } else if (e is UnsupportedFileException) {
             notify(Notice.Failure(R.string.error_file_type, e.displayName))
         } else if (e is OutOfMemoryError) {
@@ -408,6 +422,10 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         } else {
             notify(Notice.Failure(R.string.error_generic, describe(e)))
         }
+    }
+
+    private fun stepFailure() {
+        notify(Notice.Failure(R.string.error_file, app.getString(R.string.step_failed), R.string.step_failed_info))
     }
 
     // --- files ----------------------------------------------------------------------------------
@@ -421,13 +439,19 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
 
     private fun pump() {
         val current = mutableState.value
-        if (current.status != EngineStatus.READY || current.busy != null || current.pendingImport != null || current.paint != null) return
+        if (current.status != EngineStatus.READY || current.busy != null || current.paint != null) return
+        if (current.pendingImport != null || current.pendingStep != null) return
         val uri = incoming.removeFirstOrNull() ?: return
         task(BusyKind.OPENING) { openOne(uri) }
     }
 
     private suspend fun openOne(uri: Uri) {
         val imported = withContext(Dispatchers.IO) { ImportFiles.copyToCache(app, uri) }
+        if (imported.isStep) {
+            // Never give raw STEP to the scene engine, including on hosts that could open it.
+            mutableState.update { it.copy(pendingStep = imported) }
+            return
+        }
         try {
             val info = SlicerEngine.run { openFile(imported.file) { percent, message -> progress(percent, message) } }
             if (info.objects == 0) {
@@ -447,13 +471,65 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
                 import(imported, ImportOptions())
             }
         } catch (e: Throwable) {
-            val printFile = e is EngineException && ImportFiles.isPrintFile(imported.file)
-            imported.delete()
+            val printFile = withContext(NonCancellable + Dispatchers.IO) {
+                val sliced = e is EngineException && ImportFiles.isPrintFile(imported.file)
+                imported.delete()
+                sliced
+            }
             // the engine only finds that there is nothing in the file; the user should learn why
             if (printFile) throw PrintFileException()
             throw e
         }
     }
+
+    fun cancelStep() {
+        val pending = mutableState.value.pendingStep ?: return
+        task(BusyKind.WORKING) {
+            mutableState.update { it.copy(pendingStep = null) }
+            pending.clearCache()
+        }
+    }
+
+    fun confirmStep(options: StepOptions) {
+        val pending = mutableState.value.pendingStep ?: return
+        val accepted = task(BusyKind.STEP) {
+            mutableState.update { it.copy(pendingStep = null) }
+            try {
+                val converted = File(pending.file.parentFile, "model.slicystep")
+                val client = stepClientFactory()
+                stepClient = client
+                if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
+                client.convert(pending.file, converted, options) { percent ->
+                    if (stepClient === client) progress(percent, "")
+                }
+                stepClient = null
+                if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
+                // The worker returned successfully. The scene engine validates the bounded
+                // triangle file and only stages it. Cancellation is still possible at this point.
+                val info = SlicerEngine.run { openFile(converted) }
+                if (info.objects == 0) throw InvalidStepFileException()
+                importIntoScene(pending.displayName, ImportOptions())
+            } catch (e: Throwable) {
+                // A failed parse or cancel after openFile must not leave a model to import later.
+                withContext(NonCancellable) { runCatching { SlicerEngine.run { discardPending() } } }
+                when {
+                    e is CancellationException -> throw e
+                    isCancelling() || (e is EngineException && e.code == EngineException.CANCELED) ->
+                        notify(Notice.Message(R.string.notice_cancelled))
+                    mutableState.value.busy?.kind == BusyKind.STEP || (e is EngineException && e.code == EngineException.FILE) ->
+                        stepFailure()
+                    else -> throw e
+                }
+            } finally {
+                stepClient = null
+                // The directory contains the original and any partial or completed output.
+                pending.clearCache()
+            }
+        }
+        if (!accepted) notify(Notice.Message(R.string.notice_busy))
+    }
+
+    private suspend fun ImportedFile.clearCache() = withContext(NonCancellable + Dispatchers.IO) { delete() }
 
     fun confirmImport(options: ImportOptions) {
         val pending = mutableState.value.pendingImport ?: return
@@ -469,21 +545,29 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         mutableState.update { it.copy(pendingImport = null) }
         scope.launch {
             runCatching { SlicerEngine.run { discardPending() } }
-            pending.file.delete()
+            pending.file.clearCache()
             pump()
         }
     }
 
     private suspend fun import(file: ImportedFile, options: ImportOptions) {
-        val wasEmpty = mutableState.value.scene.isEmpty
         try {
-            mutableState.update { it.copy(busy = it.busy?.copy(kind = BusyKind.IMPORTING, percent = -1, message = "")) }
-            change(persist = true) { importPending(options) }
+            importIntoScene(file.displayName, options)
         } finally {
-            withContext(Dispatchers.IO) { file.delete() }
+            file.clearCache()
         }
+    }
+
+    private suspend fun importIntoScene(displayName: String, options: ImportOptions) {
+        val wasEmpty = mutableState.value.scene.isEmpty
+        // Stop accepting cancellations atomically with the last check before committing.
+        mutableState.update { state ->
+            if (state.busy?.cancelling == true) throw EngineException(EngineException.CANCELED, "")
+            state.copy(busy = Busy(BusyKind.IMPORTING))
+        }
+        change(persist = true) { importPending(options) }
         if (wasEmpty) {
-            val name = file.displayName.substringBeforeLast('.').ifBlank { file.displayName }
+            val name = displayName.substringBeforeLast('.').ifBlank { displayName }
             mutableState.update { it.copy(projectName = name) }
         }
         // Files shows the warning next to the move action until everything fits.
@@ -673,7 +757,8 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         val before = mutableState.value
         val index = before.selectedObject
         val obj = before.scene.objects.getOrNull(index) ?: return
-        if (before.pendingImport != null || obj.instances.none { it.index == before.selectedInstance && it.plate == before.scene.currentPlate }) return
+        if (before.pendingImport != null || before.pendingStep != null) return
+        if (obj.instances.none { it.index == before.selectedInstance && it.plate == before.scene.currentPlate }) return
         if (kind == PaintKind.COLOR && before.catalog.projectFilaments.size < 2) return
         task(BusyKind.WORKING) {
             val (paint, mesh, scene) = SlicerEngine.run {
@@ -1015,12 +1100,15 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
         }
     }
 
-    /** Stops the running slicing. */
+    /** Stops slicing in the scene engine or a STEP conversion in its isolated process. */
     fun cancel() {
         val busy = mutableState.value.busy ?: return
-        if (busy.kind != BusyKind.SLICING) return
-        mutableState.update { it.copy(busy = it.busy?.copy(cancelling = true)) }
-        SlicerEngine.cancel()
+        if (busy.kind != BusyKind.SLICING && busy.kind != BusyKind.STEP) return
+        mutableState.update { state ->
+            val active = state.busy ?: return@update state
+            if (active.kind == busy.kind) state.copy(busy = active.copy(cancelling = true)) else state
+        }
+        if (busy.kind == BusyKind.STEP) stepClient?.cancel() else SlicerEngine.cancel()
     }
 
     /** Writes the print file to a place that the user picked. */

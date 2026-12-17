@@ -1,0 +1,132 @@
+{
+  "step": "A6",
+  "base": "62a04d5b3566311d0fc45cc9e81c19164dca01d3",
+  "summary": "Open STEP models in Files or from another app. Choose the tessellation quality and whether bodies should become independent objects. Conversion runs on the phone in a dedicated isolated Android process.",
+  "formats": [
+    "Accept .step and .stp regardless of case. Recognise ISO-10303-21; even if the display name, MIME type or extension is missing. The picker keeps */* to cover providers that only advertise generic types. Generic MIME alone does not identify a model.",
+    "VIEW handles model/step, application/step, application/x-step and application/p21. File and content paths support the STEP extensions. SEND and SEND_MULTIPLE include the STEP application types alongside model/* and application/octet-stream. The private .slicystep handoff format is not an import format.",
+    "The normal quality uses 0.003 mm / 0.5 rad. Fine uses 0.001 mm / 0.25 rad and coarse 0.03 mm / 0.8 rad. Splitting is off by default. The reader preserves dimensions and names but does not transfer CAD colours."
+  ],
+  "isolation": [
+    "The merged manifest declares .core.step.StepService in :step with isolatedProcess=true and exported=false. No additional permissions. In that process SlicyApp skips preferences, printer connection, job history and slicer initialization.",
+    "Messenger over Binder hands off separate input and output ParcelFileDescriptors for regular files. The service runs StepConverter on a private worker and receives cancellation independently. Progress and completion go to the requesting client.",
+    "The client watches binder death, disconnects and lost bindings. A failed bind, null binder, remote exception, invalid response or silence for 120 s while binding or waiting for progress ends the conversion. It requests cancellation when needed and allows two seconds before unbinding. The service cancels on unbind or loss of its client and terminates its own isolated process if native work does not return within two seconds.",
+    "Only successful results reach the scene engine, through openFile on the internal .slicystep file. The main process never parses the original CAD data with OCCT. The repository rechecks cancellation before committing the pending import and deletes the private staging directory on completion, cancellation and failure."
+  ],
+  "strings_added_both_languages": {
+    "value": [
+      "busy_step_percent"
+    ],
+    "state": [
+      "busy_step"
+    ],
+    "error": [
+      "step_failed"
+    ],
+    "explanation behind ⓘ": [
+      "step_failed_info",
+      "step_import_info",
+      "step_quality_info",
+      "step_split_info"
+    ],
+    "label or action": [
+      "step_coarse",
+      "step_fine",
+      "step_normal",
+      "step_quality",
+      "step_split"
+    ]
+  },
+  "changed_formats": {
+    "en": {
+      "about_summary_info": {
+        "old": "Slicy prepares STL, OBJ and 3MF files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service.",
+        "new": "Slicy prepares STL, 3MF, OBJ and STEP files for Bambu Lab printers on your phone. It sends them to the printer over your local network without a PC or cloud service."
+      },
+      "empty_title": {
+        "old": "Open an STL or 3MF file",
+        "new": "STL, 3MF, OBJ or STEP"
+      },
+      "error_file_sliced_info": {
+        "old": "It only holds the tool paths for the printer and no model any more. Slicing needs the original STL or 3MF file.",
+        "new": "This file contains only the printer’s tool paths. To slice the model again, open the original STL, 3MF, OBJ or STEP file."
+      },
+      "error_file_type": {
+        "old": "This is not an STL, 3MF or OBJ file",
+        "new": "This is not an STL, 3MF, OBJ or STEP file"
+      }
+    },
+    "de": {
+      "about_summary_info": {
+        "old": "Slicy bereitet STL-, OBJ- und 3MF-Dateien für Bambu-Lab-Drucker direkt auf deinem Telefon vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud.",
+        "new": "Slicy bereitet STL-, 3MF-, OBJ- und STEP-Dateien für Bambu-Lab-Drucker direkt auf deinem Telefon vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud."
+      },
+      "empty_title": {
+        "old": "STL- oder 3MF-Datei öffnen",
+        "new": "STL, 3MF, OBJ oder STEP"
+      },
+      "error_file_sliced_info": {
+        "old": "Sie enthält nur noch die Bahnen für den Drucker und kein Modell mehr. Zum Slicen wird die ursprüngliche STL- oder 3MF-Datei gebraucht.",
+        "new": "Diese Datei enthält nur die Bahnen für den Drucker. Um das Modell erneut zu slicen, öffne die ursprüngliche STL-, 3MF-, OBJ- oder STEP-Datei."
+      },
+      "error_file_type": {
+        "old": "Das ist keine STL-, 3MF- oder OBJ-Datei",
+        "new": "Das ist keine STL-, 3MF-, OBJ- oder STEP-Datei"
+      }
+    }
+  },
+  "shared_files": {
+    "app/build.gradle.kts": "Expose slicyStepSamples to app tests as slicy.stepSamples and track fixture changes.",
+    "app/src/main/AndroidManifest.xml": "Recognise STEP files and isolate the service without changing permissions.",
+    "SlicyApp.kt": "Do not start any repositories in the isolated application process.",
+    "ui/AppRoot.kt": "Present the import dialog and cancellable progress for STEP.",
+    "journey/InfoAuditJourneyTest.kt": "Audit conversion options and a failed import in both languages.",
+    "docs/next-steps/reports/A6.json": "Record the implementation and verification."
+  },
+  "verification": {
+    "app": {
+      "tests": 417,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 69 screens, 98 info boxes opened, 193 engine texts checked",
+      "audit: 69 screens, 99 info boxes opened, 184 engine texts checked"
+    ],
+    "release": "A local signed 2.0.0 arm64-v8a development build passed signature, manifest, native library identity, API 28 and 16 KB alignment checks. aapt2 dump xmltree confirms the three service attributes. aapt2 dump permissions matches the A5b build exactly.",
+    "step_tests": {
+      "StepClientTest": 5,
+      "StepSamplesJourneyTest": 1,
+      "StepImportDialogTest": 1,
+      "StepDeliveryJourneyTest": 1,
+      "StepIsolationTest": 4,
+      "StepImportFilesTest": 4,
+      "StepImportFailureTest": 1,
+      "StepServiceTest": 2,
+      "StepIntentTest": 8
+    },
+    "intent_resolution": "The installed filters are queried on API 28 and 36. VIEW with generic or missing type matches all 24 letter-case variants, including names with one, two and three dots. Android 12 and later also have suffix matching. The MIME tests include unnamed content and mixed-model shares.",
+    "journeys": "StepSamplesJourneyTest imports and slices each of the seven STEP fixtures, including inch units, UTF-8 and escaped names, an open shell and an assembly. Normal, coarse and fine produce 1188, 380 and 2056 triangles for the cylinder. A second assembly import with splitting enabled survives recreation and slices with both bodies. StepDeliveryJourneyTest paints the imported box, moves it to a second plate, slices, rejects empty and broken inputs, cancels tessellation of 1024 extra pins and delivers an unnamed share plus a mixed batch to the open app.",
+    "screenshots_reviewed": {
+      "stepsamples-01-import.png": "All three presets and the separate bodies option fit. Normal is selected and splitting is off.",
+      "stepsamples-plate.png": "The GL rig shows the green bracket and its pin in the centre of the lit plate.",
+      "stepdelivery-01-invalid.png": "A single red error with its info button leaves the existing plate selected.",
+      "stepdelivery-02-progress.png": "The segmented progress bar has a numeric percentage and a visible cancel action."
+    },
+    "failure_paths": "StepImportFailureTest simulates DeadObjectException, binder death, timeout, explicit failure, truncated output and a non-responsive cancellation while a sliced plate exists. It compares geometry and saved print bytes and checks cache cleanup and continued use of the scene. StepClientTest covers connection and protocol errors. StepServiceTest uses actual descriptors and the native converter for progress, cancellation during tessellation and a subsequent conversion.",
+    "commands": [
+      ":app:testDebugUnitTest with slicyStepSamples=native/tests/data/step, host library, required EGL rig, sample project and status files, Mosquitto and vsftpd stand-in, screenshots, one JVM per test class and first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "child_process_tests": "E4 StepImportTest.childCrashesOrFileErrorsLeaveTheSceneUntouched runs damaged files in real child processes. The parent can still use the scene. StepImportTest.damagedIntermediateFilesAreRejectedEvenWithRecomputedChecksums verifies handoff validation. StepImportTest.cancelDuringTessellationReturnsWithinTwoSeconds covers the native cancellation path.",
+    "lint": "No errors or warnings.",
+    "api_28": "1792 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 894 different uses of the platform"
+  },
+  "limitations": [
+    "Robolectric exercises Android service plumbing in one process. Actual isolated process startup, Binder transfer on device, Android memory pressure and survival of an OCCT crash still require a phone. Test with actual file managers and CAD exports, particularly content URIs with generic types or no file name.",
+    "On Android 9 to 11 an untyped or generic VIEW path with more than three dots may not be offered by a file manager. The file picker, media-type matching, sharing and content detection do not have this restriction.",
+    "CAD colours and external references are unsupported. Large or complex models can exceed the available time or memory. No physical print or phone test."
+  ]
+}

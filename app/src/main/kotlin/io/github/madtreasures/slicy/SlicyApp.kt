@@ -2,6 +2,7 @@ package io.github.madtreasures.slicy
 
 import android.app.Application
 import android.content.res.Configuration
+import android.os.Process
 import io.github.madtreasures.slicy.core.EngineRepository
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
@@ -27,6 +28,9 @@ class SlicyApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Android also creates the Application in the isolated STEP service. That process
+        // receives only file descriptors and must not start the slicer or printer connection.
+        if (Process.isIsolated()) return
         prefs = Prefs(this)
         engine = EngineRepository(this, prefs)
         history = JobHistory(File(filesDir, "history"))
@@ -37,6 +41,7 @@ class SlicyApp : Application() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (!::engine.isInitialized) return
         val now = currentLanguage(newConfig)
         if (now != language) {
             language = now

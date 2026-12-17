@@ -90,9 +90,15 @@ android {
                 //   -PslicySamples=<directory>   recorded status files for the printer families
                 //   -PslicySampleProject=<file>  a project file of Bambu Studio (.3mf) to open, e.g. one of
                 //                                resources/calib/filament_flow in the sources of Bambu Studio
+                //   -PslicyStepSamples=<dir>     the STEP models in native/tests/data/step
                 val hostLib = providers.gradleProperty("slicyHostLib").orNull
                 val lan = providers.gradleProperty("slicyLan").orNull
                 val shots = providers.gradleProperty("slicyShots").orNull
+                providers.gradleProperty("slicyStepSamples").orNull?.let { directory ->
+                    val samples = rootProject.file(directory)
+                    test.systemProperty("slicy.stepSamples", samples.absolutePath)
+                    test.inputs.dir(samples).withPropertyName("stepSamples")
+                }
                 providers.gradleProperty("slicySamples").orNull?.let { directory ->
                     test.systemProperty("slicy.samples", directory)
                     test.inputs.dir(directory).withPropertyName("printerStatusSamples")

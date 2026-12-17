@@ -49,6 +49,16 @@ class ImportFilesTest {
     }
 
     @Test
+    fun stepRequiresThePart21SignatureAtTheStart() {
+        for (prefix in listOf("", "   \r\n", "\uFEFF", "\uFEFF \n")) {
+            assertEquals(".step", ImportFiles.sniff(file((prefix + "ISO-10303-21;\nHEADER;").toByteArray())))
+        }
+        for (other in listOf("ISO-10303-21", "ISO-10303-22;", "about ISO-10303-21;", "SLICYSTP")) {
+            assertNull(ImportFiles.sniff(file(other.toByteArray())))
+        }
+    }
+
+    @Test
     fun otherContentIsNotTakenForAModel() {
         assertNull(ImportFiles.sniff(file(ByteArray(0))))
         assertNull(ImportFiles.sniff(file(byteArrayOf(1, 2, 3))))

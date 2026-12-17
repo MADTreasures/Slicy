@@ -1,0 +1,14 @@
+<resources>
+    <string name="step_import_info">STEP-Dateien enthalten die Geometrie eines CAD-Modells. Slicy wandelt sie auf deinem Smartphone in Dreiecke um und rechnet die Maße in Millimeter um. Farben aus dem CAD-Programm werden nicht übernommen.</string>
+    <string name="step_quality">Qualität</string>
+    <string name="step_quality_info">Für die meisten Modelle reicht „Normal“. Mit „Fein“ werden Rundungen glatter, die Umwandlung braucht aber mehr Zeit und Speicher. „Grob“ verwendet weniger Dreiecke. Rundungen können dadurch kantig wirken.</string>
+    <string name="step_fine">Fein</string>
+    <string name="step_normal">Normal</string>
+    <string name="step_coarse">Grob</string>
+    <string name="step_split">Körper als einzelne Objekte</string>
+    <string name="step_split_info">Du kannst jeden Körper einzeln verschieben oder auf eine andere Platte legen. Ohne diese Option bleiben Körper, die zum selben Objekt gehören, zusammen.</string>
+    <string name="busy_step">STEP-Datei wird umgewandelt</string>
+    <string name="busy_step_percent">%1$d %%</string>
+    <string name="step_failed">STEP-Umwandlung fehlgeschlagen.</string>
+    <string name="step_failed_info">Die Datei ist möglicherweise leer, beschädigt oder zu groß für die Umwandlung. Exportiere das Modell als STEP-Datei mit allen Bauteilen. Probiere bei komplexen Modellen die Qualität „Grob“ aus.</string>
+</resources>

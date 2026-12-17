@@ -246,7 +246,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
             if (!granted) runCatching { askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
     }
-    KeepScreenOn(slicing || printerState.send?.inProgress == true)
+    KeepScreenOn(slicing || state.busy?.kind == BusyKind.STEP || printerState.send?.inProgress == true)
 
     // Back leads out of what is open, then to the printer's page, and from there out of the app.
     val objectSelected = screen == null && tab == Tab.FILES && state.selectedObject >= 0
@@ -302,6 +302,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
                                 onShowPreview = { ui.previewWanted = true },
                                 profileSwitch = profileSwitch,
                                 onClosePreview = { ui.previewWanted = false },
+                                // Some file providers report CAD models only as generic binary data.
                                 onAddFiles = { runCatching { openFiles.launch(arrayOf("*/*")) } },
                                 onSave = {
                                     val name = PrintJob.remoteFileName(state.slice?.jobName.orEmpty())
@@ -394,6 +395,9 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     state.pendingImport?.let { pending ->
         ImportDialog(pending, localize = engine::localize, onConfirm = engine::confirmImport, onCancel = engine::cancelImport)
     }
+    state.pendingStep?.let { pending ->
+        StepImportDialog(pending, onConfirm = engine::confirmStep, onCancel = engine::cancelStep)
+    }
     state.busy?.let { busy ->
         if (state.status == EngineStatus.READY) BusyDialog(busy, onCancel = engine::cancel)
     }
@@ -418,7 +422,7 @@ internal fun FailureDialog(notice: Notice.Failure, onDismiss: () -> Unit) {
     }
 }
 
-/** Slicing takes a while; the display should not switch off and take the app's speed with it. */
+/** Keep the screen awake during long operations. */
 @Composable
 private fun KeepScreenOn(active: Boolean) {
     val view = LocalView.current
@@ -472,8 +476,9 @@ fun EngineNotReady(state: EngineState, modifier: Modifier = Modifier) {
 
 @Composable
 private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
-    // short tasks are over before a dialog would be readable
-    var visible by remember(busy.kind) { mutableStateOf(busy.kind == BusyKind.SLICING) }
+    // Show Cancel immediately. Other tasks may be over before a dialog would be readable.
+    val cancellable = busy.kind == BusyKind.SLICING || busy.kind == BusyKind.STEP
+    var visible by remember(busy.kind) { mutableStateOf(cancellable) }
     LaunchedEffect(busy.kind) {
         if (!visible && busy.kind != BusyKind.WORKING) {
             delay(400)
@@ -483,6 +488,7 @@ private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
     if (!visible) return
     val title = when (busy.kind) {
         BusyKind.SLICING -> R.string.busy_slicing
+        BusyKind.STEP -> R.string.busy_step
         BusyKind.OPENING -> R.string.busy_opening
         BusyKind.IMPORTING -> R.string.busy_importing
         BusyKind.ARRANGING -> R.string.busy_arranging
@@ -494,7 +500,7 @@ private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
         backCloses = false,
         outsideCloses = false,
         buttons = {
-            if (busy.kind == BusyKind.SLICING) {
+            if (cancellable) {
                 TextButton(onClick = onCancel, enabled = !busy.cancelling) { Text(stringResource(R.string.action_cancel)) }
             }
         },
@@ -503,10 +509,15 @@ private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
         SegmentedProgress(if (busy.percent in 0..100) busy.percent / 100f else null)
         Spacer(Modifier.height(12.dp))
         Text(
-            if (busy.cancelling) stringResource(R.string.busy_cancelling) else busy.message,
+            when {
+                busy.cancelling -> stringResource(R.string.busy_cancelling)
+                busy.kind != BusyKind.STEP -> busy.message
+                busy.percent in 0..100 -> stringResource(R.string.busy_step_percent, busy.percent)
+                else -> stringResource(R.string.busy_working)
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = SlicyColors.TextSecondary,
-            minLines = 2,
+            minLines = if (busy.kind == BusyKind.STEP) 1 else 2,
             maxLines = 2,
         )
     }
