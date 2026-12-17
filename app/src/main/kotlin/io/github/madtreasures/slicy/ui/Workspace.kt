@@ -437,6 +437,9 @@ private fun SetupPanel(state: EngineState, engine: EngineRepository, onShowPrevi
             }
         }
         OverflowAction(state, engine, room)
+        if (state.scene.objects.any { it.needsPaintSupports && state.scene.currentPlate in it.plates }) {
+            EnablePaintSupports(engine, state.busy == null, room)
+        }
         ValueRow(
             label = stringResource(R.string.machine_title),
             value = machineSummary(catalog),
@@ -585,6 +588,8 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
             )
         }
         OverflowAction(state, engine, room)
+        if (obj.needsPaintSupports) EnablePaintSupports(engine, enabled, room)
+        if (obj.paint.seam) PaintedSeamPosition(engine, state.settingsVersion, room)
 
         Row(
             Modifier

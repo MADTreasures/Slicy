@@ -26,7 +26,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -77,10 +79,19 @@ internal fun PaintSessionInfo.brushRadius(value: Float): Double =
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PaintTools(paint: Painting, colors: IntArray, engine: EngineRepository, canClear: Boolean, onClear: () -> Unit) {
+internal fun PaintTools(
+    paint: Painting,
+    colors: IntArray,
+    engine: EngineRepository,
+    canClear: Boolean,
+    plateHeights: ClosedFloatingPointRange<Double>?,
+    onClear: () -> Unit,
+) {
     val brush = paint.brush
     val kind = paint.session.kind
     val choices = remember(kind, colors) { paintChoices(kind, colors) }
+    var more by rememberSaveable { mutableStateOf(false) }
+    var area by rememberSaveable { mutableDoubleStateOf(1.0) }
     var beforeErase by rememberSaveable { mutableIntStateOf(brush.state.coerceAtLeast(1)) }
     val erase = brush.state == PaintState.NONE
     val eraser = @Composable {
@@ -113,9 +124,19 @@ internal fun PaintTools(paint: Painting, colors: IntArray, engine: EngineReposit
                     )
                 }
             }
+            if (paint.session.hasMore) {
+                IconAction(
+                    SlicyIcons.Sliders, stringResource(R.string.paint_more), onClick = { more = true },
+                    tint = if (brush.tool.regionLabel != null || brush.overhangAngle > 0.0) SlicyColors.Cyan else SlicyColors.Text,
+                )
+            }
             IconAction(SlicyIcons.Delete, stringResource(R.string.paint_clear), onClear, enabled = canClear, tint = SlicyColors.Red)
         }
-        BrushSize(brush, paint.session) { engine.paintBrush(brush.copy(radius = it)) }
+        if (brush.tool.regionLabel == null) {
+            BrushSize(brush, paint.session) { engine.paintBrush(brush.copy(radius = it)) }
+        } else {
+            Chip(regionSummary(brush), onClick = { more = true }, selected = true)
+        }
         if (kind == PaintKind.COLOR) {
             // A project can have sixteen filaments. Keep the eraser next to the swatch strip.
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -140,6 +161,9 @@ internal fun PaintTools(paint: Painting, colors: IntArray, engine: EngineReposit
                 eraser()
             }
         }
+    }
+    if (more) {
+        PaintMoreDialog(paint, engine, area, plateHeights, onArea = { area = it }, onDismiss = { more = false })
     }
 }
 

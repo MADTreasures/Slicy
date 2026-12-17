@@ -1,0 +1,6 @@
+<resources>
+    <string name="paint_enable_support">Stützen einschalten</string>
+    <string name="paint_enable_support_info">Die Stützen sind ausgeschaltet. Deine Stützmarkierungen wirken deshalb nicht. Mit dieser Aktion schaltest du für die betroffenen Objekte auf allen Platten manuelle Stützen ein. Objekte mit bereits eingeschalteten Stützen behalten ihre Einstellungen.</string>
+    <string name="paint_seam_setting">Nahtposition · %1$s</string>
+    <string name="paint_seam_setting_info">In jeder Schicht bevorzugt der Slicer die türkis markierten Stellen und meidet die orangefarbenen. Überschneiden sich die Markierungen, hat Orange Vorrang. Bei gleich geeigneten Stellen und in Schichten ohne Markierung entscheidet die Nahtposition aus deinen Druckeinstellungen.\n\nBei zufälliger Nahtposition beeinflussen die Markierungen die Wahl des Wandabschnitts. Die Naht kann auch neben einer bevorzugten Stelle oder in einem blockierten Bereich liegen.</string>
+</resources>

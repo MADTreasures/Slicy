@@ -2,20 +2,24 @@ package io.github.madtreasures.slicy.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +34,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +47,8 @@ import io.github.madtreasures.slicy.core.Painting
 import io.github.madtreasures.slicy.engine.PaintKind
 import io.github.madtreasures.slicy.gl.CameraMemory
 import io.github.madtreasures.slicy.gl.RenderInput
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private val PaintKind.title: Int
     get() = when (this) {
@@ -113,6 +121,10 @@ internal fun PaintScreen(state: EngineState, engine: EngineRepository, memory: C
     val colors = remember(state.catalog.projectFilaments) {
         state.catalog.projectFilaments.map { Format.parseColor(it.color) }.toIntArray()
     }
+    val plateHeights = remember(state.scene, paint.session.objectIndex, paint.instanceIndex) {
+        state.scene.objects.getOrNull(paint.session.objectIndex)?.instances
+            ?.firstOrNull { it.index == paint.instanceIndex }?.let { it.min.z..it.max.z }
+    }
     val input = remember(state.scene, state.meshes, colors, paint, state.selectedObject, state.selectedInstance) {
         RenderInput(
             scene = state.scene,
@@ -126,7 +138,7 @@ internal fun PaintScreen(state: EngineState, engine: EngineRepository, memory: C
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         PlateAndPanel(
             beside = sideBySide(maxWidth, maxHeight),
-            bar = { PaintBar(kind, title, enabled, cancel, onDone = { engine.endPainting(true) }) },
+            bar = { PaintBar(kind, title, paint.brush.overhangAngle, enabled, cancel, onDone = { engine.endPainting(true) }) },
             plate = {
                 PlateCanvas(
                     input, memory, handle,
@@ -146,6 +158,7 @@ internal fun PaintScreen(state: EngineState, engine: EngineRepository, memory: C
                     { handle.view?.resetView() },
                     Modifier.align(Alignment.TopEnd).padding(6.dp),
                 )
+                if (paint.pending) PaintProgress(Modifier.align(Alignment.BottomEnd).padding(16.dp))
                 failure?.let {
                     StatusLine(
                         stringResource(R.string.view_failed),
@@ -157,7 +170,7 @@ internal fun PaintScreen(state: EngineState, engine: EngineRepository, memory: C
             },
             panel = {
                 PaintTools(
-                    paint, colors, engine, enabled && actions.clear,
+                    paint, colors, engine, enabled && actions.clear, plateHeights,
                     onClear = { confirmClear = true },
                 )
             },
@@ -184,8 +197,26 @@ internal fun PaintScreen(state: EngineState, engine: EngineRepository, memory: C
     }
 }
 
+/** Avoid flashing an indicator on every sample. The plate remains interactive during a long edit. */
 @Composable
-private fun PaintBar(kind: PaintKind, title: String, enabled: Boolean, onCancel: () -> Unit, onDone: () -> Unit) {
+private fun PaintProgress(modifier: Modifier) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(150)
+        visible = true
+    }
+    if (visible) {
+        val label = stringResource(R.string.paint_working)
+        CircularProgressIndicator(
+            modifier = modifier.size(24.dp).semantics { contentDescription = label },
+            color = SlicyColors.Cyan,
+            strokeWidth = 3.dp,
+        )
+    }
+}
+
+@Composable
+private fun PaintBar(kind: PaintKind, title: String, overhang: Double, enabled: Boolean, onCancel: () -> Unit, onDone: () -> Unit) {
     val help = stringResource(R.string.paint_help_info)
     val detail = when (kind) {
         PaintKind.COLOR -> ""
@@ -196,15 +227,23 @@ private fun PaintBar(kind: PaintKind, title: String, enabled: Boolean, onCancel:
         IconAction(SlicyIcons.Close, stringResource(R.string.action_cancel), onCancel, enabled = enabled)
         Spacer(Modifier.width(4.dp))
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleLarge,
-                color = SlicyColors.Text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                autoSize = WholeWords(min = 12.sp, max = MaterialTheme.typography.titleLarge.fontSize),
-                modifier = Modifier.weight(1f, fill = false),
-            )
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = SlicyColors.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = WholeWords(min = 12.sp, max = MaterialTheme.typography.titleLarge.fontSize),
+                )
+                if (overhang > 0.0) {
+                    Text(
+                        stringResource(R.string.paint_overhangs) + " · " + stringResource(R.string.paint_angle_value, overhang.roundToInt()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlicyColors.Cyan,
+                    )
+                }
+            }
             InfoButton(title, if (detail.isEmpty()) help else "$help\n\n$detail")
         }
         PillButton(stringResource(R.string.paint_done), onDone, modifier = Modifier.widthIn(max = 114.dp), enabled = enabled)

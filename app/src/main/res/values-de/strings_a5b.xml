@@ -1,0 +1,26 @@
+<resources>
+    <string name="paint_more">Weitere Malwerkzeuge</string>
+    <string name="paint_brush">Pinsel</string>
+    <string name="paint_bucket">Farbeimer</string>
+    <string name="paint_bucket_info">Tippe auf eine Fläche, um den zusammenhängenden Bereich derselben Farbe zu füllen. An Kanten, die schärfer als der gewählte Winkel sind, endet die Füllung. Mit einem größeren Winkel erreichst du mehr Flächen.</string>
+    <string name="paint_same_color">Nur gleiche Farbe</string>
+    <string name="paint_same_color_info">Der Winkel spielt keine Rolle. Der Farbeimer füllt den gesamten zusammenhängenden Bereich der angetippten Farbe, auch über Kanten hinweg.</string>
+    <string name="paint_smart">Intelligent füllen</string>
+    <string name="paint_smart_info">Tippe auf eine Fläche, um sie bis zu den Kanten zu füllen, die schärfer als der gewählte Winkel sind. Dabei kannst du vorhandene Markierungen überschreiben. Mit einem größeren Winkel füllst du mehr Flächen.</string>
+    <string name="paint_fill_angle">Füllwinkel</string>
+    <string name="paint_height_range">Höhenbereich</string>
+    <string name="paint_height_range_info">Tippe auf das Modell, um ab dieser Höhe ein Band um alle Teile zu malen. Ziehe nach oben oder unten, um das Band zu verbreitern.</string>
+    <string name="paint_height">Bandhöhe</string>
+    <string name="paint_bottom">Unterkante (mm)</string>
+    <string name="paint_bottom_info">Gib die Höhe über der Druckplatte in Millimetern ein. „Band malen“ wendet die gewählte Farbe oder den Radierer ab dieser Höhe bis zur Oberkante des Bandes an.</string>
+    <string name="paint_apply_height">Band malen</string>
+    <string name="paint_overhangs">Nur Überhänge</string>
+    <string name="paint_overhangs_info">Du bemalst nur nach unten gerichtete Flächen, deren Neigung zur Waagerechten kleiner als der gewählte Winkel ist. Mit einem größeren Winkel erreichst du auch steilere Flächen. „Lücken füllen“ wirkt auf das ganze Objekt.</string>
+    <string name="paint_overhang_angle">Überhangwinkel</string>
+    <string name="paint_gap_area">Flächengrenze</string>
+    <string name="paint_fill_gaps">Lücken füllen</string>
+    <string name="paint_fill_gaps_info">Kleinere Flächen im ganzen Objekt passen sich ihrer Umgebung an, unabhängig von Pinsel und Überhangfilter. Dabei können auch kleine Markierungen verschwinden. Die Flächengrenze gilt für das ursprüngliche Modell vor dem Skalieren. Du kannst die Füllung in einem Schritt rückgängig machen.</string>
+    <string name="paint_area_value">%1$s mm²</string>
+    <string name="paint_angle_value">%1$d°</string>
+    <string name="paint_working">Änderungen werden angewendet…</string>
+</resources>

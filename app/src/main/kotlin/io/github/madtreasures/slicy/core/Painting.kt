@@ -28,9 +28,22 @@ internal fun PaintSessionInfo.initialBrush(filament: Int): Brush {
     return Brush(PaintTool.CIRCLE, Brush.RADIUS_DEFAULT, state)
 }
 
+/** Tool switches and swatches reuse the other brush fields, including the bucket mode. */
+internal fun PaintSessionInfo.checkedBrush(brush: Brush): Brush? {
+    if (brush.tool != PaintTool.TRIANGLE && brush.tool !in tools) return null
+    if (brush.state !in PaintState.NONE..maxState || !brush.radius.isFinite()) return null
+    if (brush.height !in heightMin..heightMax || brush.overhangAngle !in 0.0..angleMax) return null
+    if (kind != PaintKind.SUPPORT && brush.overhangAngle != 0.0) return null
+    val sameColor = brush.fillAngle == Brush.SAME_COLOR && PaintTool.BUCKET_FILL in tools
+    if (!sameColor && brush.fillAngle !in 0.0..angleMax) return null
+    return brush.copy(radius = brush.radius.coerceIn(radiusMin, radiusMax))
+}
+
 internal sealed interface PaintEdit {
     /** Capture the brush at input time. A tool switch must not affect samples already queued. */
     data class Samples(val rays: List<Ray>, val brush: Brush, val start: Boolean, val end: Boolean) : PaintEdit
+    data class FillGaps(val area: Double) : PaintEdit
+    data class HeightRange(val bottom: Double, val brush: Brush) : PaintEdit
     data object Undo : PaintEdit
     data object Redo : PaintEdit
     data object Clear : PaintEdit
@@ -96,6 +109,10 @@ internal fun EngineSession.editPainting(paint: Painting, edit: PaintEdit): Paint
         PaintEdit.Undo -> paintUndo()
         PaintEdit.Redo -> paintRedo()
         PaintEdit.Clear -> paintClear()
+        is PaintEdit.FillGaps -> fillGaps(edit.area)
+        is PaintEdit.HeightRange -> paintHeightRange(
+            paint.instanceIndex, edit.bottom, edit.brush.height, edit.brush.state, edit.brush.overhangAngle,
+        )
     }
     val session = paintState() ?: throw EngineException(EngineException.PAINT_SESSION, "No painting session")
     val surface = paint.surface

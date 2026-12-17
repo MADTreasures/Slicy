@@ -13,6 +13,7 @@ import io.github.madtreasures.slicy.engine.ImportOptions
 import io.github.madtreasures.slicy.engine.MeshData
 import io.github.madtreasures.slicy.engine.PaintKind
 import io.github.madtreasures.slicy.engine.PaintKinds
+import io.github.madtreasures.slicy.engine.PaintTool
 import io.github.madtreasures.slicy.engine.PrinterModel
 import io.github.madtreasures.slicy.engine.ProgressListener
 import io.github.madtreasures.slicy.engine.Ray
@@ -21,6 +22,7 @@ import io.github.madtreasures.slicy.engine.SettingInfo
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.SliceResult
 import io.github.madtreasures.slicy.engine.SlicerEngine
+import io.github.madtreasures.slicy.engine.SupportEnforcers
 import io.github.madtreasures.slicy.engine.ToolpathData
 import io.github.madtreasures.slicy.engine.Vec3
 import java.io.File
@@ -702,10 +704,9 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     fun paintBrush(brush: Brush) {
         mutableState.update { state ->
             val active = state.paint ?: return@update state
-            if (state.busy != null || finishAfterEdits != null || brush.state !in 0..active.session.maxState) return@update state
-            if (!brush.radius.isFinite()) return@update state
-            val radius = brush.radius.coerceIn(active.session.radiusMin, active.session.radiusMax)
-            state.copy(paint = active.copy(brush = brush.copy(radius = radius)))
+            if (state.busy != null || finishAfterEdits != null) return@update state
+            val checked = active.session.checkedBrush(brush) ?: return@update state
+            state.copy(paint = active.copy(brush = checked))
         }
     }
 
@@ -720,6 +721,20 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     fun paintRedo() = enqueuePaint(PaintEdit.Redo)
 
     fun paintClear() = enqueuePaint(PaintEdit.Clear)
+
+    /** Area in square mm of the part's mesh. The engine assigns the surrounding state. */
+    fun paintFillGaps(area: Double) {
+        val session = mutableState.value.paint?.session ?: return
+        if (session.gapFill && area in 0.0..session.gapAreaMax) enqueuePaint(PaintEdit.FillGaps(area))
+    }
+
+    /** An explicit height above the plate uses the same band width and state as a touch. */
+    fun paintHeightRange(bottom: Double) {
+        val active = mutableState.value.paint ?: return
+        if (bottom.isFinite() && PaintTool.HEIGHT_RANGE in active.session.tools) {
+            enqueuePaint(PaintEdit.HeightRange(bottom, active.brush))
+        }
+    }
 
     private fun enqueuePaint(edit: PaintEdit) {
         val current = mutableState.value
@@ -783,6 +798,13 @@ class EngineRepository(private val app: Application, private val prefs: Prefs) {
     }
 
     // --- presets --------------------------------------------------------------------------------
+
+    /** Adjust support settings only for committed enforcers. Canceling an edit never changes a preset. */
+    fun enablePaintSupports() {
+        val state = mutableState.value
+        if (state.paint != null || state.scene.objects.none { it.supportEnforcers == SupportEnforcers.SUPPORTS_OFF }) return
+        task(BusyKind.WORKING) { change(persist = true) { enableSupportForEnforcers() } }
+    }
 
     private fun configure(block: EngineSession.() -> Unit) {
         val accepted = task(BusyKind.WORKING) { change(reload = { true }, persist = true, block = block) }

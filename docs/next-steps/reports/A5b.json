@@ -1,0 +1,106 @@
+{
+  "step": "A5b",
+  "base": "68f88897d3441c26b41c61fccea048183313fe6d",
+  "summary": "More paint tools and feedback about which support and seam marks affect the slice.",
+  "tools": {
+    "all": "Keep circle, sphere, single triangle, erase, clear and history. Each touch gesture and each explicit fill command makes one undo step if it changes the model. The same engine queue handles the new commands.",
+    "colour": "Bucket fill follows connected areas of the touched colour with an edge angle or without edge detection. Height range takes a tap, a drag to extend the band, or an explicit bottom in mm above the plate. The band crosses all parts. Gap fill uses an area limit.",
+    "support": "Smart fill uses a dihedral angle, crossing existing paint. The overhang filter applies to the strokes and smart fill. Gaps are filled across the entire object.",
+    "gaps": "Both colour and support gap fills affect small patches anywhere in the unscaled mesh. They may erase small marks. The area is in square mm, independent of overhang settings. The command applies directly and is undoable.",
+    "seam": "The session exposes no advanced stroke tools or gap fill for seam. No extra sheet appears. All tools reported for each kind by the engine are available."
+  },
+  "consequences": [
+    "For enforcers with supports off, the selected object and plate setup offer Turn on supports. It acts on the committed model, calls enableSupportForEnforcers and persists the profile. The engine protects objects that already have supports. A cancelled edit never silently changes support settings.",
+    "For seam paint the selected object shows the localized seam position from the process. The info box covers enforcers, blockers, unmarked layers and the random placement exception.",
+    "Done and configuration changes follow the same invalidation and preview rules as the rest of the workspace."
+  ],
+  "performance": {
+    "method": "1,310,720 triangles on a generated 80 mm sphere at 1080 × 1080. The real host engine updates brush geometry and the GLES renderer draws with Mesa on the CPU. Include the selection outline, warm up the cursor shader and wait for glFinish. Exclude screenshot readback. Times cover input, engine, transfer, incremental GL uploads and a frame. They exclude Compose input dispatch and display scan-out.",
+    "measurements": [
+      "PAINT OpenGL ES 3.2 Mesa 25.0.7-2+deb13u1 | llvmpipe (LLVM 19.1.7, 256 bits) | EGL 1.5 (Mesa Project, software device) | 4 samples | 1080x1080 | 1310720 triangles | 640 chunks | radius 1.0 mm",
+      "PAINT unpainted frame | median 241.848 ms | mean 243.262 ms",
+      "PAINT 16 samples, 1 per frame, input + engine | median 1.653 ms | mean 9.294 ms",
+      "PAINT 16 samples, 1 per frame, upload + frame | median 228.218 ms | mean 231.219 ms",
+      "PAINT 16 samples, 1 per frame, round trip | median 229.997 ms | mean 240.513 ms",
+      "PAINT 16 samples, 1 per frame | 240.513 ms per sample (amortised) | 37 chunk uploads | 13 resident | 1 mesh upload",
+      "PAINT painted frame with cursor | median 239.695 ms | mean 244.002 ms",
+      "PAINT 32 samples, 8 per frame, input + engine | median 4.391 ms | mean 4.417 ms",
+      "PAINT 32 samples, 8 per frame, upload + frame | median 237.508 ms | mean 233.084 ms",
+      "PAINT 32 samples, 8 per frame, round trip | median 241.733 ms | mean 237.500 ms",
+      "PAINT 32 samples, 8 per frame | 29.688 ms per sample (amortised) | 24 chunk uploads | 30 resident | 1 mesh upload",
+      "PAINT painted frame without cursor | median 235.049 ms | mean 232.284 ms"
+    ],
+    "interpretation": "For planning, allow roughly 2–5× host time for CPU brush work on an ARM phone. Software rasterization does not predict mobile GPU time. A GPU may be much faster than llvmpipe, but thermal throttling, drivers and mesh density matter. Measure touch-to-display latency and sustained frame times on hardware. The existing engine queue coalesces consecutive samples. A frame can skip intermediate revisions while retaining all stroke samples."
+  },
+  "strings_added_both_languages": {
+    "value": [
+      "paint_angle_value",
+      "paint_area_value",
+      "paint_seam_setting"
+    ],
+    "state": [
+      "paint_working"
+    ],
+    "explanation behind ⓘ": [
+      "paint_bottom_info",
+      "paint_bucket_info",
+      "paint_enable_support_info",
+      "paint_fill_gaps_info",
+      "paint_height_range_info",
+      "paint_overhangs_info",
+      "paint_same_color_info",
+      "paint_seam_setting_info",
+      "paint_smart_info"
+    ],
+    "label or action": [
+      "paint_apply_height",
+      "paint_bottom",
+      "paint_brush",
+      "paint_bucket",
+      "paint_enable_support",
+      "paint_fill_angle",
+      "paint_fill_gaps",
+      "paint_gap_area",
+      "paint_height",
+      "paint_height_range",
+      "paint_more",
+      "paint_overhang_angle",
+      "paint_overhangs",
+      "paint_same_color",
+      "paint_smart"
+    ]
+  },
+  "shared_files": {
+    "journey/InfoAuditJourneyTest.kt": "Exercise the advanced colour and support tools and the support and seam status lines in both languages.",
+    "docs/next-steps/reports/A5b.json": "Record the implementation and checks."
+  },
+  "verification": {
+    "app": {
+      "tests": 389,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "audits": [
+      "audit: 67 screens, 94 info boxes opened, 193 engine texts checked",
+      "audit: 67 screens, 95 info boxes opened, 184 engine texts checked"
+    ],
+    "journeys": [
+      "Bucket fill and smart fill cover exactly the two triangles of the intended 400 square mm cube face. Same-colour mode can cover the other five faces without crossing a painted boundary. Gap fill closes a circular hole and removes an isolated blocker. Undo and redo restore the geometry.",
+      "Paint one band by typing its lower edge and one by dragging on the model. Verify triangle areas, plate heights and the effect of the selected copy and scale on plate 2.",
+      "Tilt with two fingers, test a stroke on a vertical wall with overhang filtering and paint under the left arm of tshape.stl. Slicing with supports off emits no support paths. After enabling them, over 100 support vertices lie under the intended arm.",
+      "Compare G-code starts of the outer walls of a cube. The default aligned seam is at the back right on over 90 percent of the layers. An enforced stripe attracts every seam to the front. Blocking the original corner keeps all starts at least 3 mm away."
+    ],
+    "screenshots_reviewed": [
+      "German bucket, height range, smart fill and overhang dialogs. Numeric controls show degrees, localized decimal values and units. The support warning is accessible in both object and plate setup. The selected seam position matches the process.",
+      "The million-triangle render shows both strokes and the warmup dot. No finger cursor remains after release."
+    ],
+    "commands": [
+      ":app:testDebugUnitTest with the native host library, required software EGL rig, sample project and status files, isolated Mosquitto and vsftpd stand-in, screenshots, one JVM per test class and first-tier JIT.",
+      ":app:assembleDebug :app:lintDebug",
+      "python3 scripts/check-android-api.py app/build/outputs/apk/debug/app-debug.apk"
+    ],
+    "lint": "No errors or warnings.",
+    "api_28": "1734 classes of io.github.madtreasures.slicy checked against Android API 28 (4332 classes): 849 different uses of the platform"
+  }
+}

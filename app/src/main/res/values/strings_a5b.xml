@@ -1,0 +1,26 @@
+<resources>
+    <string name="paint_more">More paint tools</string>
+    <string name="paint_brush">Brush</string>
+    <string name="paint_bucket">Bucket fill</string>
+    <string name="paint_bucket_info">Tap to fill a connected area of the same colour. The fill stops at edges sharper than the selected angle. A larger angle lets the fill reach around more corners.</string>
+    <string name="paint_same_color">Same colour only</string>
+    <string name="paint_same_color_info">Ignore angles and fill the entire connected area of the colour you tap, even around corners.</string>
+    <string name="paint_smart">Smart fill</string>
+    <string name="paint_smart_info">Tap a surface to fill it up to edges sharper than the selected angle. This can replace existing marks. A larger angle lets the fill spread farther.</string>
+    <string name="paint_fill_angle">Fill angle</string>
+    <string name="paint_height_range">Height range</string>
+    <string name="paint_height_range_info">Tap the model to paint a band around all its parts, starting at the height you touch. Drag up or down to widen the band.</string>
+    <string name="paint_height">Band height</string>
+    <string name="paint_bottom">Bottom (mm)</string>
+    <string name="paint_bottom_info">Enter a height above the plate in millimetres. “Paint band” applies the selected colour or eraser from this height up to the top of the band.</string>
+    <string name="paint_apply_height">Paint band</string>
+    <string name="paint_overhangs">Overhangs only</string>
+    <string name="paint_overhangs_info">Limit support strokes and fills to downward-facing surfaces tilted less than this angle from the horizontal. A larger angle includes steeper surfaces. Gap filling works on the whole object.</string>
+    <string name="paint_overhang_angle">Overhang angle</string>
+    <string name="paint_gap_area">Area limit</string>
+    <string name="paint_fill_gaps">Fill gaps</string>
+    <string name="paint_fill_gaps_info">Merge smaller patches into their surroundings across the whole object, regardless of the brush or overhang filter. This can also remove small marks. The area limit uses the original mesh before scaling. You can undo the fill in one step.</string>
+    <string name="paint_area_value">%1$s mm²</string>
+    <string name="paint_angle_value">%1$d°</string>
+    <string name="paint_working">Applying changes…</string>
+</resources>

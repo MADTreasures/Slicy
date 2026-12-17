@@ -102,6 +102,25 @@ abstract class InfoAudit : Journey() {
         assertWhole(text(R.string.paint_done))
     }
 
+    private fun paintDot() {
+        val plate = checkNotNull(find(activity.window.decorView))
+        tapPlate(0.5f, 0.5f + PAINT_OFFSET_DP * activity.resources.displayMetrics.density / plate.height)
+        waitFor("a dot on the cube") { engine.paint?.let { it.session.canUndo && !it.pending } == true }
+    }
+
+    private fun finishPaintMode() {
+        press(R.string.paint_done)
+        waitFor("the end of painting") { engine.paint == null && engine.busy == null }
+    }
+
+    private fun removeDot(label: Int, kind: PaintKind) {
+        enterPaintMode(label, kind)
+        press(R.string.paint_clear)
+        pressInDialog(R.string.paint_clear)
+        waitFor("the dot to be removed") { engine.paint?.let { it.surface.triangleCount == 0 && !it.pending } == true }
+        finishPaintMode()
+    }
+
     /** The screens of the walk, in order. */
     protected open fun screens(): List<AuditScreen> = listOf(
         // before anything is set up
@@ -177,10 +196,18 @@ abstract class InfoAudit : Journey() {
             press(R.string.action_back)
             enterPaintMode(R.string.paint_color, PaintKind.COLOR)
         },
+        AuditScreen("paint-bucket") {
+            press(R.string.paint_more)
+            pressInDialog(R.string.paint_bucket)
+            assertShown(text(R.string.paint_same_color))
+        },
+        AuditScreen("paint-height") {
+            pressInDialog(R.string.paint_height_range)
+            waitFor("the bottom of the height range") { exists(hasSetTextAction() and hasAnyAncestor(isDialog())) }
+        },
         AuditScreen("paint-clear") {
-            val plate = checkNotNull(find(activity.window.decorView))
-            tapPlate(0.5f, 0.5f + PAINT_OFFSET_DP * activity.resources.displayMetrics.density / plate.height)
-            waitFor("a dot on the cube") { engine.paint?.let { it.session.canUndo && !it.pending } == true }
+            pressInDialog(R.string.action_cancel)
+            paintDot()
             press(R.string.paint_clear)
             waitFor("the clear question") { exists(dialogWith(R.string.paint_clear_title)) }
         },
@@ -195,14 +222,37 @@ abstract class InfoAudit : Journey() {
             assertTrue(!engine.scene.objects.single().paint.color)
             enterPaintMode(R.string.paint_support, PaintKind.SUPPORT)
         },
+        AuditScreen("paint-smart-fill") {
+            press(R.string.paint_more)
+            pressInDialog(R.string.paint_smart)
+            pressInDialog(R.string.paint_overhangs)
+            assertShown(text(R.string.paint_fill_gaps))
+        },
+        AuditScreen("paint-support-off") {
+            pressInDialog(R.string.action_cancel)
+            paintDot()
+            finishPaintMode()
+            assertWhole(text(R.string.paint_enable_support))
+        },
+        AuditScreen("paint-support-on-plate") {
+            press(R.string.action_deselect)
+            assertWhole(text(R.string.paint_enable_support))
+        },
         AuditScreen("paint-seam") {
-            press(R.string.paint_done)
-            waitFor("the end of support painting") { engine.paint == null && engine.busy == null }
+            tapPlate(0.5f, 0.5f)
+            waitFor("the marked cube") { engine.selectedObject == 0 }
+            removeDot(R.string.paint_support, PaintKind.SUPPORT)
+            assertTrue(!exists(clickable(text(R.string.paint_enable_support))))
             enterPaintMode(R.string.paint_seam, PaintKind.SEAM)
         },
+        AuditScreen("paint-seam-position") {
+            paintDot()
+            finishPaintMode()
+            val position = describe("seam_position").displayValue()
+            assertShown(text(R.string.paint_seam_setting, position))
+        },
         AuditScreen("copies") {
-            press(R.string.paint_done)
-            waitFor("the end of seam painting") { engine.paint == null && engine.busy == null }
+            removeDot(R.string.paint_seam, PaintKind.SEAM)
             press(R.string.action_deselect)
             press(R.string.filaments_title)
             press(R.string.filament_remove_last)

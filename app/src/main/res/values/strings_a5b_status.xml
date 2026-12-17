@@ -1,0 +1,6 @@
+<resources>
+    <string name="paint_enable_support">Turn on supports</string>
+    <string name="paint_enable_support_info">Supports are off. Your support marks will have no effect. This action enables manual supports for objects that need them across all plates. Objects with supports already on keep their settings.</string>
+    <string name="paint_seam_setting">Seam position · %1$s</string>
+    <string name="paint_seam_setting_info">On each layer, the slicer prefers the turquoise marks and avoids the orange ones. If they overlap, orange wins. The seam position in your print settings decides between equally suitable points and applies as usual to unmarked layers.\n\nWith a random seam, the marks guide the choice of wall segment. The seam can still move outside a preferred area or into a blocked one.</string>
+</resources>
