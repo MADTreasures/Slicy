@@ -2,6 +2,6 @@
 <resources>
     <!-- The app is dark, whatever the system is set to: the colours of ui/Theme.kt. -->
     <color name="window_background">#FF05070D</color>
-    <!-- the app's icon keeps the look that it has had since the first version -->
-    <color name="icon_background">#FF10261C</color>
+    <!-- the ground of the icon's picture, see scripts/make-icons.py -->
+    <color name="icon_background">#FF00031B</color>
 </resources>
