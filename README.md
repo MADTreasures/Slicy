@@ -14,6 +14,19 @@ The app is available in German and English.*
 > Gefahr. Prüfe vor dem Start die Vorschau und lass einen laufenden Drucker nicht
 > unbeaufsichtigt. Die App wurde bisher nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.1.1
+
+- Die 3D-Ansicht eines laufenden Drucks zeigt den Fortschritt jetzt am Modell selbst.
+  Was gedruckt ist, steht als fester Körper in der Farbe des Filaments da. Was noch
+  kommt, ist ein durchsichtiges Drahtgitter. Die Schicht, an der der Drucker arbeitet,
+  leuchtet als Band rund um das Modell.
+- Der helle waagrechte Strich quer durch das Bild ist weg. Er lag nur dann am Modell,
+  wenn man genau von der Seite darauf schaute.
+
+Die APK dieser Version ist mit dem Schlüssel der Versionen 1.0.0 und 2.0.0 signiert,
+nicht mit dem von 2.1.0. Wie du von einer anders signierten Version wechselst, steht
+unter [Installieren](#installieren).
+
 ## Neu in Version 2.1.0
 
 - Du kannst unter „Profil“ zwischen 16 Druckermodellen wählen, ein Projekt auf
@@ -26,8 +39,7 @@ The app is available in German and English.*
 - Der Verlauf erkennt lange Pausen besser. Ein übrig gebliebener Abbruch-Code
   verdeckt keinen eigenen Fehler des neuen Auftrags mehr.
 
-Die APK dieser Version hat einen **neuen Signaturschlüssel**.
-Wie du von einer anders signierten Version wechselst, steht unter [Installieren](#installieren).
+Die APK von Version 2.1.0 hatte einen eigenen Signaturschlüssel.
 
 ## Was die App kann
 
@@ -42,8 +54,12 @@ Ein Tipp auf **ⓘ** öffnet die Erklärung zur jeweiligen Funktion oder Meldung
   Düse oder beider Düsen, Druckbetttemperatur und den Lüfter für die Bauteilkühlung.
   Weiter unten stehen die Spulen, der Speicher und je nach Ausstattung auch
   Kammertemperatur und weitere Lüfter. Ein Strich steht für einen fehlenden Messwert.
-- **3D** zeigt das Modell bis zur gemeldeten Schicht. Die Prozentzahl und die
-  Schichtnummer kommen getrennt vom Drucker und laufen nicht immer gleich schnell.
+- **3D** zeigt das Modell bis zur gemeldeten Schicht: Gedrucktes als festen Körper
+  in der Farbe des Filaments, den Rest als durchsichtiges Drahtgitter. Die Schicht
+  in Arbeit leuchtet rund um das Modell. Kennt Slicy von einem Auftrag nur die
+  Druckbahnen, stehen die noch nicht gedruckten Bahnen blass darüber. Die
+  Prozentzahl und die Schichtnummer kommen getrennt vom Drucker und laufen nicht
+  immer gleich schnell.
   Ziehe das Modell seitlich, um es zu drehen, und zoome mit zwei Fingern.
   Doppeltippen setzt die Ansicht zurück. Senkrechtes Wischen blättert auf der Seite.
 - **Live** zeigt das Bild der Druckerkamera. Beide Ansichten lassen sich über die
@@ -315,7 +331,10 @@ dieses Druckers auf „Unbekannt“.
 
 Slicy 2.1.0 hat **alle 1166 automatisierten Tests bestanden**. Von den
 537 App-Tests, 454 Netzwerktests und 175 Engine-Tests wurde keiner übersprungen.
-Die App-Tests umfassen 158 Tests zur 3D-Darstellung und die Prüfung der
+Version 2.1.1 ändert nur die 3D-Ansicht des laufenden Drucks. Dafür liefen die
+jetzt 541 App-Tests erneut, alle bestanden und keiner wurde übersprungen. Engine
+und Netzwerkteil sind gegenüber 2.1.0 unverändert und wurden nicht noch einmal
+geprüft. Die App-Tests umfassen 162 Tests zur 3D-Darstellung und die Prüfung der
 Infoboxen in jeweils 75 Bildschirmzuständen auf Deutsch und Englisch.
 
 - Die Tests der Engine slicen Modelle auf dem PC und prüfen die erzeugten
