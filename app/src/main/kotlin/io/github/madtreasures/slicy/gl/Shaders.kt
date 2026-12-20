@@ -76,32 +76,73 @@ void main() {
 
     /**
      * A body of a print job, cut at the height up to which it is printed. Below: solid, in the
-     * gradient of the app, with layer lines. Above: a faint body of light. Drawn once for each.
+     * colour of its filament, with layer lines; the layer in work glows. Above: transparent, with
+     * wires of light around it. Drawn once for each.
      */
     const val JOB_FRAGMENT = """#version 300 es
 precision highp float;
 $NEON
 uniform int u_part;         // 0: what is printed, 1: what is still to come
 uniform float u_progress;   // the height (mm) up to which the job is printed
-uniform float u_line;       // how strongly that height glows (0..1)
+uniform float u_from;       // the height (mm) at which the layer in work begins
+uniform float u_line;       // how strongly the layer in work glows (0..1)
 uniform float u_layer;      // distance of the layer lines (mm)
+uniform vec2 u_mesh;        // the wires of what is to come: how far apart they are (mm), and how bright those between every second one are (0..1)
 uniform vec4 u_tint;        // colour of the body; alpha 0: the colours of the app
 uniform vec3 u_up;          // "up from the plate" as the viewer sees it
-uniform vec3 u_eye;         // the viewer, in the coordinates of the plate
 uniform vec4 u_across;      // with a place on the plate (x, y, z, 1): -1 at the left end of the job as the viewer sees it, 1 at its right end
 uniform vec2 u_viewport;    // size of the picture (pixels)
 uniform float u_scale;      // pixels per dp
 in vec3 v_view;
 in vec3 v_world;
 out vec4 o_color;
+
+// What is printed, where its surface faces n (as the viewer sees it) at a place on the plate. shine: how much of
+// the gloss of the light it has (0..1).
+vec3 printed(vec3 n, vec3 v, vec3 place, float shine) {
+    float up = dot(n, u_up);
+    float key = max(dot(n, normalize(vec3(-0.50, 0.58, 0.64))), 0.0);
+    float fill = max(dot(n, normalize(vec3(0.85, 0.10, 0.50))), 0.0);
+    vec3 base = u_tint.rgb;
+    vec3 lit = mix(u_tint.rgb, vec3(1.0), 0.55);
+    vec3 from_right = u_tint.rgb * 0.5;
+    if (u_tint.a < 0.5) {
+        // The colours of the app run across the job: cyan on its left and where a side faces left or up, blue
+        // in the middle, purple on its right. What the light meets turns to ice.
+        float side = clamp(dot(u_across.xyz, place) + u_across.w, -1.0, 1.0);
+        float right = clamp(0.5 * n.x + 0.7 * side, -1.0, 1.0);
+        float cool = clamp(0.45 - 0.90 * right + 0.30 * up, 0.0, 1.0);
+        float warm = clamp(1.50 * right - 0.55, 0.0, 1.0);
+        base = mix(mix(vec3(0.04, 0.38, 0.96), vec3(0.07, 0.80, 1.0), cool), vec3(0.52, 0.27, 1.0), warm);
+        lit = vec3(0.72, 0.96, 1.0);
+        from_right = vec3(0.30, 0.20, 0.95);
+    }
+    vec3 color = base * (0.36 + 0.72 * key + 0.10 * max(up, 0.0));
+    color = mix(color, lit, 0.85 * shine * pow(key, 3.5));
+    // a second, weaker light from the right, so that the side away from the first is not a shadow
+    color += from_right * 0.34 * fill * fill;
+    color += PURPLE * pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0) * 0.25 * max(n.x, 0.0);
+    return color;
+}
+
+// The wires around what is to come: 1 where x, y or the height pass a multiple of the spacing (mm), 0 between
+// them. per_pixel: how far a pixel reaches along the three directions (mm). open: 0 for a direction that the
+// surface is square to (all of it would lie on one wire, or on none).
+float wires(vec3 per_pixel, vec3 open, float spacing) {
+    vec3 cells = max(per_pixel / spacing, vec3(0.00001));
+    vec3 pixels = abs(fract(v_world / spacing - 0.5) - 0.5) / cells;
+    float half_width = max(0.45 * u_scale, 0.75);
+    vec3 wire = 1.0 - smoothstep(vec3(half_width - 0.6), vec3(half_width + 0.6), pixels);
+    // where wires would lie pixel to pixel they are left out
+    wire *= open * (1.0 - smoothstep(vec3(0.12), vec3(0.4), cells));
+    return max(wire.x, max(wire.y, wire.z));
+}
+
 void main() {
     vec3 c = cross(dFdx(v_view), dFdy(v_view));
-    float rise = max(fwidth(v_world.z), 0.00001);
-    // where the line of sight goes through the height of the print: the place on the cut surface
-    vec3 ray = v_world - u_eye;
-    vec2 at = u_eye.xy + ray.xy * ((u_progress - u_eye.z) / (abs(ray.z) > 0.0001 ? ray.z : 0.0001));
-    vec2 weave = vec2(at.x + at.y, at.x - at.y) * 0.7071 / max(u_layer * 5.0, 1.0);
-    vec2 weave_step = max(fwidth(weave), vec2(0.00001));
+    vec3 along_x = dFdx(v_world);
+    vec3 along_y = dFdy(v_world);
+    float rise = max(abs(along_x.z) + abs(along_y.z), 0.00001);
 
     float above = v_world.z - u_progress;
     if (u_part == 0) {
@@ -113,64 +154,52 @@ void main() {
     vec3 n = len > 0.0 ? c / len : vec3(0.0, 0.0, 1.0);
     vec3 v = normalize(-v_view);
     if (dot(n, v) < 0.0) n = -n;
-    float up = dot(n, u_up);
     float t = gl_FragCoord.x / u_viewport.x;
     // distance from the height of the print in dp, measured up the picture
     float dp = above / rise / u_scale;
 
     if (u_part == 1) {
-        // a body of light: almost nothing where one looks straight at it, more along its rims
+        // Nothing but wires, and a breath of light where one looks along the surface: what stands behind is seen
+        // through it. The wires on the far side are dimmer than those on the near side.
+        vec3 square = cross(along_x, along_y);
+        float size = length(square);
+        vec3 open = 1.0 - smoothstep(vec3(0.85), vec3(0.98), size > 0.0 ? abs(square) / size : vec3(0.0, 0.0, 1.0));
+        vec3 per_pixel = sqrt(along_x * along_x + along_y * along_y);
+        float wire = max(wires(per_pixel, open, 2.0 * u_mesh.x), u_mesh.y * wires(per_pixel, open, u_mesh.x));
         float rim = pow(clamp(1.0 - abs(dot(n, v)), 0.0, 1.0), 2.0);
-        float a = 0.05 + 0.24 * rim + u_line * 0.32 * exp(-dp / 4.0);
-        o_color = vec4(mix(CYAN, BLUE, 0.2 + 0.5 * t) * a, a);
+        float a = 0.02 + 0.16 * rim + (gl_FrontFacing ? 0.75 : 0.24) * wire + u_line * 0.24 * exp(-dp / 3.0);
+        o_color = vec4(mix(mix(CYAN, BLUE, 0.2 + 0.5 * t), vec3(1.0), 0.25 * wire) * a, a);
         return;
     }
 
     vec3 color;
-    // how far down the light of the height that is being printed reaches (dp)
-    float reach = 8.0;
+    // how much of the light of the layer in work this place has
+    float glow;
     if (!gl_FrontFacing) {
-        // the inside, seen through the cut: it stands for the surface that is being printed, in the colour of the filament
-        vec2 d = abs(fract(weave) - 0.5);
-        vec2 thread = (1.0 - smoothstep(vec2(0.0), 1.5 * weave_step, d)) * (1.0 - smoothstep(vec2(0.2), vec2(0.5), weave_step));
-        vec3 surface = u_tint.a < 0.5 ? mix(BLUE, CYAN, 0.55) * 0.30 : u_tint.rgb * 0.62;
-        color = surface * (1.0 + 0.5 * max(thread.x, thread.y)) + CYAN * 0.10 * u_line;
-        // only its rim catches that light: the rest of it keeps its colour
-        reach = 3.0;
+        // The inside, seen through the cut, stands for the top of what is printed: the layer in work, in the colour of
+        // its filament. It has little of the gloss that the top of the finished body will have, so that the colour
+        // stays what it is and the wires above it are seen on it. Its rim glows.
+        color = u_tint.a < 0.5 ? mix(BLUE, CYAN, 0.55) * 0.30 : printed(u_up, v, v_world, 0.3);
+        glow = 0.06 + 0.6 * exp(dp / 2.5) + 0.9 * smoothstep(-2.2, -0.4, dp);
     } else {
-        float key = max(dot(n, normalize(vec3(-0.50, 0.58, 0.64))), 0.0);
-        float fill = max(dot(n, normalize(vec3(0.85, 0.10, 0.50))), 0.0);
-        vec3 base = u_tint.rgb;
-        vec3 lit = mix(u_tint.rgb, vec3(1.0), 0.55);
-        vec3 from_right = u_tint.rgb * 0.5;
-        if (u_tint.a < 0.5) {
-            // The colours of the app run across the job: cyan on its left and where a side faces left or up, blue
-            // in the middle, purple on its right. What the light meets turns to ice.
-            float side = clamp(dot(u_across.xyz, v_world) + u_across.w, -1.0, 1.0);
-            float right = clamp(0.5 * n.x + 0.7 * side, -1.0, 1.0);
-            float cool = clamp(0.45 - 0.90 * right + 0.30 * up, 0.0, 1.0);
-            float warm = clamp(1.50 * right - 0.55, 0.0, 1.0);
-            base = mix(mix(vec3(0.04, 0.38, 0.96), vec3(0.07, 0.80, 1.0), cool), vec3(0.52, 0.27, 1.0), warm);
-            lit = vec3(0.72, 0.96, 1.0);
-            from_right = vec3(0.30, 0.20, 0.95);
-        }
-        color = base * (0.36 + 0.72 * key + 0.10 * max(up, 0.0));
-        color = mix(color, lit, 0.85 * pow(key, 3.5));
-        // a second, weaker light from the right, so that the side away from the first is not a shadow
-        color += from_right * 0.34 * fill * fill;
-        color += PURPLE * pow(clamp(1.0 - dot(n, v), 0.0, 1.0), 3.0) * 0.25 * max(n.x, 0.0);
+        float up = dot(n, u_up);
+        color = printed(n, v, v_world, 1.0);
         // the layers: a fine dark line where one ends and the next begins, none on flat tops
         float layers_per_pixel = rise / u_layer;
         float to_line = (0.5 - abs(fract(v_world.z / u_layer) - 0.5)) / max(layers_per_pixel, 0.0001);
         float line = 1.0 - smoothstep(0.35, 1.15, to_line);
         line *= 1.0 - smoothstep(0.34, 0.6, layers_per_pixel);
-        line *= 1.0 - smoothstep(0.80, 0.98, abs(up));
+        float wall = 1.0 - smoothstep(0.80, 0.98, abs(up));
+        line *= wall;
         color *= 1.0 - 0.24 * line;
+        // The layer in work is a band of light around the body: as tall as the layer, but never thinner than a
+        // line. A flat place that belongs to the layer glows as its top does. Below the band the light fades.
+        float band = max((u_progress - u_from) / rise / u_scale, 2.2);
+        float within = smoothstep(-band, 1.8 - band, dp);
+        glow = 0.40 * exp(dp / 4.0) + mix(0.06, 0.5, wall) * within + 0.4 * smoothstep(-2.2, -0.4, dp);
     }
-    // the light of the height that is being printed falls onto what lies below it
-    float glow = u_line * exp(dp / reach);
-    color += mix(CYAN, vec3(1.0), 0.4) * (0.75 * glow + 0.9 * u_line * smoothstep(-2.2, -0.4, dp));
-    o_color = vec4(color, 1.0);
+    // that light takes the place of the colour, so that it is seen on white filament as well as on black
+    o_color = vec4(mix(color, mix(CYAN, vec3(1.0), 0.6), clamp(u_line * glow, 0.0, 1.0)), 1.0);
 }
 """
 
@@ -423,7 +452,7 @@ void main() {
 
     // --- light without a body -------------------------------------------------------------------
 
-    /** A rectangle given in the coordinates of the picture (-1..1): the glow behind the scene, light streaks. */
+    /** A rectangle given in the coordinates of the picture (-1..1): the glow behind the scene, the soft borders. */
     const val LIGHT_VERTEX = """#version 300 es
 uniform vec4 u_rect;        // middle (x, y) and half size (x, y)
 layout(location = 0) in vec2 a_corner;
@@ -471,25 +500,6 @@ void main() {
     float keep = (1.0 - smoothstep(1.0 - u_soft.x, 1.0, e.x)) * (1.0 - smoothstep(1.0 - u_soft.y, 1.0, e.y));
     float a = 1.0 - keep;
     o_color = vec4(u_color * a, a);
-}
-"""
-
-    /** A streak of light: bright and thin in the middle, fading towards its ends. */
-    const val STREAK_FRAGMENT = """#version 300 es
-precision highp float;
-uniform vec4 u_color;
-uniform float u_height;     // height of the rectangle (pixels)
-uniform float u_core;       // half the height of the bright core (pixels)
-in vec2 v_at;
-in vec2 v_ndc;
-out vec4 o_color;
-void main() {
-    float y = abs(v_at.y) * 0.5 * u_height;
-    float along = 1.0 - abs(v_at.x);
-    float core = (1.0 - smoothstep(u_core - 0.6, u_core + 0.6, y)) * smoothstep(0.0, 0.4, along);
-    float soft = exp(-v_at.y * v_at.y * 9.0) * along * along * (1.0 - smoothstep(0.75, 1.0, abs(v_at.y)));
-    float a = (0.9 * core + 0.55 * soft) * u_color.a;
-    o_color = vec4(mix(u_color.rgb, vec3(1.0), 0.5 * core) * a, a);
 }
 """
 
@@ -611,7 +621,6 @@ void main() {
         Triple("glow", LIGHT_VERTEX, GLOW_FRAGMENT),
         Triple("paintCursor", LIGHT_VERTEX, PaintRenderer.CURSOR_FRAGMENT),
         Triple("edge", LIGHT_VERTEX, EDGE_FRAGMENT),
-        Triple("streak", LIGHT_VERTEX, STREAK_FRAGMENT),
         Triple("path", PATH_VERTEX, PATH_FRAGMENT),
         Triple("jobPath", JOB_PATH_VERTEX, JOB_PATH_FRAGMENT),
     )

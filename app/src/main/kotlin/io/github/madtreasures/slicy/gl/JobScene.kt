@@ -88,6 +88,19 @@ class JobScene(
         return height * min(layer, totalLayers) / totalLayers
     }
 
+    /**
+     * The height (mm above the plate) at which the layer that reaches up to [height] begins: where
+     * the layer below it is finished, or the plate under the first layer. Without known layers it
+     * is taken to be [usual] thick.
+     */
+    internal fun layerStart(height: Float, usual: Float): Float {
+        val heights = layers ?: return if (usual > 0f) max(height - usual, 0f) else 0f
+        // every height is looked at rather than searched for: a list with numbers that are none or out of order in it must not mislead
+        var start = 0f
+        for (top in heights) if (top < height - LAYER_APART_MM && top > start) start = top
+        return start
+    }
+
     /** The usual distance between two layers in mm, or 0 if no layers are known. */
     internal val layerStep: Float by lazy {
         val heights = layers?.takeIf { it.size >= 2 }
@@ -102,6 +115,9 @@ class JobScene(
         }
     }
 }
+
+/** two heights that are closer than this (mm) are the same layer */
+private const val LAYER_APART_MM = 0.0005f
 
 /** How far a job is printed. */
 class JobProgress private constructor(private val kind: Int, private val height: Float, private val layer: Int, private val totalLayers: Int) {

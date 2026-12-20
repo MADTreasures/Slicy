@@ -60,7 +60,6 @@ class JobPictureTest {
 
     /** A pixel of a printed body, however dark its side: the gaps between the lines of light are darker. */
     private val solid = { r: Int, g: Int, b: Int -> maxOf(r, g, b) >= 100 }
-    private val glaring = { r: Int, g: Int, b: Int -> r > 170 && g > 225 && b > 225 }
 
     /** The part of the picture in which a place (mm) of the scene appears. */
     private fun patch(picture: GlPicture, camera: Camera, x: Float, y: Float, z: Float, halfWidth: Int = 28, halfHeight: Int = 12): GlPicture {
@@ -68,24 +67,17 @@ class JobPictureTest {
         return picture.around(p[0], p[1], halfWidth, halfHeight)
     }
 
-    /** The longest run of glaring pixels in the rows of the picture around a height (mm) above a place on the plate. */
-    private fun streak(picture: GlPicture, camera: Camera, x: Float, y: Float, z: Float): Int {
+    /**
+     * How many pixels have the light of the layer in work, in the rows of the picture around a height (mm) above
+     * a place on the plate: so many rows above and below as the cut through a body takes up in the picture.
+     */
+    private fun layerLight(picture: GlPicture, camera: Camera, x: Float, y: Float, z: Float, rows: Int = 60, columns: Int = picture.width): Int {
         val p = camera.pixel(x, y, z, picture.width, picture.height)
-        var best = 0
-        for (row in (p[1].toInt() - 14).coerceAtLeast(0)..(p[1].toInt() + 14).coerceAtMost(picture.height - 1)) {
-            var run = 0
-            for (column in 0 until picture.width) {
-                val pixel = picture[column, row]
-                if (glaring((pixel shr 16) and 0xFF, (pixel shr 8) and 0xFF, pixel and 0xFF)) {
-                    run++
-                    if (run > best) best = run
-                } else {
-                    run = 0
-                }
-            }
-        }
-        return best
+        return picture.around(p[0], p[1], columns, rows).count(condition = JobPictures.layerLight)
     }
+
+    private fun plateAlone(scene: JobScene, camera: Camera, width: Int = this.width, height: Int = this.height) =
+        draw(JobGeometry(JobScene(bed = scene.bed, background = scene.background)), JobProgress.NONE, width, height, camera)
 
     /**
      * How much the light changes from one block of 9 x 9 pixels to the next: on average and at the
@@ -132,13 +124,13 @@ class JobPictureTest {
         val low = { picture: GlPicture -> patch(picture, camera, 128f, 128f, top * 0.125f) }
         val high = { picture: GlPicture -> patch(picture, camera, 128f, 128f, top * 0.55f) }
 
-        // What is printed is a solid body. What is not is drawn with lines of light, and the dark shows between them.
-        // What is printed is a solid body. What is not is drawn with lines of light: a part of the pixels glows, the rest is faint.
+        // What is printed is a solid body. What is not is drawn with wires: a part of the pixels glows, and what is
+        // behind shows between them.
         val bodies = listOf(low(all), high(all)).map { it.share(solid) }
-        val lines = listOf(low(nothing), high(nothing)).map { it.share { _, g, b -> g > 200 && b > 200 } }
-        println("$name, pixels as bright as a body where it is printed: $bodies; pixels of glowing lines where it is not: $lines")
+        val lines = listOf(low(nothing), high(nothing)).map { it.share(JobPictures.wire) }
+        println("$name, pixels as bright as a body where it is printed: $bodies; pixels of wires where it is not: $lines")
         assertEquals(listOf(1f, 1f), bodies)
-        assertTrue("$lines", lines.all { it in 0.08f..0.6f })
+        assertTrue("$lines", lines.all { it in 0.15f..0.8f })
 
         // The border between the two is where the printer works. A third: the neck as in the finished figure, the head as in the one not begun.
         val third = pictures.getValue(35)
@@ -153,16 +145,20 @@ class JobPictureTest {
         for (i in 0..3) assertTrue("$differences", differences[i] < 0.01f)
         assertTrue("$differences", differences[4] > 0.9f && differences[5] > 0.9f)
 
-        // The line of light lies at the height of the layer in work, across the whole figure. There is none before the print and after it.
-        val runs = pictures.toSortedMap().map { (percent, picture) ->
-            val level = scene.heightOfLayer(total * percent / 100, total)
-            percent to streak(picture, camera, 128f, 128f, if (percent in 1..99) level else top / 2f)
+        // The layer in work glows around the figure, at its height and nowhere else; not before the print and not after it.
+        val lights = pictures.toSortedMap().map { (percent, picture) ->
+            percent to listOf(35, 68).map { layerLight(picture, camera, 128f, 128f, scene.heightOfLayer(total * it / 100, total)) }
         }.toMap()
-        println("$name, longest run of glaring pixels at the layer in work: $runs")
-        assertTrue("$runs", runs.getValue(35) > 150 && runs.getValue(68) > 150)
-        assertTrue("$runs", runs.getValue(0) < 30 && runs.getValue(100) < 30)
-        // and nowhere else: at 68 % there is no such line where it was at 35 %
-        assertTrue(streak(twoThirds, camera, 128f, 128f, scene.heightOfLayer(total * 35 / 100, total)) < 30)
+        println("$name, pixels in the light of the layer in work around the heights of 35 % and 68 %: $lights")
+        assertTrue("$lights", lights.getValue(35)[0] > lights.getValue(100)[0] + 250 && lights.getValue(68)[1] > lights.getValue(100)[1] + 250)
+        // (at 68 % there is no such light where it was at 35 %, and at 35 % none where it will be at 68 %)
+        assertTrue("$lights", lights.getValue(68)[0] <= lights.getValue(100)[0] + 20 && lights.getValue(35)[1] <= 20)
+        assertEquals("$lights", listOf(0, 0), lights.getValue(0))
+        // It glows on the figure: no light lies across the picture beside it.
+        val plate = plateAlone(scene, camera)
+        val beside = pictures.toSortedMap().map { (percent, picture) -> percent to JobPictures.lightOffTheModel(picture, all, plate) }.toMap()
+        println("$name, glaring pixels beside the figure: $beside")
+        assertTrue("$beside", beside.values.all { it == 0 })
         return pictures
     }
 
@@ -265,11 +261,18 @@ class JobPictureTest {
         assertTrue(across.first()[1] > across.first()[0] + 60)
         assertTrue(across.last()[0] - across.last()[1] > across.first()[0] - across.first()[1] + 40)
 
-        // and the line of light at the layer in work
-        assertTrue(streak(pictures.getValue(35), camera, 128f, 128f, 90f * 0.35f) > 150)
-        assertTrue(streak(pictures.getValue(68), camera, 128f, 128f, 90f * 0.68f) > 150)
-        assertTrue(streak(pictures.getValue(100), camera, 128f, 128f, 45f) < 30)
-        assertTrue(streak(pictures.getValue(0), camera, 128f, 128f, 45f) < 30)
+        // The layer in work is the brightest of the lines: on the vase itself, and neither before the print nor after it.
+        val newest = { r: Int, g: Int, b: Int -> r > 165 && g > 210 && b > 225 }
+        fun newestAt(percent: Int, z: Float): Int {
+            val p = camera.pixel(128f, 128f, z, width, height)
+            return pictures.getValue(percent).around(p[0], p[1], width, 50).count(condition = newest)
+        }
+        val lights = listOf(newestAt(35, 90f * 0.35f), newestAt(68, 90f * 0.68f), newestAt(68, 90f * 0.35f), newestAt(100, 45f), newestAt(0, 45f))
+        val beside = listOf(0, 35, 68).map { JobPictures.lightOffTheModel(pictures.getValue(it), pictures.getValue(100), plate) }
+        println("tool paths, pixels of the newest layer at 35 % and 68 %, at 68 % where it was at 35 %, when done and before: $lights; glaring pixels beside the vase: $beside")
+        assertTrue("$lights", lights[0] > 150 && lights[1] > 150)
+        assertTrue("$lights", lights[2] < 30 && lights[3] < 30 && lights[4] < 30)
+        assertEquals(listOf(0, 0, 0), beside)
     }
 
     @Test
@@ -377,10 +380,15 @@ class JobPictureTest {
         println("the cut surface of the cube: ${cutSurface.toList()}, in the colours of the app: ${cutInAppColours.toList()}")
         // (warmer by far: red gains on blue)
         assertTrue("${cutSurface.toList()} against ${cutInAppColours.toList()}", (cutSurface[0] - cutSurface[2]) - (cutInAppColours[0] - cutInAppColours[2]) > 60)
-        // both figures are cut at the same height, with a line of light each
-        assertTrue(streak(half, camera, 70f, 150f, 30f) > 100)
         // all three are solid when the job is done
         val done = GlRig.keep(draw(geometry, JobProgress.DONE), "hero-several-done")
+        // both figures are cut at the same height, each with the light of the layer in work around it and none beside it
+        val lights = listOf(70f to 150f, 200f to 150f).map { (x, y) ->
+            layerLight(half, camera, x, y, 30f, rows = 50, columns = 110) - layerLight(done, camera, x, y, 30f, rows = 50, columns = 110)
+        }
+        println("the light of the layer in work around the two figures: $lights")
+        assertTrue("$lights", lights.all { it > 100 })
+        assertEquals(0, JobPictures.lightOffTheModel(half, done, plateAlone(scene, camera)))
         for ((x, y) in listOf(70f to 150f, 200f to 150f)) assertEquals(1f, patch(done, camera, x, y, 60f, 14, 8).share(solid), 0f)
 
         // The mirrored copy must look like a body, not like the inside of one: the same body with its corners
@@ -411,9 +419,13 @@ class JobPictureTest {
             assertEquals(0, picture.count(0f, 0f, 0.03f, 1f, solid))
             assertEquals(0, picture.count(0.97f, 0f, 1f, 1f, solid))
             for ((x, y) in listOf(0 to 0, w - 1 to 0, 0 to h - 1, w - 1 to h - 1)) assertEquals(Palette.BACKGROUND, picture[x, y])
-            // the cut and its line of light are where the camera says the layer is
-            assertTrue("$name: ${streak(picture, cameraFor(geometry, w, h), 128f, 128f, scene.heightOfLayer(total * 68 / 100, total))}",
-                streak(picture, cameraFor(geometry, w, h), 128f, 128f, scene.heightOfLayer(total * 68 / 100, total)) > w / 12)
+            // the cut and the light of the layer in work are where the camera says the layer is, and no light lies beside the figure
+            val camera = cameraFor(geometry, w, h)
+            val done = draw(geometry, JobProgress.DONE, w, h)
+            val level = scene.heightOfLayer(total * 68 / 100, total)
+            val light = layerLight(picture, camera, 128f, 128f, level, rows = h / 14) - layerLight(done, camera, 128f, 128f, level, rows = h / 14)
+            assertTrue("$name: $light", light > w / 12)
+            assertEquals(name, 0, JobPictures.lightOffTheModel(picture, done, plateAlone(scene, camera, w, h)))
         }
     }
 
@@ -466,7 +478,7 @@ class JobPictureTest {
         GlRig.keep(picture, "hero-million-068")
         assertEquals(1f, patch(picture, camera, 128f, 128f, geometry.top * 0.2f).share(solid), 0f)
         assertEquals(1f, patch(picture, camera, 128f, 128f, geometry.top * 0.55f).share(solid), 0f)
-        assertTrue(streak(picture, camera, 128f, 128f, scene.heightOfLayer(total * 68 / 100, total)) > 150)
+        assertTrue(layerLight(picture, camera, 128f, 128f, scene.heightOfLayer(total * 68 / 100, total)) > 150)
         // the lines of light above are few, though the body has two million edges
         val wire = geometry.parts.single().wire.size / MeshEdges.STRIDE
         assertTrue("$wire lines", wire in 200..MeshEdges.WIRE_LINES)

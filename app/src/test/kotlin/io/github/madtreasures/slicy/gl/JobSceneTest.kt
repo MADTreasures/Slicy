@@ -142,6 +142,32 @@ class JobSceneTest {
     }
 
     @Test
+    fun theLayerInWorkBeginsWhereTheOneBelowItEnds() {
+        val scene = JobScene(layerHeights = layers(10))
+        // the first layer stands on the plate
+        assertEquals(0f, scene.layerStart(0.2f, 0.2f), 0f)
+        assertEquals(0.2f, scene.layerStart(0.4f, 0.2f), 0.0001f)
+        assertEquals(1.8f, scene.layerStart(2.0f, 0.2f), 0.0001f)
+        // on the way from one layer to the next, the layer that the height is in
+        assertEquals(0.2f, scene.layerStart(0.3f, 0.2f), 0.0001f)
+        assertEquals(0f, scene.layerStart(0.1f, 0.2f), 0f)
+        assertEquals(0f, scene.layerStart(0f, 0.2f), 0f)
+        // above the last layer, and a first layer that is thicker than the others
+        assertEquals(2.0f, scene.layerStart(5f, 0.2f), 0.0001f)
+        val thick = JobScene(layerHeights = floatArrayOf(0.3f, 0.5f, 0.7f))
+        assertEquals(0f, thick.layerStart(0.3f, 0.2f), 0f)
+        assertEquals(0.3f, thick.layerStart(0.5f, 0.2f), 0.0001f)
+        // the layers of the tool paths count as well
+        assertEquals(0.6f, JobScene(toolpaths = paths(0.3f, 0.6f, 0.9f)).layerStart(0.9f, 0.2f), 0.0001f)
+        // without layers a usual one is taken; numbers that are none or out of order do not mislead
+        assertEquals(4.8f, JobScene().layerStart(5f, 0.2f), 0.0001f)
+        assertEquals(0f, JobScene().layerStart(0.1f, 0.2f), 0f)
+        assertEquals(0f, JobScene().layerStart(5f, 0f), 0f)
+        assertEquals(0.2f, JobScene(layerHeights = floatArrayOf(0.2f, Float.NaN, 0.6f)).layerStart(0.6f, 0.2f), 0.0001f)
+        assertEquals(0.4f, JobScene(layerHeights = floatArrayOf(0.4f, 0.2f, 0.6f, Float.POSITIVE_INFINITY, -1f)).layerStart(0.6f, 0.2f), 0.0001f)
+    }
+
+    @Test
     fun theProgressOfAJobBecomesAHeight() {
         val scene = JobScene(layerHeights = layers(100))
         assertEquals(Pair(0f, false), JobProgress.NONE.resolve(scene))

@@ -95,6 +95,44 @@ object TestModels {
         intArrayOf(0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7),
     )
 
+    /**
+     * A flat body: an outline on the plate (x and y of every corner in turn, counterclockwise
+     * seen from above, no holes) pulled up to a height.
+     */
+    fun extruded(outline: FloatArray, height: Float): Shape {
+        val n = outline.size / 2
+        val positions = FloatArray(n * 6)
+        for (i in 0 until n) {
+            for (level in 0..1) {
+                positions[(level * n + i) * 3] = outline[i * 2]
+                positions[(level * n + i) * 3 + 1] = outline[i * 2 + 1]
+                positions[(level * n + i) * 3 + 2] = level * height
+            }
+        }
+        fun turn(a: Int, b: Int, c: Int): Float =
+            (outline[b * 2] - outline[a * 2]) * (outline[c * 2 + 1] - outline[a * 2 + 1]) - (outline[b * 2 + 1] - outline[a * 2 + 1]) * (outline[c * 2] - outline[a * 2])
+        val indices = ArrayList<Int>()
+        // the bottom looks down, the top up: corners are cut off the outline one after the other
+        val left = ArrayList((0 until n).toList())
+        fun cut(a: Int, b: Int, c: Int) = indices.addAll(listOf(a, c, b, n + a, n + b, n + c))
+        while (left.size > 3) {
+            val k = left.indices.first { k ->
+                val a = left[(k + left.size - 1) % left.size]
+                val b = left[k]
+                val c = left[(k + 1) % left.size]
+                turn(a, b, c) > 0f && left.none { it != a && it != b && it != c && turn(a, b, it) > 0f && turn(b, c, it) > 0f && turn(c, a, it) > 0f }
+            }
+            cut(left[(k + left.size - 1) % left.size], left[k], left[(k + 1) % left.size])
+            left.removeAt(k)
+        }
+        cut(left[0], left[1], left[2])
+        for (i in 0 until n) {
+            val j = (i + 1) % n
+            indices.addAll(listOf(i, j, n + j, i, n + j, n + i))
+        }
+        return Shape(positions, indices.toIntArray())
+    }
+
     /** A matrix that turns around the vertical axis (degrees, counterclockwise seen from above), then moves. */
     fun placed(x: Float, y: Float, turn: Float = 0f, scale: Float = 1f): FloatArray {
         val c = cos(Math.toRadians(turn.toDouble())).toFloat() * scale

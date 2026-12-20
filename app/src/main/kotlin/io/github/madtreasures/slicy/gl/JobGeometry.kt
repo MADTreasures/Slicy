@@ -2,94 +2,14 @@ package io.github.madtreasures.slicy.gl
 
 import io.github.madtreasures.slicy.engine.ToolpathData
 import java.util.WeakHashMap
-import kotlin.math.PI
-import kotlin.math.atan2
-import kotlin.math.ceil
-import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * How far a body reaches at every height, in 16 directions around the vertical axis: from this
- * the view knows where the light of the layer in work begins and ends, whatever side the body
- * is seen from. Heights are gathered in [BANDS] steps from the plate to the top.
- */
-internal class Widths(val top: Float) {
-    private val reach = FloatArray(BANDS * DIRECTIONS) { Float.NEGATIVE_INFINITY }
-    private val sumX = DoubleArray(BANDS)
-    private val sumY = DoubleArray(BANDS)
-    private val count = IntArray(BANDS)
-    private val step = if (top > 0f) top / BANDS else 1f
-
-    /** The bands whose middle height lies between the two heights: first and last index (first > last: none). */
-    fun bands(low: Float, high: Float, into: IntArray) {
-        into[0] = max(ceil(low / step - 0.5f).toInt(), 0)
-        into[1] = min(floor(high / step - 0.5f).toInt(), BANDS - 1)
-    }
-
-    fun middleOf(band: Int): Float = (band + 0.5f) * step
-
-    fun bandOf(height: Float): Int = floor(height / step).toInt().coerceIn(0, BANDS - 1)
-
-    /** A point of the body's surface at the height of a band. */
-    fun add(band: Int, x: Float, y: Float) {
-        sumX[band] += x.toDouble()
-        sumY[band] += y.toDouble()
-        count[band]++
-        val at = band * DIRECTIONS
-        for (k in 0 until DIRECTIONS) {
-            val along = x * COS[k] + y * SIN[k]
-            if (along > reach[at + k]) reach[at + k] = along
-        }
-    }
-
-    /**
-     * The body at a height, seen along a horizontal direction (dx, dy) of length 1: into [into]
-     * go the middle of the body there (x, y), the greatest distance from the plate's origin
-     * that it reaches along the direction, and the greatest against it. False where the body
-     * has nothing at this height.
-     */
-    fun at(height: Float, dx: Float, dy: Float, into: FloatArray): Boolean {
-        if (top <= 0f) return false
-        val place = (height / step - 0.5f).coerceIn(0f, BANDS - 1f)
-        var first = floor(place).toInt().coerceIn(0, BANDS - 1)
-        var second = min(first + 1, BANDS - 1)
-        var part = place - first
-        if (count[first] == 0 && count[second] == 0) return false
-        if (count[first] == 0) first = second
-        if (count[second] == 0) second = first
-        if (first == second) part = 0f
-        var turn = atan2(dy, dx) / (2f * PI.toFloat()) * DIRECTIONS
-        if (turn < 0f) turn += DIRECTIONS
-        val k = floor(turn).toInt() % DIRECTIONS
-        val between = turn - floor(turn)
-        fun reachAt(band: Int, direction: Int): Float {
-            val a = reach[band * DIRECTIONS + direction % DIRECTIONS]
-            val b = reach[band * DIRECTIONS + (direction + 1) % DIRECTIONS]
-            return a + (b - a) * between
-        }
-        into[0] = ((sumX[first] / count[first]) * (1f - part) + (sumX[second] / count[second]) * part).toFloat()
-        into[1] = ((sumY[first] / count[first]) * (1f - part) + (sumY[second] / count[second]) * part).toFloat()
-        into[2] = reachAt(first, k) * (1f - part) + reachAt(second, k) * part
-        into[3] = reachAt(first, k + DIRECTIONS / 2) * (1f - part) + reachAt(second, k + DIRECTIONS / 2) * part
-        return true
-    }
-
-    companion object {
-        const val BANDS = 64
-        const val DIRECTIONS = 16
-        private val COS = FloatArray(DIRECTIONS) { cos(it * 2.0 * PI / DIRECTIONS).toFloat() }
-        private val SIN = FloatArray(DIRECTIONS) { sin(it * 2.0 * PI / DIRECTIONS).toFloat() }
-    }
-}
-
-/**
- * What has to be worked out before a job can be drawn: the edges of its bodies, where they
- * stand, and how wide they are at every height. For meshes of a million triangles that takes a
- * moment, so it is done once per scene and away from the GL thread.
+ * What has to be worked out before a job can be drawn: the edges of its bodies and where they
+ * stand. For meshes of a million triangles that takes a moment, so it is done once per scene and
+ * away from the GL thread.
  */
 internal class JobGeometry private constructor(val scene: JobScene, made: Made) {
     /**
@@ -113,7 +33,6 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
         /** its lowest and highest point on the plate (mm) */
         val bottom: Float,
         val summit: Float,
-        val widths: Widths,
     )
 
     /** The bodies that can be drawn. */
@@ -121,7 +40,6 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
 
     /** The tool paths, if they are what the view shows: a job without bodies. */
     val paths: ToolpathData? = made.paths
-    val pathWidths: Widths? = made.pathWidths
 
     /** The frame around the printed objects (mm, on the plate). An empty job frames the plate. */
     val low: FloatArray = made.low
@@ -140,9 +58,9 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
      * layers, in which other kinds of line are hidden or the screen around has another colour.
      * Nothing has to be worked out for it.
      */
-    fun restyled(look: JobScene): JobGeometry = JobGeometry(look, Made(parts, paths, pathWidths, low, high))
+    fun restyled(look: JobScene): JobGeometry = JobGeometry(look, Made(parts, paths, low, high))
 
-    private class Made(val parts: List<Part>, val paths: ToolpathData?, val pathWidths: Widths?, val low: FloatArray, val high: FloatArray)
+    private class Made(val parts: List<Part>, val paths: ToolpathData?, val low: FloatArray, val high: FloatArray)
 
     /** What is worked out of a mesh alone, whatever scene it is in. */
     private class Own(val wire: FloatArray, val volume: Double)
@@ -204,16 +122,14 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
                         summit = max(summit, world[i * 3 + 2])
                     }
                     val inverted = (!mesh.outward && own.volume < 0.0) != Mat4.mirrors(mesh.matrix)
-                    made.add(Part(mesh, own.wire, lengthOf(own.wire, mesh.matrix), inverted, footprint, bottom, summit, widthsOf(world, mesh.indices, top)))
+                    made.add(Part(mesh, own.wire, lengthOf(own.wire, mesh.matrix), inverted, footprint, bottom, summit))
                 }
             }
 
             var paths: ToolpathData? = null
-            var pathWidths: Widths? = null
             val lines = scene.toolpaths
             if (shapes && made.isEmpty() && lines != null && lines.vertexCount > 0 && lines.layerCount > 0) {
                 paths = lines
-                val widths = Widths(top)
                 val p = lines.positions
                 // A purge line on the edge of a large bed can make a small part barely visible.
                 // Frame the model and its supports. Keep every line for viewing when zoomed out.
@@ -238,13 +154,11 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
                             objectHigh[axis] = max(objectHigh[axis], value)
                         }
                     }
-                    if (top > 0f) widths.add(widths.bandOf(z), x, y)
                 }
                 if (objectLow[0] < objectHigh[0] && objectLow[1] < objectHigh[1]) {
                     objectLow.copyInto(boxLow)
                     objectHigh.copyInto(boxHigh)
                 }
-                pathWidths = widths
             }
 
             if (boxLow[0] > boxHigh[0] || (0 until 3).any { boxLow[it].isNaN() || boxHigh[it].isNaN() || boxLow[it].isInfinite() || boxHigh[it].isInfinite() }) {
@@ -260,7 +174,7 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
             // what is printed stands on the plate, and the finished print may be taller than what is known of it
             boxLow[2] = min(boxLow[2], 0f)
             boxHigh[2] = max(boxHigh[2], top)
-            return Made(made, paths, pathWidths, boxLow, boxHigh)
+            return Made(made, paths, boxLow, boxHigh)
         }
 
         /** A mesh whose triangles name corners that do not exist cannot be handed to OpenGL. */
@@ -330,39 +244,6 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
                 out[i * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]
             }
             return out
-        }
-
-        /** Cuts the body at the height of every band and notes where its surface is met. */
-        private fun widthsOf(world: FloatArray, indices: IntArray, top: Float): Widths {
-            val widths = Widths(top)
-            if (top <= 0f) return widths
-            val bands = IntArray(2)
-            var i = 0
-            while (i + 2 < indices.size) {
-                val a = indices[i] * 3
-                val b = indices[i + 1] * 3
-                val c = indices[i + 2] * 3
-                i += 3
-                val za = world[a + 2]
-                val zb = world[b + 2]
-                val zc = world[c + 2]
-                widths.bands(min(za, min(zb, zc)), max(za, max(zb, zc)), bands)
-                for (band in bands[0]..bands[1]) {
-                    val height = widths.middleOf(band)
-                    cut(world, a, b, height, widths, band)
-                    cut(world, b, c, height, widths, band)
-                    cut(world, c, a, height, widths, band)
-                }
-            }
-            return widths
-        }
-
-        private fun cut(world: FloatArray, p: Int, q: Int, height: Float, widths: Widths, band: Int) {
-            val zp = world[p + 2]
-            val zq = world[q + 2]
-            if (zp == zq || (zp - height) * (zq - height) > 0f) return
-            val t = (height - zp) / (zq - zp)
-            widths.add(band, world[p] + (world[q] - world[p]) * t, world[p + 1] + (world[q + 1] - world[p + 1]) * t)
         }
     }
 }

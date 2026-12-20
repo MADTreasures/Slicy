@@ -4,7 +4,6 @@ import io.github.madtreasures.slicy.engine.ToolpathData
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -121,54 +120,10 @@ class JobGeometryTest {
     }
 
     @Test
-    fun theWidthOfABodyIsKnownAtEveryHeight() {
-        val geometry = JobGeometry(JobScene(meshes = listOf(JobMesh(cube.positions, cube.indices, TestModels.placed(100f, 50f)))))
-        val widths = geometry.parts.single().widths
-        val place = FloatArray(4)
-        for (height in floatArrayOf(0.5f, 10f, 19.5f)) {
-            // along x: the middle of the cube, and how far it reaches to the right and to the left
-            assertTrue(widths.at(height, 1f, 0f, place))
-            assertEquals(110f, place[0], 0.01f)
-            assertEquals(60f, place[1], 0.01f)
-            assertEquals(120f, place[2], 0.01f)
-            assertEquals(-100f, place[3], 0.01f)
-            // along y
-            assertTrue(widths.at(height, 0f, 1f, place))
-            assertEquals(70f, place[2], 0.01f)
-            assertEquals(-50f, place[3], 0.01f)
-            // against x
-            assertTrue(widths.at(height, -1f, 0f, place))
-            assertEquals(-100f, place[2], 0.01f)
-            assertEquals(120f, place[3], 0.01f)
-        }
-        // a job of no height has no widths
-        assertFalse(Widths(0f).at(1f, 1f, 0f, place))
-        // and where a body has nothing, nothing is told
-        assertFalse(Widths(20f).at(5f, 1f, 0f, place))
-    }
-
-    @Test
-    fun aBodyThatNarrowsIsNarrowerFurtherUp() {
-        // the figure: wide at the head, pointed at the ears
-        val fox = TestModels.fox(4, faceted = false)
-        val geometry = JobGeometry(JobScene(meshes = listOf(JobMesh(fox.positions, fox.indices))))
-        val widths = geometry.parts.single().widths
-        val place = FloatArray(4)
-        fun width(height: Float): Float {
-            assertTrue(widths.at(height, 1f, 0f, place))
-            return place[2] + place[3]
-        }
-        assertTrue("head ${width(60f)}", width(60f) in 45f..75f)
-        assertTrue("ears ${width(108f)}", width(108f) in 20f..60f)
-        assertTrue(width(60f) > width(108f))
-    }
-
-    @Test
     fun aJobOfToolPathsAloneShowsThem() {
         val paths = TestModels.vasePaths(128f, 128f, height = 30f, radius = 20f)
         val geometry = JobGeometry(JobScene(toolpaths = paths))
         assertSame(paths, geometry.paths)
-        assertNotNull(geometry.pathWidths)
         assertTrue(geometry.parts.isEmpty())
         assertFalse(geometry.isEmpty)
         assertEquals(30f, geometry.top, 0.001f)
@@ -176,15 +131,10 @@ class JobGeometryTest {
         assertEquals(0f, geometry.low[2], 0f)
         assertEquals(30f, geometry.high[2], 0.001f)
         assertTrue(geometry.low[0] in 90f..110f && geometry.high[0] in 146f..166f)
-        val place = FloatArray(4)
-        assertTrue(geometry.pathWidths!!.at(15f, 1f, 0f, place))
-        assertEquals(128f, place[0], 2f)
-        assertTrue(place[2] in 138f..160f)
 
         // with bodies the bodies are shown, and the paths are left out
         val both = JobGeometry(JobScene(meshes = listOf(JobMesh(cube.positions, cube.indices)), toolpaths = paths))
         assertNull(both.paths)
-        assertNull(both.pathWidths)
         assertEquals(1, both.parts.size)
     }
 

@@ -7,16 +7,20 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
  * Draws a print job on its plate: what is printed of it as a solid body with its layers, what is
- * to come as lines of light, and a glow where the printer works. All methods except the setters
- * of the volatile properties run on the GL thread.
+ * to come as wires of light that everything behind is seen through, and the layer in work glowing
+ * on the body itself. All methods except the setters of the volatile properties run on the GL
+ * thread.
  */
 internal class JobRenderer : GLSurfaceView.Renderer {
     /** What is shown (see [JobGeometry]: worked out from a [JobScene] away from the GL thread). */
@@ -69,7 +73,6 @@ internal class JobRenderer : GLSurfaceView.Renderer {
     private var stage: Stage? = null
     private var jobProgram: Program? = null
     private var pathProgram: Program? = null
-    private var streakProgram: Program? = null
     private var widestLine = 1f
 
     private var synced: JobGeometry? = null
@@ -83,14 +86,12 @@ internal class JobRenderer : GLSurfaceView.Renderer {
     private var shownLine = 0f
     private var moving = false
     private var lastFrame = 0L
-    private val place = FloatArray(4)
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         // A new context: whatever was uploaded before is gone.
         stage = null
         jobProgram = null
         pathProgram = null
-        streakProgram = null
         synced = null
         uploaded = ArrayList()
         ofPart = arrayOfNulls(0)
@@ -99,7 +100,6 @@ internal class JobRenderer : GLSurfaceView.Renderer {
             val stage = Stage()
             jobProgram = Program(Shaders.BODY_VERTEX, Shaders.JOB_FRAGMENT)
             pathProgram = Program(Shaders.JOB_PATH_VERTEX, Shaders.JOB_PATH_FRAGMENT)
-            streakProgram = Program(Shaders.LIGHT_VERTEX, Shaders.STREAK_FRAGMENT)
             val range = FloatArray(2)
             GLES30.glGetFloatv(GLES30.GL_ALIASED_LINE_WIDTH_RANGE, range, 0)
             widestLine = range[1].coerceAtLeast(1f)
@@ -251,31 +251,39 @@ internal class JobRenderer : GLSurfaceView.Renderer {
         GLES30.glDepthMask(true)
         Gl.blendOff()
 
-        if (geometry.parts.isNotEmpty()) drawBodies(stage, geometry, camera, cut, somethingPrinted, somethingToCome)
+        if (geometry.parts.isNotEmpty()) {
+            // the layer in work: from where the layer below it ends up to the height
+            val from = scene.layerStart(level, geometry.layerStep)
+            drawBodies(stage, geometry, camera, from, cut, somethingPrinted, somethingToCome)
+        }
         if (geometry.paths != null) drawPaths(stage, geometry, camera, cut, somethingPrinted, somethingToCome)
-        if (shownLine > 0.01f && somethingPrinted) drawStreaks(stage, geometry, camera, level)
         stage.fade(scene.background, 0.16f, 0.12f)
     }
 
-    private fun drawBodies(stage: Stage, geometry: JobGeometry, camera: Camera, cut: Float, somethingPrinted: Boolean, somethingToCome: Boolean) {
+    private fun drawBodies(
+        stage: Stage, geometry: JobGeometry, camera: Camera, from: Float, cut: Float, somethingPrinted: Boolean, somethingToCome: Boolean,
+    ) {
         val program = jobProgram ?: return
         val parts = geometry.parts
         program.use()
         program.set("u_up", stage.up[0], stage.up[1], stage.up[2])
-        program.set("u_eye", stage.eye[0], stage.eye[1], stage.eye[2])
         program.set("u_viewport", stage.width.toFloat(), stage.height.toFloat())
         program.set("u_scale", stage.scale)
         program.set("u_progress", cut)
+        program.set("u_from", from)
         program.set("u_line", shownLine)
         program.set("u_layer", layerLines(geometry, camera))
+        val wires = wireSpacing(height, camera.distance, density)
+        program.set("u_mesh", wires[0], wires[1])
         val across = across(stage, geometry)
         program.set("u_across", across[0], across[1], across[2], across[3])
         for (pass in 0..1) {
             if (pass == 0 && !somethingPrinted) continue
             if (pass == 1 && !somethingToCome) continue
             if (pass == 1) {
-                // what is to come is a body of light: it hides nothing
-                Gl.blendLight()
+                // What is to come hides nothing. Its wires lie over what is behind them rather than adding their light
+                // to it: so they are seen in front of white filament as well.
+                Gl.blendOver()
                 GLES30.glDepthMask(false)
             }
             program.set("u_part", pass)
@@ -295,7 +303,7 @@ internal class JobRenderer : GLSurfaceView.Renderer {
         }
         GLES30.glFrontFace(GLES30.GL_CCW)
         if (somethingToCome) {
-            // still light, still hiding nothing: the edges of what is to come
+            // still hiding nothing: the edges of what is to come
             val right = Palette.mix(Palette.CYAN, Palette.BLUE, 0.7f)
             for ((i, part) in parts.withIndex()) {
                 val wire = ofPart.getOrNull(i)?.wire ?: continue
@@ -389,42 +397,6 @@ internal class JobRenderer : GLSurfaceView.Renderer {
         }
     }
 
-    /** A streak of light across every body at the height where the printer works. */
-    private fun drawStreaks(stage: Stage, geometry: JobGeometry, camera: Camera, level: Float) {
-        val program = streakProgram ?: return
-        val right = camera.right()
-        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-        Gl.blendLight()
-        program.use()
-        val tall = STREAK_DP * stage.scale
-        program.set("u_height", 2f * tall)
-        program.set("u_core", max(1.1f * stage.scale, 1f))
-        program.rgba("u_color", Palette.mix(Palette.CYAN, 0xFFFFFFFF.toInt(), 0.35f), 0.95f * shownLine)
-        fun streak(widths: Widths) {
-            if (!widths.at(level, right[0], right[1], place)) return
-            val along = place[0] * right[0] + place[1] * right[1]
-            // the two ends of the body at this height, as far as the viewer is concerned
-            val far = place[2] - along
-            val near = -place[3] - along
-            val a = stage.project(place[0] + right[0] * near, place[1] + right[1] * near, level)
-            val b = stage.project(place[0] + right[0] * far, place[1] + right[1] * far, level)
-            if (a[2] <= 0f || b[2] <= 0f) return
-            val half = abs(b[0] - a[0]) / 2f
-            if (half <= 0f) return
-            // beyond the body on both sides: less for a body that is small in the picture
-            val beyond = min(STREAK_BEYOND_DP * stage.scale, 0.5f * half * stage.width / 2f).coerceAtLeast(3f * stage.scale)
-            program.set(
-                "u_rect", (a[0] + b[0]) / 2f, (a[1] + b[1]) / 2f,
-                half * 1.1f + 2f * beyond / stage.width, 2f * tall / stage.height,
-            )
-            stage.quad.draw()
-        }
-        for (part in geometry.parts) streak(part.widths)
-        geometry.pathWidths?.let { streak(it) }
-        Gl.blendOff()
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-    }
-
     companion object {
         /** A job of which nothing is known: the plate alone. */
         val NOTHING = JobGeometry(JobScene())
@@ -463,9 +435,24 @@ internal class JobRenderer : GLSurfaceView.Renderer {
         private fun pixelsPerMm(pictureHeight: Int, distance: Float): Float =
             pictureHeight / (2f * distance * tan(Math.toRadians(Camera.FOV_Y.toDouble()) / 2).toFloat())
 
-        /** half the height of the light of the layer in work, and how far it reaches beyond the body */
-        private const val STREAK_DP = 10f
-        private const val STREAK_BEYOND_DP = 44f
+        /** the least distance of two wires of what is to come (dp), and the limits of that distance on the plate (mm) */
+        private const val WIRE_DP = 11f
+        private const val FINEST_WIRES_MM = 0.25f
+        private const val COARSEST_WIRES_MM = 256f
+
+        /**
+         * How far apart the wires around what is to come are (mm), and how bright the wires between
+         * every second one are (0..1), in a picture of this height seen from this distance. The
+         * distance doubles from step to step, so that a wire stays where it is while the view
+         * comes closer: new wires grow brighter between the old ones.
+         */
+        internal fun wireSpacing(pictureHeight: Int, distance: Float, density: Float): FloatArray {
+            val wanted = WIRE_DP * density / pixelsPerMm(pictureHeight, distance)
+            if (!(wanted > 0f) || !wanted.isFinite()) return floatArrayOf(8f, 1f)
+            val mm = wanted.coerceIn(FINEST_WIRES_MM, COARSEST_WIRES_MM)
+            val step = 2.0.pow(floor(log2(mm.toDouble()))).toFloat()
+            return floatArrayOf(step, (2f - mm / step).coerceIn(0f, 1f))
+        }
 
         /** from where the light falls onto the lines of a job, as the viewer sees it: as onto the bodies (see the shader) */
         private val LIGHT = floatArrayOf(-0.50f, 0.58f, 0.64f)
