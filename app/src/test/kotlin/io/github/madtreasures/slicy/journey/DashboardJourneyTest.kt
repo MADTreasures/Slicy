@@ -11,6 +11,7 @@ import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.gl.GlPicture
 import io.github.madtreasures.slicy.gl.GlRig
 import io.github.madtreasures.slicy.gl.GlViews
+import io.github.madtreasures.slicy.gl.JobPictures
 import io.github.madtreasures.slicy.gl.JobRenderer
 import io.github.madtreasures.slicy.gl.JobView
 import io.github.madtreasures.slicy.gl.RigGles20
@@ -177,7 +178,8 @@ class DashboardJourneyTest : ConnectedModelJourney() {
         }
     }
 
-    private data class Cube(val low: GlPicture, val high: GlPicture, val glare: Int)
+    /** [glare]: pixels in the light of the layer in work, in all of the picture; [onTheWall]: those on the front wall at half its height. */
+    private data class Cube(val low: GlPicture, val high: GlPicture, val glare: Int, val onTheWall: Int)
 
     private fun cube(name: String, view: JobView): Cube {
         picture(name)
@@ -189,7 +191,7 @@ class DashboardJourneyTest : ConnectedModelJourney() {
             val p = view.shownCamera.pixel(x, box.low[1], z, frame.width, frame.height)
             return frame.around(p[0], p[1], 10, 8)
         }
-        return Cube(wall(4f), wall(16f), frame.count { r, g, b -> r > 170 && g > 225 && b > 225 })
+        return Cube(wall(4f), wall(16f), frame.count(condition = JobPictures.layerLight), wall(10f).count(condition = JobPictures.layerLight))
     }
 
     private fun compare(before: Cube, halfway: Cube, finished: Cube) {
@@ -197,10 +199,13 @@ class DashboardJourneyTest : ConnectedModelJourney() {
         val bottom = before.low.difference(halfway.low) to halfway.low.difference(finished.low, tolerance = 20)
         val top = before.high.difference(halfway.high, tolerance = 20) to halfway.high.difference(finished.high)
         val light = listOf(before.glare, halfway.glare, finished.glare)
-        println("Dashboard, fraction of changed pixels 0–50 and 50–100%: bottom $bottom, top $top, bright pixels $light")
+        val onTheWall = listOf(before.onTheWall, halfway.onTheWall, finished.onTheWall)
+        println("Dashboard, fraction of changed pixels 0–50 and 50–100%: bottom $bottom, top $top, bright pixels $light, of them on the wall at the layer in work $onTheWall")
         assertTrue("the base is printed first: $bottom", bottom.first > 0.8f && bottom.second < 0.1f)
         assertTrue("the top is printed last: $top", top.first < 0.1f && top.second > 0.8f)
         assertTrue("the active layer glows: $light", halfway.glare > maxOf(before.glare, finished.glare) + 100)
+        // the light lies on the cube itself, at the height of the layer in work, and only while that layer is printed
+        assertTrue("the light of the active layer is on the wall: $onTheWall", halfway.onTheWall > 20 && before.onTheWall == 0 && finished.onTheWall == 0)
     }
 
     private fun turn(view: JobView) {
