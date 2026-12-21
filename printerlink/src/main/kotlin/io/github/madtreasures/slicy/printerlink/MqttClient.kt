@@ -46,6 +46,9 @@ class MqttClient(
     private var output: OutputStream? = null
     private val writeLock = Any()
     private val nextPacketId = AtomicInteger(1)
+
+    // What is waited for, by packet id. An acknowledgement takes its entry away and ends the
+    // wait; the end of the connection only ends the wait.
     private val pendingAcks = ConcurrentHashMap<Int, CountDownLatch>()
     private val failedSubscriptions = ConcurrentHashMap.newKeySet<Int>()
 
@@ -135,7 +138,11 @@ class MqttClient(
         }
     }
 
-    /** Subscribes to a topic and waits for the broker's confirmation. */
+    /**
+     * Subscribes to a topic and waits for the broker's confirmation.
+     * @throws IOException if the broker did not confirm it: it refused, did not answer in time,
+     *         or the connection ended first
+     */
     fun subscribe(topic: String, timeoutMs: Long = 10_000) {
         val id = newPacketId()
         val body = ByteArrayOutputStream()
@@ -148,6 +155,7 @@ class MqttClient(
         try {
             send(packet(0x82, body.toByteArray()))
             if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) throw IOException("The printer did not confirm the subscription")
+            if (pendingAcks.containsKey(id)) throw IOException("The connection ended before the printer confirmed the subscription")
             if (failedSubscriptions.remove(id)) throw IOException("The printer refused the subscription")
         } finally {
             pendingAcks.remove(id)
@@ -158,7 +166,8 @@ class MqttClient(
      * Publishes a message.
      * @param qos 0 or 1
      * @param ackTimeoutMs with QoS 1: how long to wait for the broker's acknowledgement (0 = do not wait)
-     * @return false if an acknowledgement was awaited but did not arrive in time
+     * @return false if an acknowledgement was awaited but did not arrive: not in time, or the
+     *         connection ended first
      */
     fun publish(topic: String, payload: ByteArray, qos: Int = 0, ackTimeoutMs: Long = 0): Boolean {
         require(qos == 0 || qos == 1)
@@ -178,7 +187,8 @@ class MqttClient(
         body.write(payload)
         try {
             send(packet(0x30 or (qos shl 1), body.toByteArray()))
-            return latch?.await(ackTimeoutMs, TimeUnit.MILLISECONDS) ?: true
+            if (latch == null) return true
+            return latch.await(ackTimeoutMs, TimeUnit.MILLISECONDS) && !pendingAcks.containsKey(id)
         } finally {
             if (latch != null) pendingAcks.remove(id)
         }
@@ -211,11 +221,11 @@ class MqttClient(
                 lastReceiveNanos = System.nanoTime()
                 when (header shr 4) {
                     3 -> handlePublish(header, payload)
-                    4 -> if (payload.size >= 2) pendingAcks[packetId(payload, 0)]?.countDown() // PUBACK
+                    4 -> if (payload.size >= 2) pendingAcks.remove(packetId(payload, 0))?.countDown() // PUBACK
                     9 -> if (payload.size >= 3) { // SUBACK
                         val id = packetId(payload, 0)
                         if ((payload[2].toInt() and 0x80) != 0) failedSubscriptions.add(id)
-                        pendingAcks[id]?.countDown()
+                        pendingAcks.remove(id)?.countDown()
                     }
                     else -> {} // PINGRESP and anything else: only proves that the connection is alive
                 }

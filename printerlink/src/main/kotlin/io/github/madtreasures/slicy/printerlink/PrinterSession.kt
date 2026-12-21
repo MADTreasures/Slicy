@@ -411,12 +411,15 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      * Publishes a command object.
      * @return false if there is no connection or the printer's broker did not acknowledge it
      */
-    fun publish(command: JsonObject, qos: Int = 1): Boolean {
-        val mqtt = client ?: return false
+    fun publish(command: JsonObject, qos: Int = 1): Boolean = publishOrNull(command, qos) == true
+
+    /** Like [publish]; null if the command did not go out at all: there is no connection, or sending failed. */
+    private fun publishOrNull(command: JsonObject, qos: Int): Boolean? {
+        val mqtt = client ?: return null
         return try {
             mqtt.publish(requestTopic, command.toString().toByteArray(Charsets.UTF_8), qos, if (qos == 1) 8_000 else 0)
         } catch (e: IOException) {
-            false
+            null
         }
     }
 
@@ -668,7 +671,10 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
             replyMark = replyArrivals
             if (uploaded != null && jobId.isNotEmpty()) startedJobs[jobId] = uploaded
         }
-        if (!publish(command, qos = 1) && client == null) return StartResult.Disconnected
+        // A command that went out is waited for, also when its connection ended before the
+        // broker acknowledged it: the printer may have taken it all the same, and its status
+        // tells once the session has connected again.
+        if (publishOrNull(command, qos = 1) == null && client == null) return StartResult.Disconnected
 
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         synchronized(lock) {

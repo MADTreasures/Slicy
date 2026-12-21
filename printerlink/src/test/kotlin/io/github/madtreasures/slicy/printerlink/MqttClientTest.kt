@@ -3,11 +3,13 @@ package io.github.madtreasures.slicy.printerlink
 import io.github.madtreasures.slicy.printerlink.standin.StandInBroker
 import io.github.madtreasures.slicy.printerlink.standin.StandInIdentity
 import java.io.Closeable
+import java.io.IOException
 import java.net.InetAddress
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
@@ -107,5 +109,41 @@ class MqttClientTest {
         assertFalse("${listener.cause}", listener.ended)
         assertTrue("${listener.messages} reports", listener.messages >= 20)
         assertEquals(0, broker.count(StandInBroker.PINGREQ))
+    }
+
+    @Test
+    fun subscriptionIsNotTakenForConfirmedWhenTheConnectionEndsInstead() {
+        broker.dropOn = setOf(StandInBroker.SUBSCRIBE)
+        val listener = Recorder()
+        val client = client(listener, keepAliveSeconds = 30)
+        val started = System.nanoTime()
+        try {
+            client.subscribe(REPORT, timeoutMs = 8_000)
+            fail("the broker dropped the connection instead of confirming the subscription")
+        } catch (e: IOException) {
+            assertEquals("The connection ended before the printer confirmed the subscription", e.message)
+        }
+        // the end of the connection ended the wait, not the time limit
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000)
+        assertFalse(client.isConnected)
+    }
+
+    @Test
+    fun messageIsNotTakenForAcknowledgedWhenTheConnectionEndsInstead() {
+        val listener = Recorder()
+        val client = client(listener, keepAliveSeconds = 30)
+        client.subscribe(REPORT)
+        val message = """{"print":{"command":"pause"}}""".toByteArray()
+        assertTrue("the broker acknowledges a message", client.publish(REQUEST, message, qos = 1, ackTimeoutMs = 8_000))
+
+        broker.dropOn = setOf(StandInBroker.PUBLISH)
+        val started = System.nanoTime()
+        assertFalse(
+            "the broker dropped the connection instead of acknowledging the message",
+            client.publish(REQUEST, message, qos = 1, ackTimeoutMs = 8_000),
+        )
+        // the end of the connection ended the wait, not the time limit
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000)
+        assertFalse(client.isConnected)
     }
 }

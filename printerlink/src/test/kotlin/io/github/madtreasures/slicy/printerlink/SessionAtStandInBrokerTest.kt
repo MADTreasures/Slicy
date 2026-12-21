@@ -5,6 +5,7 @@ import io.github.madtreasures.slicy.printerlink.standin.StandInIdentity
 import java.io.Closeable
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -142,5 +143,45 @@ class SessionAtStandInBrokerTest {
         val took = (System.nanoTime() - started) / 1_000_000
         assertEquals(StartResult.Refused("x", null), result)
         assertTrue("the answer was seen after $took ms", took < 4_000)
+    }
+
+    @Test
+    fun sessionIsNotOnlineWhileItsSubscriptionIsNotConfirmed() {
+        // The broker takes the login and drops the session when it subscribes to the reports.
+        broker.dropOn = setOf(StandInBroker.SUBSCRIBE)
+        val session = session()
+        val started = System.nanoTime()
+        session.start()
+        waitFor("the second attempt") { broker.connections.get() >= 2 }
+        // The attempts follow each other after 2, 4 and 8 s. A session that takes the dropped
+        // connection for a confirmed subscription reports "online" every time and starts the
+        // waiting times anew: an attempt every 2 s, without end.
+        Thread.sleep(maxOf(0L, 9_000 - (System.nanoTime() - started) / 1_000_000))
+        val states = recorder.states.toList()
+        assertTrue("the session was never online: $states", states.none { it is LinkState.Online })
+        assertTrue("$states", states.any { it is LinkState.Offline && it.retrying })
+        assertTrue("${broker.connections.get()} attempts in 9 s", broker.connections.get() <= 3)
+    }
+
+    @Test
+    fun startCommandIsWaitedForAlthoughItsConnectionEndedBeforeTheBrokerAcknowledgedIt() {
+        val session = session()
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        waitFor("the first requests of the session") { requests("pushall") >= 1 }
+        // The broker takes the start command and drops the connection instead of acknowledging
+        // it. The printer may have taken the command all the same.
+        broker.dropOn = setOf(StandInBroker.PUBLISH)
+        var result: StartResult? = null
+        val starter = thread(isDaemon = true) {
+            result = session.startPrint("7", timeoutMs = 30_000) { sequenceId -> startCommand(sequenceId, "7") }
+        }
+        waitFor("the connection to end") { recorder.states.any { it is LinkState.Offline } }
+        broker.dropOn = emptySet()
+        // It has: its status says so once the session is back.
+        waitFor("the session to come back") { recorder.states.count { it is LinkState.Online } >= 2 }
+        assertEquals(1, broker.publish(REPORT, """{"print":{"command":"push_status","gcode_state":"RUNNING","subtask_id":"7"}}"""))
+        starter.join(10_000)
+        assertEquals(StartResult.Accepted, result)
     }
 }
