@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Format
 import io.github.madtreasures.slicy.core.PrinterSync
@@ -191,8 +193,20 @@ fun JobPicture(entry: JobEntry, modifier: Modifier = Modifier) {
  * day. A job leads to its page.
  */
 @Composable
-fun HistoryScreen(history: HistoryState, onOpen: (Screen) -> Unit, onClear: () -> Unit) {
+fun HistoryScreen(
+    history: HistoryState,
+    onOpen: (Screen) -> Unit,
+    onClear: () -> Unit,
+    clock: () -> Long = System::currentTimeMillis,
+) {
     var menuOpen by remember { mutableStateOf(false) }
+    // "Today" and "Yesterday" are those of the day the list is looked at: a screen that comes back the next morning
+    // works them out again
+    var looks by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        looks++
+        onPauseOrDispose {}
+    }
     var confirmClear by remember { mutableStateOf(false) }
     val locale = locale()
     val today = stringResource(R.string.history_today)
@@ -228,10 +242,10 @@ fun HistoryScreen(history: HistoryState, onOpen: (Screen) -> Unit, onClear: () -
                 if (history.loaded) EmptyState(SlicyIcons.Clock, stringResource(R.string.history_empty), info = stringResource(R.string.history_empty_info))
             }
         } else {
-            val now = remember(history) { System.currentTimeMillis() }
+            val now = remember(history, looks) { clock() }
             val dateFormat = remember(locale) { DateFormat.getDateInstance(DateFormat.FULL, locale) }
             val timeFormat = remember(locale) { DateFormat.getTimeInstance(DateFormat.SHORT, locale) }
-            val days = remember(history, locale, today, yesterday) {
+            val days = remember(history, locale, today, yesterday, now) {
                 byDay(history.jobs, now) { time, day ->
                     when (day) {
                         TODAY -> today
