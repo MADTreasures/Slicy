@@ -10,6 +10,9 @@ import kotlin.math.hypot
 /** Keep the hit and its ring visible above the fingertip at any display density. */
 internal const val PAINT_OFFSET_DP = 32f
 
+/** How long a finger that has hardly moved waits for a second one before its stroke starts. */
+internal const val PAINT_START_MS = 100L
+
 /** The same view and projection as the plate renderer. The engine expects plate coordinates in mm. */
 internal fun Camera.paintRay(x: Float, y: Float, width: Int, height: Int, density: Float): PaintRay {
     val ray = ray(x, y - PAINT_OFFSET_DP * density, width, height)
@@ -20,17 +23,28 @@ internal fun Camera.paintRay(x: Float, y: Float, width: Int, height: Int, densit
 /**
  * A finger starts a stroke only when it moves or lifts. If a second finger arrives first, both
  * move the camera. After a camera gesture all fingers have to lift before another stroke begins.
+ *
+ * The fingers of a pinch seldom land at the same moment, and Android reports the slightest change
+ * of the first one as a move before the second one arrives. So the samples of a new stroke wait
+ * until its finger has moved farther than [slop], has been down for [PAINT_START_MS] or lifts;
+ * then the stroke starts with all of them. A second finger that comes first drops them.
  */
 internal class PaintGesture(
     private val density: Float,
+    private val slop: Float,
     private val emit: (List<PaintRay>, Boolean, Boolean) -> Unit,
 ) {
     private var down: PaintRay? = null
+    private var downX = 0f
+    private var downY = 0f
+    // the samples after [down] of a stroke that has not started yet
+    private val waiting = ArrayList<PaintRay>()
     private var drawing = false
     private var pair: Fingers? = null
 
     fun cancel() {
         down = null
+        waiting.clear()
         pair = null
         if (drawing) {
             drawing = false
@@ -48,6 +62,8 @@ internal class PaintGesture(
             MotionEvent.ACTION_DOWN -> {
                 cancel()
                 down = camera.paintRay(event.x, event.y, width, height, density)
+                downX = event.x
+                downY = event.y
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -85,15 +101,29 @@ internal class PaintGesture(
     private fun samples(event: MotionEvent, camera: Camera, width: Int, height: Int, end: Boolean) {
         val first = down
         if (first == null && !drawing) return
-        val rays = ArrayList<PaintRay>(event.historySize + 2)
-        if (first != null) rays.add(first)
+        val rays = ArrayList<PaintRay>(waiting.size + event.historySize + 2)
+        if (first != null) {
+            rays.add(first)
+            rays.addAll(waiting)
+        }
+        var far = hypot(event.x - downX, event.y - downY) > slop
         for (i in 0 until event.historySize) {
-            rays.add(camera.paintRay(event.getHistoricalX(i), event.getHistoricalY(i), width, height, density))
+            val x = event.getHistoricalX(i)
+            val y = event.getHistoricalY(i)
+            far = far || hypot(x - downX, y - downY) > slop
+            rays.add(camera.paintRay(x, y, width, height, density))
         }
         val last = camera.paintRay(event.x, event.y, width, height, density)
         // A stationary tap is one sample, even for a fill tool.
-        if (!end || last != first || event.historySize != 0) rays.add(last)
+        if (!end || last != first || rays.size > 1) rays.add(last)
+        if (first != null && !end && !far && event.eventTime - event.downTime < PAINT_START_MS) {
+            // perhaps the first finger of a pinch: wait
+            waiting.clear()
+            waiting.addAll(rays.subList(1, rays.size))
+            return
+        }
         down = null
+        waiting.clear()
         drawing = !end
         emit(rays, first != null, end)
     }

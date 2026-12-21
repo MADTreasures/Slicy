@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import io.github.madtreasures.slicy.core.PaintSurface
 import io.github.madtreasures.slicy.core.Painting
@@ -168,11 +169,12 @@ class PaintGestureViewTest {
         for (stop in listOf("pinch", "cancel", "detach")) {
             received.clear()
             single(MotionEvent.ACTION_DOWN)
-            single(MotionEvent.ACTION_MOVE, 310f)
+            // (farther than the touch slop: the stroke has begun)
+            single(MotionEvent.ACTION_MOVE, 340f)
             when (stop) {
                 "pinch" -> {
-                    two(MotionEvent.ACTION_POINTER_DOWN, 310f, 380f, 450f, 380f)
-                    two(MotionEvent.ACTION_POINTER_UP, 310f, 380f, 450f, 380f)
+                    two(MotionEvent.ACTION_POINTER_DOWN, 340f, 380f, 450f, 380f)
+                    two(MotionEvent.ACTION_POINTER_UP, 340f, 380f, 450f, 380f)
                     single(MotionEvent.ACTION_UP)
                 }
                 "cancel" -> single(MotionEvent.ACTION_CANCEL)
@@ -183,6 +185,66 @@ class PaintGestureViewTest {
             assertFalse(received.first().end)
             assertEquals(Batch(emptyList(), start = false, end = true), received.last())
         }
+    }
+
+    @Test
+    fun aFingerThatHardlyMovedBeforeASecondOneLeavesNoPaint() {
+        val original = view.shownCamera
+        // the first finger of a pinch changes a little before the second one lands
+        single(MotionEvent.ACTION_DOWN, 200f, 320f)
+        single(MotionEvent.ACTION_MOVE, 202f, 320f)
+        two(MotionEvent.ACTION_POINTER_DOWN, 202f, 320f, 402f, 320f)
+        two(MotionEvent.ACTION_MOVE, 102f, 320f, 502f, 320f)
+        two(MotionEvent.ACTION_POINTER_UP, 102f, 320f, 502f, 320f)
+        single(MotionEvent.ACTION_UP, 102f, 320f)
+        assertTrue(received.isEmpty())
+        assertEquals(original.distance / 2, view.shownCamera.distance, 0.001f)
+    }
+
+    @Test
+    fun aStrokeBeginsWithAllItsSamplesOnceItMovesFarEnoughHasWaitedOrLifts() {
+        val camera = view.shownCamera
+        fun ray(x: Float) = camera.paintRay(x, 380f, 600, 640, 2f)
+        val slop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+        assertTrue("touch slop $slop", slop in 8f..40f)
+        // farther than the touch slop: the samples that waited come first, in order
+        single(MotionEvent.ACTION_DOWN, 300f)
+        single(MotionEvent.ACTION_MOVE, 300f + slop / 2, history = listOf(300f + slop / 4 to 380f))
+        assertTrue(received.isEmpty())
+        single(MotionEvent.ACTION_MOVE, 310f + slop, history = listOf(300f + slop * 3 / 4 to 380f))
+        single(MotionEvent.ACTION_UP, 320f + slop)
+        assertEquals(
+            listOf(
+                Batch(
+                    listOf(ray(300f), ray(300f + slop / 4), ray(300f + slop / 2), ray(300f + slop * 3 / 4), ray(310f + slop)),
+                    start = true,
+                    end = false,
+                ),
+                Batch(listOf(ray(320f + slop)), start = false, end = true),
+            ),
+            received,
+        )
+        // a slow finger: the stroke begins with its first move after the waiting time
+        received.clear()
+        single(MotionEvent.ACTION_DOWN, 300f)
+        single(MotionEvent.ACTION_MOVE, 301f)
+        clock += PAINT_START_MS
+        single(MotionEvent.ACTION_MOVE, 302f)
+        assertEquals(listOf(Batch(listOf(ray(300f), ray(301f), ray(302f)), start = true, end = false)), received)
+        single(MotionEvent.ACTION_UP, 302f)
+        // lifted before either: one stroke with all of its samples
+        received.clear()
+        single(MotionEvent.ACTION_DOWN, 300f)
+        single(MotionEvent.ACTION_MOVE, 303f)
+        single(MotionEvent.ACTION_UP, 305f)
+        assertEquals(listOf(Batch(listOf(ray(300f), ray(303f), ray(305f)), start = true, end = true)), received)
+        // a gesture taken away before it became a stroke leaves nothing
+        received.clear()
+        single(MotionEvent.ACTION_DOWN, 300f)
+        single(MotionEvent.ACTION_MOVE, 303f)
+        single(MotionEvent.ACTION_CANCEL, 303f)
+        assertTrue(received.isEmpty())
+        assertEquals(camera, view.shownCamera)
     }
 
     @Test

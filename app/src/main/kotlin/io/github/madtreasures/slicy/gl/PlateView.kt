@@ -89,7 +89,7 @@ class PlateView(context: Context, private val memory: CameraMemory) : GLSurfaceV
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     internal val shownCamera: Camera get() = camera
     private var fitOnLayout = false
-    private val paintGesture = PaintGesture(resources.displayMetrics.density) { samples, start, end ->
+    private val paintGesture = PaintGesture(resources.displayMetrics.density, slop) { samples, start, end ->
         onPaint?.invoke(samples, start, end)
     }
 
