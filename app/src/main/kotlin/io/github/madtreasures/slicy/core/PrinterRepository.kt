@@ -12,6 +12,7 @@ import io.github.madtreasures.slicy.printerlink.DiscoveredPrinter
 import io.github.madtreasures.slicy.printerlink.FilamentSource
 import io.github.madtreasures.slicy.printerlink.FtpException
 import io.github.madtreasures.slicy.printerlink.LanGuard
+import io.github.madtreasures.slicy.printerlink.LanSockets
 import io.github.madtreasures.slicy.printerlink.LinkProblem
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.NozzleMappingResult
@@ -142,6 +143,9 @@ class PrinterRepository(
     private val cancelSend = AtomicBoolean(false)
 
     init {
+        // Every connection to a printer, whoever opens it, goes through the network of the phone
+        // that the printer is in, also where the phone would pick another one (see PrinterNetwork).
+        LanSockets.beforeConnect = PrinterNetwork(app)::bind
         scope.launch {
             val printers = withContext(Dispatchers.IO) {
                 store.load().also { cameraPins.keepOnly(it.map(SavedPrinter::serial)) }

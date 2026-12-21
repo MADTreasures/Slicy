@@ -885,7 +885,7 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         fun probeCertificate(ip: String, timeoutMs: Int = 8_000, port: Int = 8883): Pair<CertificateInfo, Boolean> {
             val address = LanGuard.resolve(ip)
             val trust = PrinterTrustManager(serial = null, pinnedSha256 = null)
-            val plain = java.net.Socket()
+            val plain = LanSockets.create(address)
             try {
                 plain.connect(java.net.InetSocketAddress(address, port), timeoutMs)
                 plain.soTimeout = timeoutMs

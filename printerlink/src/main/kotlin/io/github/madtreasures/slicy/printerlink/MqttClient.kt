@@ -81,7 +81,7 @@ class MqttClient(
      * @throws IOException for network and TLS errors
      */
     fun connect(clientId: String, username: String, password: String) {
-        val plain = Socket()
+        val plain = LanSockets.create(address)
         val tls: SSLSocket
         try {
             plain.connect(InetSocketAddress(address, port), connectTimeoutMs)

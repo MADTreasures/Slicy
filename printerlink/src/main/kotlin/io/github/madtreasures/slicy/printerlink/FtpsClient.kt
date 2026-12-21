@@ -66,7 +66,7 @@ class FtpsClient(
 
     /** Connects and logs in. Throws [FtpException] with code 530 if the access code is wrong. */
     fun connect(user: String, password: String) {
-        val socket = Socket()
+        val socket = LanSockets.create(address)
         try {
             socket.connect(InetSocketAddress(address, port), connectTimeoutMs)
             socket.soTimeout = replyTimeoutMs
@@ -479,7 +479,7 @@ class FtpsClient(
 
     private fun openDataConnection(commandLine: String): TlsEngineSocket {
         val dataPort = passivePort()
-        val socket = Socket()
+        val socket = LanSockets.create(address)
         try {
             // Always connect to the printer's own address, whatever address the reply contains.
             socket.connect(InetSocketAddress(address, dataPort), connectTimeoutMs)

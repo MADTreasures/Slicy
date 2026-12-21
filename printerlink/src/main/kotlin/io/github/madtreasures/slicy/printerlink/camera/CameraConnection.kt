@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.printerlink.camera
 
 import io.github.madtreasures.slicy.printerlink.LanGuard
+import io.github.madtreasures.slicy.printerlink.LanSockets
 import io.github.madtreasures.slicy.printerlink.PrinterTls
 import io.github.madtreasures.slicy.printerlink.TlsEngineSocket
 import java.io.Closeable
@@ -84,7 +85,7 @@ internal class CameraConnection private constructor(private val socket: Socket, 
          */
         fun open(address: InetAddress, port: Int, trust: X509ExtendedTrustManager, connectTimeoutMs: Int, handshakeTimeoutMs: Int, abort: Abort): CameraConnection {
             require(LanGuard.isLocal(address)) { "Not an address in the local network" }
-            val socket = Socket()
+            val socket = LanSockets.create(address)
             abort.attach(socket)
             try {
                 socket.connect(InetSocketAddress(address, port), connectTimeoutMs)
