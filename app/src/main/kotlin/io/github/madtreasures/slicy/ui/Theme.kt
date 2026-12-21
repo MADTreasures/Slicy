@@ -4,7 +4,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
@@ -40,8 +39,6 @@ object SlicyColors {
 
     /** The colours of progress and light, from the start to the leading edge. */
     val Glow = listOf(Purple, Blue, Cyan)
-
-    fun glowBrush(): Brush = Brush.horizontalGradient(Glow)
 
     /** The colour at [position] (0 to 1) of the way from purple over blue to cyan. */
     fun glowAt(position: Float): Color {

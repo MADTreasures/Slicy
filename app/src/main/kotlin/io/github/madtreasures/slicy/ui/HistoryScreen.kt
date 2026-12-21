@@ -186,32 +186,6 @@ fun JobPicture(entry: JobEntry, modifier: Modifier = Modifier) {
     JobThumbnail(entry.thumbnail, 320.dp, modifier)
 }
 
-/** The model of the job the printer works on, in the large picture of the printer's page; the empty plate if there is none. */
-@Composable
-fun JobHero(entry: JobEntry?, modifier: Modifier = Modifier) {
-    val file = entry?.thumbnail
-    if (file == null) {
-        EmptyPlateHero(modifier)
-        return
-    }
-    val pixels = with(LocalDensity.current) { 320.dp.roundToPx() }
-    val image = rememberThumbnail(file, pixels)
-    Box(modifier, contentAlignment = Alignment.Center) {
-        if (image == null) {
-            EmptyPlateHero(Modifier.fillMaxSize())
-        } else {
-            Image(
-                image,
-                contentDescription = stringResource(R.string.job_picture),
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-            )
-        }
-    }
-}
-
 /**
  * The third part of the app: the print jobs that were sent from this phone, newest first and by
  * day. A job leads to its page.
