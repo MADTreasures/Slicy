@@ -1,8 +1,10 @@
 package io.github.madtreasures.slicy.printerlink
 
 import io.github.madtreasures.slicy.printerlink.standin.StandInBroker
+import io.github.madtreasures.slicy.printerlink.standin.StandInFileServer
 import io.github.madtreasures.slicy.printerlink.standin.StandInIdentity
 import java.io.Closeable
+import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
@@ -56,13 +58,14 @@ class SessionAtStandInBrokerTest {
         LanGuard.allowLoopback = false
     }
 
-    private fun session(): PrinterSession {
+    private fun session(ftpPort: Int = 990): PrinterSession {
         val endpoint = PrinterEndpoint(
             ip = "127.0.0.1",
             serial = TestData.SERIAL,
             accessCode = ACCESS_CODE,
             pinnedCertificate = identity!!.fingerprint,
             mqttPort = broker.port,
+            ftpPort = ftpPort,
         )
         val session = PrinterSession(endpoint)
         closeables.add(session)
@@ -87,7 +90,8 @@ class SessionAtStandInBrokerTest {
         // after 15 s, the status asked for every 5 s once the printer has been quiet for 30 s,
         // and the connection given up 45 s after the last byte from the broker. The broker
         // answers pings and nothing else comes from it: a printer that is busy with something
-        // (an A1 says nothing while it receives a large file).
+        // (an A1 says nothing while it receives a large file). The session connects again only
+        // after 90 s of such silence (see the tests below).
         val session = session()
         session.start()
         waitFor("the connection") { session.linkState is LinkState.Online }
@@ -183,5 +187,81 @@ class SessionAtStandInBrokerTest {
         assertEquals(1, broker.publish(REPORT, """{"print":{"command":"push_status","gcode_state":"RUNNING","subtask_id":"7"}}"""))
         starter.join(10_000)
         assertEquals(StartResult.Accepted, result)
+    }
+
+    private fun millisSince(nanos: Long) = (System.nanoTime() - nanos) / 1_000_000
+
+    @Test
+    fun aPrinterThatReportsNothingAtAllIsConnectedToAgain() {
+        // The broker answers pings, and the printer behind it sends no report, however often
+        // it is asked: the session ends the connection and connects again.
+        val session = session()
+        session.reconnectAfterSilenceMs = 2_000
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        val online = System.nanoTime()
+        waitFor("a second connection", timeoutMs = 20_000) { broker.connections.get() >= 2 }
+        assertTrue("connected again ${millisSince(online)} ms after the first time", millisSince(online) >= 2_000)
+        waitFor("the session online again") { recorder.states.count { it == LinkState.Online } >= 2 }
+        val lost = recorder.states.filterIsInstance<LinkState.Offline>()
+        assertTrue("${recorder.states}", lost.isNotEmpty() && lost.all { it.problem == LinkProblem.CONNECTION_LOST && it.retrying })
+    }
+
+    @Test
+    fun aPrinterThatReportsIsNotConnectedToAgain() {
+        val session = session()
+        session.reconnectAfterSilenceMs = 2_000
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        val online = System.nanoTime()
+        while (millisSince(online) < 7_000) {
+            broker.publish(REPORT, """{"print":{"command":"push_status","gcode_state":"IDLE"}}""")
+            Thread.sleep(500)
+        }
+        assertEquals(listOf(LinkState.Connecting, LinkState.Online), recorder.states.toList())
+        assertEquals(1, broker.connections.get())
+    }
+
+    @Test
+    fun noNewConnectionWhileAFileGoesToThePrinterNorRightAfterIt() {
+        val files = StandInFileServer(identity!!.context, InetAddress.getLoopbackAddress(), ACCESS_CODE).also { closeables.add(it) }
+        // The printer writes the file for 7 s before it confirms it, and reports nothing all
+        // the while: the session waits for the file and then as long again as for a silent
+        // printer before it connects again.
+        files.beforeStoreReply = { Thread.sleep(7_000) }
+        val session = session(ftpPort = files.port)
+        session.reconnectAfterSilenceMs = 3_000
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        val file = File.createTempFile("slicy-silence", ".3mf").apply { deleteOnExit() }
+        file.writeBytes(ByteArray(200_000) { it.toByte() })
+        session.upload(file, "job.gcode.3mf", progress = { _, _ -> }, cancelled = { false })
+        val ended = System.nanoTime()
+        assertEquals("connections while the file went to the printer", 1, broker.connections.get())
+        assertEquals(200_000, files.files.values.single().size)
+        waitFor("a second connection", timeoutMs = 20_000) { broker.connections.get() >= 2 }
+        assertTrue("connected again ${millisSince(ended)} ms after the file", millisSince(ended) >= 3_000)
+    }
+
+    @Test
+    fun noNewConnectionWhileTheSessionWaitsForTheStartOfAJob() {
+        val session = session()
+        session.reconnectAfterSilenceMs = 2_000
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        // The printer takes 6 s to start the job and says nothing in that time.
+        broker.onPublish = { _, text ->
+            val print = TestData.parse(text).obj("print")
+            if (print?.str("command") == "project_file") {
+                thread(isDaemon = true) {
+                    Thread.sleep(6_000)
+                    broker.publish(REPORT, """{"print":{"command":"push_status","gcode_state":"RUNNING","subtask_id":"7"}}""")
+                }
+            }
+        }
+        val result = session.startPrint("7", timeoutMs = 20_000) { sequenceId -> startCommand(sequenceId, "7") }
+        assertEquals(StartResult.Accepted, result)
+        assertEquals(1, broker.connections.get())
+        assertEquals(listOf(LinkState.Connecting, LinkState.Online), recorder.states.toList())
     }
 }
