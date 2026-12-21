@@ -96,8 +96,13 @@ std::string to_utf8(JNIEnv *env, jstring text)
     return out;
 }
 
+// Returns null with an exception pending: when the string cannot be made (OutOfMemoryError), and when an exception
+// is pending already. JNI then allows only the functions that deal with the exception or release something, so
+// nothing more is asked of the VM, and the caller returns with the exception that is on its way.
 jstring to_jstring(JNIEnv *env, const std::string &text)
 {
+    if (env->ExceptionCheck())
+        return nullptr;
     std::vector<jchar> out;
     out.reserve(text.size());
     const auto  *s = reinterpret_cast<const unsigned char *>(text.data());
@@ -182,8 +187,11 @@ slicy::ProgressFn make_progress(JNIEnv *env, jobject listener)
 {
     if (listener == nullptr)
         return nullptr;
+    jobject global = env->NewGlobalRef(listener);
+    if (global == nullptr)
+        return nullptr; // out of memory: there is nothing to call, the work goes on without reporting its progress
     // The global reference lives as long as the returned function object.
-    std::shared_ptr<_jobject> ref(env->NewGlobalRef(listener), [](jobject r) {
+    std::shared_ptr<_jobject> ref(global, [](jobject r) {
         JNIEnv *e = nullptr;
         if (r != nullptr && g_vm->GetEnv(reinterpret_cast<void **>(&e), JNI_VERSION_1_6) == JNI_OK)
             e->DeleteGlobalRef(r);
@@ -213,9 +221,14 @@ slicy::ProgressFn make_progress(JNIEnv *env, jobject listener)
 }
 
 // --- array helpers ------------------------------------------------------------------------
+// They return null with an exception pending, like to_jstring(): when the array cannot be made (OutOfMemoryError),
+// and without asking the VM when an exception is pending already. So a row of conversions stops at the first one
+// that fails; the caller tests the results before it uses them and returns.
 
 jfloatArray to_array(JNIEnv *env, const std::vector<float> &v)
 {
+    if (env->ExceptionCheck())
+        return nullptr;
     jfloatArray a = env->NewFloatArray(jsize(v.size()));
     if (a != nullptr && !v.empty())
         env->SetFloatArrayRegion(a, 0, jsize(v.size()), v.data());
@@ -224,6 +237,8 @@ jfloatArray to_array(JNIEnv *env, const std::vector<float> &v)
 
 jintArray to_array(JNIEnv *env, const std::vector<uint32_t> &v)
 {
+    if (env->ExceptionCheck())
+        return nullptr;
     jintArray a = env->NewIntArray(jsize(v.size()));
     if (a != nullptr && !v.empty())
         env->SetIntArrayRegion(a, 0, jsize(v.size()), reinterpret_cast<const jint *>(v.data()));
@@ -232,6 +247,8 @@ jintArray to_array(JNIEnv *env, const std::vector<uint32_t> &v)
 
 jintArray to_array(JNIEnv *env, const std::vector<int32_t> &v)
 {
+    if (env->ExceptionCheck())
+        return nullptr;
     jintArray a = env->NewIntArray(jsize(v.size()));
     if (a != nullptr && !v.empty())
         env->SetIntArrayRegion(a, 0, jsize(v.size()), reinterpret_cast<const jint *>(v.data()));
@@ -240,6 +257,8 @@ jintArray to_array(JNIEnv *env, const std::vector<int32_t> &v)
 
 jbyteArray to_array(JNIEnv *env, const std::vector<uint8_t> &v)
 {
+    if (env->ExceptionCheck())
+        return nullptr;
     jbyteArray a = env->NewByteArray(jsize(v.size()));
     if (a != nullptr && !v.empty())
         env->SetByteArrayRegion(a, 0, jsize(v.size()), reinterpret_cast<const jbyte *>(v.data()));
@@ -570,7 +589,9 @@ jobjectArray n_load_gcode(JNIEnv *env, jclass, jstring path, jobject listener)
     return guarded(env, [&]() -> jobjectArray {
         slicy::ToolpathData data;
         const std::string   summary = engine().load_gcode(to_utf8(env, path), data, make_progress(env, listener));
-        jclass              object_class = env->FindClass("java/lang/Object");
+        if (env->ExceptionCheck())
+            return nullptr; // from the progress listener
+        jclass object_class = env->FindClass("java/lang/Object");
         if (object_class == nullptr)
             return nullptr;
         jobjectArray out = env->NewObjectArray(2, object_class, nullptr);
@@ -888,20 +909,23 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK)
         return JNI_ERR;
 
-    g_exception_class = global_class(env, kExceptionClass);
-    g_mesh_class      = global_class(env, kMeshClass);
-    g_toolpath_class  = global_class(env, kToolpathClass);
-    jclass listener   = env->FindClass(kListenerClass);
-    jclass engine     = env->FindClass(kEngineClass);
-    if (g_exception_class == nullptr || g_mesh_class == nullptr || g_toolpath_class == nullptr || listener == nullptr ||
-        engine == nullptr)
+    // A class or method that is not found leaves an exception pending, and no further lookup may be made with it:
+    // each one is tested before the next (the && ends at the first that fails).
+    jclass     listener = nullptr;
+    jclass     engine   = nullptr;
+    const bool classes  = (g_exception_class = global_class(env, kExceptionClass)) != nullptr &&
+                          (g_mesh_class = global_class(env, kMeshClass)) != nullptr &&
+                          (g_toolpath_class = global_class(env, kToolpathClass)) != nullptr &&
+                          (listener = env->FindClass(kListenerClass)) != nullptr &&
+                          (engine = env->FindClass(kEngineClass)) != nullptr;
+    if (!classes)
         return JNI_ERR;
 
-    g_exception_ctor  = env->GetMethodID(g_exception_class, "<init>", "(" SLICY_STR SLICY_STR ")V");
-    g_mesh_ctor       = env->GetMethodID(g_mesh_class, "<init>", "([F[I[I)V");
-    g_toolpath_ctor   = env->GetMethodID(g_toolpath_class, "<init>", "([F[B[B[I[I[F)V");
-    g_listener_method = env->GetMethodID(listener, "onProgress", "(I" SLICY_STR ")V");
-    if (g_exception_ctor == nullptr || g_mesh_ctor == nullptr || g_toolpath_ctor == nullptr || g_listener_method == nullptr)
+    const bool methods = (g_exception_ctor = env->GetMethodID(g_exception_class, "<init>", "(" SLICY_STR SLICY_STR ")V")) != nullptr &&
+                         (g_mesh_ctor = env->GetMethodID(g_mesh_class, "<init>", "([F[I[I)V")) != nullptr &&
+                         (g_toolpath_ctor = env->GetMethodID(g_toolpath_class, "<init>", "([F[B[B[I[I[F)V")) != nullptr &&
+                         (g_listener_method = env->GetMethodID(listener, "onProgress", "(I" SLICY_STR ")V")) != nullptr;
+    if (!methods)
         return JNI_ERR;
 
     // painting
