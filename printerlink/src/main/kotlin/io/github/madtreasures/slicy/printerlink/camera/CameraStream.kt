@@ -332,9 +332,10 @@ class CameraStream(val endpoint: PrinterEndpoint, private val listener: CameraLi
     /** The wait before the next attempt, after [failures] connections in a row that ended early (see the class description). */
     private fun waitAfter(outcome: Outcome.Ended, failures: Int): Long = when {
         !outcome.retry -> Long.MAX_VALUE
-        outcome.stable -> timing.backoffMs(0)
+        // before the wait after a stream that ran long: this rule holds however long the pictures came
         outcome.renegotiationRefused && outcome.streamed ->
             maxOf(0L, timing.renegotiationReconnectMs - (System.nanoTime() - outcome.startedNanos) / 1_000_000)
+        outcome.stable -> timing.backoffMs(0)
         outcome.streamed -> minOf(timing.backoffMs(failures - 1), timing.shortSessionBackoffMaxMs)
         else -> timing.backoffMs(failures - 1)
     }

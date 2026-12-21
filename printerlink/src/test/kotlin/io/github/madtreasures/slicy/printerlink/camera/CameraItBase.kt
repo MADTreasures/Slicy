@@ -131,10 +131,10 @@ abstract class CameraItBase(protected val tls: String) {
     /** The streams of the running test, to say what they did when a wait times out. */
     private val streams = CopyOnWriteArrayList<Pair<CameraStream, Events>>()
 
-    internal fun fastTiming(backoffMs: Long = 200, jpegStallMs: Long = 3_000) = CameraStream.Timing(
+    internal fun fastTiming(backoffMs: Long = 200, jpegStallMs: Long = 3_000, stableStreamMs: Long = 10_000) = CameraStream.Timing(
         connectTimeoutMs = 3_000, handshakeTimeoutMs = 5_000, pollMs = 50, responseTimeoutMs = 5_000,
         rtspStallMs = 3_000, jpegStallMs = jpegStallMs, closeGraceMs = 1_000, backoffMs = { backoffMs },
-        rtspPictureMs = 3_000, rtspKeyFrameMs = 6_000,
+        stableStreamMs = stableStreamMs, rtspPictureMs = 3_000, rtspKeyFrameMs = 6_000,
     )
 
     // ------------------------------------------------------------ listener

@@ -816,6 +816,49 @@ class CameraStreamIntegrationTest(tls: String) : CameraItBase(tls) {
     }
 
     @Test
+    fun aRefusedRenegotiationOfAStreamThatCountsAsWorkingIsFollowedByAConnectionAtOnceToo() {
+        // A stream counts as working once it delivered pictures for 10 s (1 s here). What
+        // follows a renegotiation that this side refused is the same for such a stream: the next
+        // connection at once, not after the wait that follows a working stream that ended
+        // for another reason (2 s here).
+        val clip = clip(RtpClip.Kind.H264)
+        val server = rtsp().apply {
+            loop = true
+            speed = 1.0
+            renegotiation = TlsStandIn.Renegotiation.INTERLEAVED
+            // early in the second round of every connection (2 s), and then every round or so
+            renegotiateEveryPackets = clip.packets.size + 10
+        }
+        val events = Events()
+        val stream = stream(endpoint(closedPort(), server.port), events, fastTiming(backoffMs = 2_000, stableStreamMs = 1_000))
+        stream.start(rtspCamera())
+        if (tls == "platform") {
+            // the JDK's TLS carries the renegotiation out: the same connection all the time
+            waitFor("two renegotiations", 15_000) { server.renegotiationsCompleted.get() >= 2 }
+            val frames = events.videos.size
+            waitFor("pictures after them") { events.videos.size >= frames + 25 }
+            closePromptly(stream, events)
+            assertEquals(1, server.connections.get())
+            assertTrue(events.states.none { it is CameraState.Unreachable })
+        } else {
+            waitFor("pictures on a third connection", 20_000) { sessions(events).let { it.size >= 3 && it[2].firstPicture != null } }
+            closePromptly(stream, events)
+            assertEquals(0, server.renegotiationsCompleted.get())
+            val sessions = sessions(events)
+            val ended = sessions.filter { it.ended != null }
+            val waits = waits(sessions)
+            println("Conscrypt, renegotiations refused on streams that count as working: pictures for ${ended.map { it.picturesMs }} ms, waits $waits ms")
+            assertTrue(ended.size >= 2)
+            for (session in ended) {
+                assertEquals(CameraState.Unreachable(UnreachableCause.LOST), session.end)
+                // longer than a stream has to run here to count as working
+                assertTrue("pictures for ${session.picturesMs} ms", session.picturesMs >= 1_500)
+            }
+            assertTrue("waits $waits ms", waits.size >= 2 && waits.all { it < 100 })
+        }
+    }
+
+    @Test
     fun jpegARenegotiationOfThePrinterIsNoRefusal() {
         for (afterFrames in listOf(10, 0)) {
             val server = chamber().apply { renegotiateAfterFrames = afterFrames }
