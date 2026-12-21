@@ -43,6 +43,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -169,6 +170,12 @@ class UiState : ViewModel() {
     /** Keep the close-up across rotation without changing the view of the whole plate. */
     var paintCamera = CameraMemory()
 
+    /**
+     * What went wrong and waits to be read, the oldest first. Files that fail one after the other each get their
+     * dialog, and the one that is open stays when Android builds the screen anew.
+     */
+    val failures = mutableStateListOf<Notice.Failure>()
+
     /** A file came from another app: it goes onto the plate, so the plate is what the user gets to see. */
     fun showFiles() {
         heroFullScreen = false
@@ -250,7 +257,6 @@ private fun SlicyPages(
     val navigator = ui.navigator
     val context = LocalContext.current
     val resources = LocalResources.current
-    var failure by remember { mutableStateOf<Notice.Failure?>(null) }
     val scope = rememberMainScope()
 
     val screen = navigator.current
@@ -289,7 +295,7 @@ private fun SlicyPages(
         engine.notices.collectOnMain { notice ->
             when (notice) {
                 is Notice.Message -> launch { snackbar.showSnackbar(resources.getString(notice.textRes, *notice.args.toTypedArray())) }
-                is Notice.Failure -> failure = notice
+                is Notice.Failure -> ui.failures.add(notice)
             }
         }
     }
@@ -486,7 +492,10 @@ private fun SlicyPages(
     state.busy?.let { busy ->
         if (state.status == EngineStatus.READY) BusyDialog(busy, onCancel = engine::cancel)
     }
-    failure?.let { notice -> FailureDialog(notice, onDismiss = { failure = null }) }
+    ui.failures.firstOrNull()?.let { notice ->
+        // each failure in a dialog of its own: what the one before had open does not carry over
+        key(notice) { FailureDialog(notice, onDismiss = { ui.failures.remove(notice) }) }
+    }
 }
 
 /** Something the engine was asked for did not work: what, and the engine's own words about it. */
