@@ -1,9 +1,8 @@
 package io.github.madtreasures.slicy.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,8 +27,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -39,6 +42,9 @@ import io.github.madtreasures.slicy.core.DocumentBlock
 import io.github.madtreasures.slicy.core.Documents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** The app's icon at the top of the page, for the tests. */
+const val APP_ICON_TAG = "app-icon"
 
 /** A text that comes with the app: the licence, the list of the parts it is made of. */
 private class Document(val titleRes: Int, val asset: String)
@@ -67,16 +73,18 @@ fun AboutScreen(engineVersion: String, onBack: () -> Unit) {
     SubScreen(title = stringResource(R.string.about_title), onBack = onBack) {
         Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             val shape = RoundedCornerShape(18.dp)
-            Box(
-                Modifier
+            // the app's icon as a launcher shows it: the whole picture, cut to a rounded square
+            Image(
+                painterResource(R.drawable.app_icon_picture),
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier
                     .size(64.dp)
                     .glow(SlicyColors.Blue, shape, radius = 22.dp, alpha = 0.4f)
-                    .background(SlicyColors.Surface, shape)
-                    .border(1.dp, SlicyColors.Outline, shape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(SlicyIcons.Layers, contentDescription = null, tint = SlicyColors.Cyan, modifier = Modifier.size(36.dp))
-            }
+                    .clip(shape)
+                    .border(1.dp, SlicyColors.Outline, shape)
+                    .testTag(APP_ICON_TAG),
+            )
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall, color = SlicyColors.Text)

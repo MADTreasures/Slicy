@@ -11,6 +11,7 @@ For mdpi, hdpi, xhdpi, xxhdpi and xxxhdpi it writes
     mipmap-*/ic_launcher_foreground.png   the motif, cut free from the ground of the picture
     mipmap-*/ic_launcher_monochrome.png   the motif in one colour: the themed icons of Android 13
     drawable-*/ic_notification.png        the outline of the motif: the status bar
+    drawable-*/app_icon_picture.png       the picture itself, as the page «Über die App» shows it
 
 and it prints the colour of the picture's ground, which is the icon's background
 (icon_background in values/colors.xml). mipmap-anydpi/ic_launcher.xml puts the layers together.
@@ -36,6 +37,7 @@ SEEN_DP = 72            # what a launcher shows of it
 SAFE_DP = 66            # the circle that no shape of a launcher cuts
 STATUS_DP = 24          # an icon of the status bar ...
 STATUS_MOTIF_DP = 20    # ... and the room for its motif, as Android asks for
+ABOUT_DP = 64           # the icon at the top of the page «Über die App»
 # How far a pixel is from the colour of the ground, in steps of 255: below NEAR it is ground
 # (the ground of a picture is never perfectly even), from SOLID on it is the motif itself.
 NEAR, SOLID = 8.0, 48.0
@@ -168,6 +170,11 @@ def main():
         edge_px = (status - inner) // 2
         small[edge_px:edge_px + inner, edge_px:edge_px + inner] = np.clip(scaled(outline, inner), 0.0, 1.0) * 255.0
         write(res / f"drawable-{name}/ic_notification.png", np.full(3, 255.0), small)
+
+        # the page «Über die App» shows the icon as a launcher does: the whole picture, cut round
+        about = round(ABOUT_DP * factor)
+        whole = np.clip(np.dstack([scaled(picture[..., c], about) for c in range(3)]), 0.0, 255.0)
+        write(res / f"drawable-{name}/app_icon_picture.png", whole, np.full((about, about), 255.0))
 
         sheets.append((name, layer, foreground_rgb, foreground_a, mono, small))
 
