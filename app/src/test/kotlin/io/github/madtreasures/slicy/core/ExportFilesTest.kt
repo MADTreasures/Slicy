@@ -124,4 +124,13 @@ class ExportFilesTest {
         assertThrows(FileNotFoundException::class.java) { ExportFiles.replace(app.contentResolver, document, next) }
         assertArrayEquals(old, saved.readBytes())
     }
+
+    @Test
+    fun aPrintFileThatIsGoneLeavesTheDocumentAsItWas() {
+        val old = archive(saved.name, "Metadata/plate_1.gcode", 5_000).readBytes()
+        val gone = File(folder.root, "gone.gcode.3mf")
+        assertThrows(FileNotFoundException::class.java) { ExportFiles.replace(app.contentResolver, document, gone) }
+        assertArrayEquals(old, saved.readBytes())
+        assertEquals("the document is not even opened", emptyList<String>(), provider.asked)
+    }
 }
