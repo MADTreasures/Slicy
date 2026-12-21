@@ -194,7 +194,9 @@ public:
     void select_process(const std::string &preset_name);
     void set_bed_type(const std::string &bed_type_key);
     // Flow type of the hotend mounted on an extruder (1 = left, 2 = right), one of the catalog's "nozzle_types":
-    // "Standard", "High Flow", ... On an extruder with a nozzle rack all hotends of the rack are of this type;
+    // "Standard", "High Flow", ... These are the kinds that the printer profile has and that are made in the selected
+    // nozzle size (a 0.2 mm nozzle comes as "Standard" only); any other is refused. On an extruder with a nozzle rack
+    // all hotends of the rack are of this type;
     // "Hybrid" gives such a rack the mix of kinds that the printer comes with again. A single nozzle keeps its type
     // per nozzle size while the engine runs.
     void set_nozzle_volume_type(int extruder, const std::string &volume_type_key);

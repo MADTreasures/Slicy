@@ -967,8 +967,11 @@ class EngineRepository internal constructor(
             if (!hotends.applyTo(this)) profileFallback()
         }
         for ((extruder, type) in nozzleTypes) attempt {
-            setNozzleVolumeType(extruder, type)
-            hotends.remember(catalog(), extruder, kind = type)
+            // (a kind that the nozzle size selected now does not have is left out, as PrinterSync does it)
+            if (catalog().extruders.any { it.index == extruder && type in it.nozzleTypes }) {
+                setNozzleVolumeType(extruder, type)
+                hotends.remember(catalog(), extruder, kind = type)
+            }
         }
         if (!filaments.isNullOrEmpty()) attempt { replaceFilaments(filaments) }
         failure?.let { throw it }

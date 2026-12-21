@@ -262,6 +262,9 @@ struct Engine::Impl
     // number and kinds that the user chose (see RackChoice), and the single nozzles of such a printer the kind that
     // the user chose for that size.
     void fit_nozzle_rack();
+    // Kinds of hotend that an extruder can get at the selected nozzle size: those that the printer profile has
+    // parameters for and that are made in that size.
+    std::vector<Slic3r::NozzleVolumeType> offered_nozzle_kinds(int extruder /* 1-based */) const;
     // Kinds of hotend that the printer profile puts into the slots of an extruder at the selected nozzle size.
     std::vector<Slic3r::NozzleVolumeType> default_slot_kinds(int extruder /* 0-based */) const;
     // The hotends by kind that the rack of an extruder holds after the user's choices, at the selected nozzle size.

@@ -185,7 +185,8 @@ data class FilamentPreset(
  *
  * @param nozzleType kind of the hotend ("Standard", "High Flow", ...); "Hybrid" for a rack with hotends of several
  *   kinds, see [nozzleKinds]
- * @param nozzleTypes the kinds that [EngineSession.setNozzleVolumeType] accepts for this nozzle; "Hybrid" among them
+ * @param nozzleTypes the kinds that [EngineSession.setNozzleVolumeType] accepts for this nozzle: those of the printer
+ *   profile that are made in the selected nozzle size (0.2 mm comes as "Standard" only); "Hybrid" among them
  *   is the mix of kinds that the rack of the printer comes with (the H3C: 8 standard hotends and one for 2.85 mm TPU)
  * @param nozzleSlots hotends that the nozzle can hold ready; more than one is a nozzle rack
  * @param nozzleCount hotends that it has at hand, see [EngineSession.setNozzleCount]

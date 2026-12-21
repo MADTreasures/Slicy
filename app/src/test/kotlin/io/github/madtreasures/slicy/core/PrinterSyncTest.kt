@@ -105,4 +105,28 @@ class PrinterSyncTest {
         assertEquals("0.6 mm Tungsten", mixed.description[1])
         assertEquals("0.4 mm", mixed.description[2])
     }
+
+    /**
+     * The kinds that the catalog lists are those of the nozzle size that is selected: a 0.2 mm nozzle comes as
+     * Standard only. A printer with 0.4 mm high flow hotends is taken over from there together with its kind.
+     */
+    @Test
+    fun theKindOfNozzleComesAlongWithAnotherNozzleSize() {
+        val standardOnly = listOf("Standard")
+        val fine = h2d.copy(
+            printers = listOf(PrinterPreset("Bambu Lab H2D 0.2 nozzle", "Bambu Lab H2D", "0.2")) + h2d.printers,
+            printer = "Bambu Lab H2D 0.2 nozzle",
+            extruders = listOf(ExtruderInfo(1, 0.2, "Standard", standardOnly), ExtruderInfo(2, 0.2, "Standard", standardOnly)),
+        )
+        val printer = PrinterSync.nozzles(PrinterStatus(nozzles = listOf(nozzle(NOZZLE_RIGHT, 0.4, "High Flow"), nozzle(NOZZLE_LEFT, 0.4, "Standard"))), fine)!!
+        assertEquals("Bambu Lab H2D 0.4 nozzle", printer.printerPreset)
+        assertEquals(mapOf(2 to "High Flow", 1 to "Standard"), printer.nozzleTypes)
+        assertTrue(printer.differs)
+
+        // for the size that is selected the list of the catalog holds
+        val sameSize = PrinterSync.nozzles(PrinterStatus(nozzles = listOf(nozzle(NOZZLE_RIGHT, 0.2, "High Flow"), nozzle(NOZZLE_LEFT, 0.2, "Standard"))), fine)!!
+        assertEquals("Bambu Lab H2D 0.2 nozzle", sameSize.printerPreset)
+        assertEquals(mapOf(1 to "Standard"), sameSize.nozzleTypes)
+        assertFalse(sameSize.differs)
+    }
 }

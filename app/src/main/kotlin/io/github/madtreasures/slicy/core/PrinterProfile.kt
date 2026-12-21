@@ -37,7 +37,10 @@ internal class HotendSettings(saved: List<HotendChoice> = emptyList()) {
                 return@mapNotNull null
             }
             var valid = saved
-            if (saved.kind.isNotEmpty()) {
+            // A rack keeps its kind for every nozzle size. One that is not made in this size (high flow in 0.2 mm)
+            // is not offered here: it waits for a size that has it.
+            val waits = saved.diameter.isEmpty() && saved.kind !in nozzle.nozzleTypes
+            if (saved.kind.isNotEmpty() && !waits) {
                 try {
                     session.setNozzleVolumeType(saved.extruder, saved.kind)
                 } catch (_: EngineException) {

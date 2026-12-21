@@ -778,6 +778,27 @@ void Engine::Impl::fit_nozzle_rack()
     }
 }
 
+std::vector<NozzleVolumeType> Engine::Impl::offered_nozzle_kinds(int extruder) const
+{
+    // The profile lists the kinds that it has parameters for, not the hotends that can be fitted: a 0.2 mm profile
+    // has a high flow variant although no such nozzle is made. Bambu Studio's menus leave these combinations out
+    // (nozzle_variant_exists()), and a slot that holds one is set to the standard kind without a word.
+    std::vector<NozzleVolumeType> kinds;
+    const auto                   *ids      = printer_config().option<ConfigOptionInts>("printer_extruder_id");
+    const auto                   *variants = printer_config().option<ConfigOptionStrings>("printer_extruder_variant");
+    if (ids == nullptr || variants == nullptr)
+        return kinds;
+    const std::string diameter = format_diameter_to_str(string_to_double_decimal_point(printer_config().opt_string("printer_variant")));
+    for (size_t i = 0; i < ids->values.size() && i < variants->values.size(); ++i) {
+        if (ids->values[i] != extruder)
+            continue;
+        const NozzleVolumeType kind = convert_to_nvt_type(variants->values[i]);
+        if (nozzle_variant_exists(diameter, kind) && std::find(kinds.begin(), kinds.end(), kind) == kinds.end())
+            kinds.push_back(kind);
+    }
+    return kinds;
+}
+
 std::vector<NozzleVolumeType> Engine::Impl::default_slot_kinds(int extruder) const
 {
     std::vector<NozzleVolumeType> kinds;
@@ -1221,19 +1242,15 @@ void Engine::set_nozzle_volume_type(int extruder, const std::string &volume_type
     const NozzleVolumeType type = NozzleVolumeType(it->second);
     NozzleInventory       &inventory = p->bundle->nozzle_inventory;
     const bool             rack      = inventory.slots(extruder - 1).size() > 1;
-    // The hotend must be offered by the printer profile for this extruder. "Hybrid" is the printer's own mix of
-    // kinds on a rack that comes with hotends of several kinds.
+    // The hotend must be offered by the printer profile for this extruder and be made in the selected nozzle size.
+    // "Hybrid" is the printer's own mix of kinds on a rack that comes with hotends of several kinds.
     bool offered = false;
     if (type == nvtHybrid) {
         const std::vector<NozzleVolumeType> defaults = p->default_slot_kinds(extruder - 1);
         offered = rack && std::set<NozzleVolumeType>(defaults.begin(), defaults.end()).size() > 1;
     } else {
-        const auto *ids      = p->printer_config().option<ConfigOptionInts>("printer_extruder_id");
-        const auto *variants = p->printer_config().option<ConfigOptionStrings>("printer_extruder_variant");
-        if (ids != nullptr && variants != nullptr)
-            for (size_t i = 0; i < ids->values.size() && i < variants->values.size(); ++i)
-                if (ids->values[i] == extruder && convert_to_nvt_type(variants->values[i]) == type)
-                    offered = true;
+        const std::vector<NozzleVolumeType> kinds = p->offered_nozzle_kinds(extruder);
+        offered = std::find(kinds.begin(), kinds.end(), type) != kinds.end();
     }
     if (!offered)
         throw Error("The printer profile does not offer this nozzle type: " + volume_type_key);
@@ -1557,8 +1574,6 @@ std::string Engine::catalog_json() const
     // extruders and their hotends
     {
         const int   count    = p->extruder_count();
-        const auto *ids      = printer.config.option<ConfigOptionInts>("printer_extruder_id");
-        const auto *variants = printer.config.option<ConfigOptionStrings>("printer_extruder_variant");
         const auto *diam     = printer.config.option<ConfigOptionFloatsNullable>("nozzle_diameter");
         const auto &names    = ConfigOptionEnum<NozzleVolumeType>::get_enum_names();
         json        extruders = json::array();
@@ -1568,16 +1583,9 @@ std::string Engine::catalog_json() const
             if (diam != nullptr && size_t(e) <= diam->values.size())
                 item["nozzle_diameter"] = diam->values[e - 1];
             json types = json::array();
-            if (ids != nullptr && variants != nullptr) {
-                std::set<int> seen;
-                for (size_t i = 0; i < ids->values.size() && i < variants->values.size(); ++i) {
-                    if (ids->values[i] != e)
-                        continue;
-                    const int type = int(convert_to_nvt_type(variants->values[i]));
-                    if (type >= 0 && size_t(type) < names.size() && seen.insert(type).second)
-                        types.push_back(names[type]);
-                }
-            }
+            for (NozzleVolumeType kind : p->offered_nozzle_kinds(e))
+                if (int(kind) >= 0 && size_t(kind) < names.size())
+                    types.push_back(names[int(kind)]);
             if (types.empty())
                 types.push_back(names[int(nvtStandard)]);
             const NozzleInventory &inventory = bundle.nozzle_inventory;

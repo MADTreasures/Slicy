@@ -974,6 +974,50 @@ class PrinterModelsTest {
         }
     }
 
+    /**
+     * A printer profile lists the kinds of hotend that it has parameters for. Not all of them are made in every
+     * nozzle size: 0.2 mm comes as Standard only, the E3D high flow hotend in 0.4 and 0.6 mm only (Bambu Studio's
+     * nozzle_variant_exists()). Such a kind was offered, and choosing it did nothing.
+     */
+    @Test
+    fun onlyKindsOfHotendThatAreMadeInTheNozzleSizeAreOffered() {
+        fun made(nozzle: String, kind: String) = when {
+            kind == "E3D High Flow" -> nozzle == "0.4" || nozzle == "0.6"
+            nozzle == "0.2" -> kind == "Standard"
+            else -> true
+        }
+        engine {
+            val offered = LinkedHashMap<String, List<List<String>>>()
+            for (model in printerModels()) for (preset in model.presets) {
+                selectPrinter(preset.name)
+                val extruders = catalog().extruders
+                offered[preset.name] = extruders.map { it.nozzleTypes }
+                for (extruder in extruders) {
+                    assertTrue("${preset.name}: ${extruder.nozzleTypes}", extruder.nozzleTypes.isNotEmpty() && extruder.nozzleType in extruder.nozzleTypes)
+                    for (kind in extruder.nozzleTypes) assertTrue("${preset.name}: $kind", made(preset.nozzle, kind))
+                }
+            }
+            assertEquals(64, offered.size)
+            // what is made stays offered
+            assertEquals(listOf(listOf("Standard", "High Flow", "E3D High Flow"), listOf("Standard", "High Flow", "TPU High Flow", "E3D High Flow")), offered[H2D])
+            assertEquals(listOf(listOf("Standard", "High Flow"), listOf("Standard", "High Flow")), offered["Bambu Lab H2D 0.8 nozzle"])
+            assertEquals(listOf(listOf("Standard"), listOf("Standard")), offered["Bambu Lab H2D 0.2 nozzle"])
+
+            // and a kind that is not offered is refused, on a single nozzle and on a rack
+            for ((printer, extruder) in listOf("Bambu Lab X1 Carbon 0.2 nozzle" to 1, "Bambu Lab H2D 0.2 nozzle" to 2, "Bambu Lab H2C 0.2 nozzle" to 2)) {
+                selectPrinter(printer)
+                val before = catalog().extruders
+                try {
+                    setNozzleVolumeType(extruder, "High Flow")
+                    fail("$printer took a high flow hotend")
+                } catch (e: EngineException) {
+                    assertEquals(EngineException.ERROR, e.code)
+                }
+                assertEquals(printer, before, catalog().extruders)
+            }
+        }
+    }
+
     @Test
     fun theHotendsOfARackFollowTheNozzleSize() {
         engine {

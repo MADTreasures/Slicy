@@ -12,8 +12,10 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -108,6 +110,58 @@ class RestoreProfileTest {
         val restoredRack = second.awaitCatalog().extruders.last()
         assertEquals(3, restoredRack.nozzleCount)
         assertEquals("High Flow", restoredRack.nozzleType)
+    }
+
+    /**
+     * A 0.2 mm nozzle is not made for high flow, so that size does not offer the kind and the engine refuses it. The
+     * kind of a rack, which is kept for every nozzle size, waits there and is back with a size that has it. A
+     * printer with high flow hotends is taken over in one step from the 0.2 mm profile, and a kind that the size
+     * of the printer does not have is left out. Nothing of it is reported as a failure.
+     */
+    @Test
+    fun aKindOfHotendThatANozzleSizeLacksIsNeitherLostNorReported() {
+        assumeTrue("needs -PslicyHostLib", !System.getProperty("slicy.hostLib").isNullOrBlank())
+        val repository = EngineRepository(app, Prefs(app))
+        repository.start()
+        val models = repository.awaitCatalog().printerModels
+        val rack = models.single { it.shortName == "H2C" }
+        val dual = models.single { it.shortName == "H2D" }
+        fun quiet() = assertNull(runBlocking { withTimeoutOrNull(300) { repository.notices.first() } })
+        try {
+            repository.selectPrinter(rack, "0.4")
+            repository.awaitCatalog()
+            repository.setNozzleType(2, "High Flow")
+            assertEquals("High Flow", repository.awaitCatalog().extruders.last().nozzleType)
+            repository.selectPrinter(rack, "0.2")
+            val fine = repository.awaitCatalog()
+            assertEquals("0.2", fine.currentPrinter?.nozzle)
+            assertEquals(listOf("Standard"), fine.extruders.last().nozzleTypes)
+            assertEquals("Standard", fine.extruders.last().nozzleType)
+            repository.selectPrinter(rack, "0.4")
+            assertEquals("High Flow", repository.awaitCatalog().extruders.last().nozzleType)
+            quiet()
+
+            repository.selectPrinter(dual, "0.2")
+            assertEquals(listOf("Standard", "Standard"), repository.awaitCatalog().extruders.map { it.nozzleType })
+            repository.applyPrinterSetup(dual.presetFor("0.4")!!, mapOf(2 to "High Flow", 1 to "Standard"), null)
+            val taken = repository.awaitCatalog()
+            assertEquals("0.4", taken.currentPrinter?.nozzle)
+            assertEquals(listOf("Standard", "High Flow"), taken.extruders.map { it.nozzleType })
+            repository.applyPrinterSetup(dual.presetFor("0.2")!!, mapOf(2 to "High Flow", 1 to "Standard"), null)
+            val left = repository.awaitCatalog()
+            assertEquals("0.2", left.currentPrinter?.nozzle)
+            assertEquals(listOf("Standard", "Standard"), left.extruders.map { it.nozzleType })
+            quiet()
+        } finally {
+            runBlocking {
+                SlicerEngine.run {
+                    selectPrinter(dual.presetFor("0.4")!!)
+                    setNozzleVolumeType(2, "Standard")
+                    selectPrinter(rack.presetFor("0.4")!!)
+                    setNozzleVolumeType(2, "Standard")
+                }
+            }
+        }
     }
 
     /**

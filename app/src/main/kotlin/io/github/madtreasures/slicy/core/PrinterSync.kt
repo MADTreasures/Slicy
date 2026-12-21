@@ -124,13 +124,16 @@ object PrinterSync {
         }
         val types = LinkedHashMap<Int, String>()
         val description = LinkedHashMap<Int, String>()
-        var differs = preset != null && preset != catalog.printer
+        // The catalog lists the kinds of the nozzle size that is selected now. Another size can have others (0.2 mm
+        // comes as Standard only): its kinds are checked when the size has been selected, see applyPrinterSetup().
+        val otherSize = preset != null && preset != catalog.printer
+        var differs = otherSize
         for (nozzle in status.nozzles) {
             if (dual && nozzle.id != NOZZLE_LEFT && nozzle.id != NOZZLE_RIGHT) continue
             val extruder = if (dual) nozzleToSlicerExtruder(nozzle.id) else catalog.mainExtruder
             val known = catalog.extruders.firstOrNull { it.index == extruder } ?: continue
             description[extruder] = listOfNotNull(nozzle.diameter?.let { "$it mm" }, nozzle.flowType.takeIf { it.isNotEmpty() }).joinToString(" ")
-            if (nozzle.flowType.isNotEmpty() && nozzle.flowType in known.nozzleTypes) {
+            if (nozzle.flowType.isNotEmpty() && (otherSize || nozzle.flowType in known.nozzleTypes)) {
                 types[extruder] = nozzle.flowType
                 if (known.nozzleType != nozzle.flowType) differs = true
             }
