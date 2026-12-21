@@ -199,6 +199,47 @@ class StepImportTest {
         assertEquals(listOf(1188L, 1188L), imported(compound, true).map { it.triangles })
     }
 
+    /** [texts] as one STEP file, each with ids of its own: bodies side by side, as a CAD program exports them. */
+    private fun merged(name: String, vararg texts: String): File {
+        val id = Regex("#([0-9]+)")
+        val data = StringBuilder()
+        var offset = 0
+        for (text in texts) {
+            val section = text.substring(text.indexOf("DATA;") + 5, text.lastIndexOf("ENDSEC;"))
+            data.append(id.replace(section) { "#" + (it.groupValues[1].toInt() + offset) })
+            offset += id.findAll(section).maxOf { it.groupValues[1].toInt() } + 10
+        }
+        val first = texts.first()
+        return File(work, name).apply {
+            writeText(first.substring(0, first.indexOf("DATA;") + 5) + data + first.substring(first.lastIndexOf("ENDSEC;")))
+        }
+    }
+
+    @Test
+    fun aFlatSurfaceBodyIsLeftOutAndTheSolidBesideItIsImported() {
+        // the open box reduced to its bottom: one planar face, a surface body that has no hull in 3D
+        val face = sample("open-shell").readText()
+            .replace("#16 = OPEN_SHELL('',(#17,#57,#97,#119,#141));", "#16 = OPEN_SHELL('',(#17));")
+            .replace("'OpenBox'", "'FlatFace'")
+        assertTrue(face.contains("OPEN_SHELL('',(#17));"))
+        val flat = File(work, "flat.step").apply { writeText(face) }
+        val both = merged("box-and-face.step", sample("box").readText(), face)
+        for (split in listOf(false, true)) {
+            val output = result("box-and-face")
+            StepConverter.convert(both.path, output.path, StepOptions(splitCompound = split))
+            engine {
+                clearScene()
+                assertEquals(1, openFile(output).objects)
+                val obj = importPending().objects.single()
+                assertEquals("Box", obj.name)
+                assertEquals(listOf("Box"), obj.parts.map { it.name })
+                assertEquals(12L, obj.triangles)
+            }
+            // with nothing printable in it the file stays refused
+            expectFileError { StepConverter.convert(flat.path, result("flat").path, StepOptions(splitCompound = split)) }
+        }
+    }
+
     @Test
     fun smallerDeflectionsGiveMoreTrianglesOnCurvedFaces() {
         val output = result("quality")

@@ -11,6 +11,7 @@
 #include <streambuf>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 #include <tbb/global_control.h>
@@ -99,6 +100,43 @@ struct Options
     }
 };
 
+// A part that the engine can place and the result format carries: a hull in 3D (see check_step_hulls()).
+bool placeable(const Slic3r::ModelVolume &part)
+{
+    const auto &mesh = part.mesh().its;
+    const auto &hull = part.get_convex_hull_shared_ptr();
+    return mesh.vertices.size() >= 4 && mesh.indices.size() >= 2 && hull && !hull->empty();
+}
+
+// The reader makes a part of every shell that has triangles, also of a flat surface body that a CAD program exports
+// beside the solids (a reference face, a split tool). Such a body encloses nothing and cannot be placed; it must not
+// cost the solids of the file. Bambu Studio drops objects without volume after loading as well
+// (Model::removed_objects_with_zero_volume()). Returns the number of parts dropped.
+size_t drop_flat_parts(Slic3r::Model &model)
+{
+    size_t dropped = 0;
+    for (size_t o = model.objects.size(); o-- > 0;) {
+        Slic3r::ModelObject *object = model.objects[o];
+        for (size_t v = object->volumes.size(); v-- > 0;) {
+            if (placeable(*object->volumes[v]))
+                continue;
+            std::vector<Slic3r::Geometry::Transformation> places;
+            for (const Slic3r::ModelVolume *part : object->volumes)
+                places.push_back(part->get_transformation());
+            places.erase(places.begin() + v);
+            object->delete_volume(v);
+            // (with one part left delete_volume() moves its place into the instances, which the converted model
+            // does not have yet: the part keeps its place)
+            for (size_t i = 0; i < object->volumes.size(); ++i)
+                object->volumes[i]->set_transformation(places[i]);
+            ++dropped;
+        }
+        if (object->volumes.empty())
+            model.delete_object(o);
+    }
+    return dropped;
+}
+
 // The host's trusted direct import uses the identical reader, skipping only the wire format.
 void convert(int input, int output, Slic3r::Model &model, const Options &options, const ProgressFn &progress)
 {
@@ -149,6 +187,8 @@ void convert(int input, int output, Slic3r::Model &model, const Options &options
         bool stop = false;
         status = reader.mesh(&model, stop, options.split, options.linear, options.angle);
         check_cancel();
+        if (status == Step::Step_Status::MESH_SUCCESS)
+            drop_flat_parts(model);
         if (status != Step::Step_Status::MESH_SUCCESS || model.objects.empty())
             throw Error("STEP file contains no usable mesh", "file");
         check_step_hulls(model);
