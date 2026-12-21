@@ -561,6 +561,20 @@ private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineReposi
     }
 }
 
+/** The percent that was typed into the size dialog, with a comma or a point; null if it is no number. */
+internal fun parsePercent(text: String): Double? = text.replace(',', '.').toDoubleOrNull()
+
+/**
+ * The sizes in percent that the size dialog takes for a copy that stands at [current] percent of the size in its
+ * file: 1 to 10000, and as far beyond as a tenth and ten times of what the copy has. The factor of a file that was
+ * converted from metres or inches stays with the copy (100000 % and 2540 %), and a project file can hold a smaller
+ * copy: the dialog has to take the value that it opens with, and the sizes around it.
+ */
+internal fun scaleLimits(current: Double): ClosedFloatingPointRange<Double> {
+    val has = current.takeIf { it.isFinite() && it > 0.0 } ?: 100.0
+    return minOf(1.0, has / 10)..maxOf(10000.0, has * 10)
+}
+
 @Composable
 private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepository, onFilaments: () -> Unit) {
     var askCopies by remember { mutableStateOf(false) }
@@ -690,6 +704,7 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
     }
     if (askScale) {
         val current = (here.firstOrNull { it.index == state.selectedInstance }?.scale?.x ?: 1.0) * 100
+        val limits = scaleLimits(current)
         TextInputDialog(
             title = stringResource(R.string.object_scale),
             initial = Format.mm(current),
@@ -697,13 +712,13 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
             keyboard = KeyboardType.Decimal,
             info = stringResource(R.string.object_scale_info),
             check = { text ->
-                val value = text.replace(',', '.').toDoubleOrNull()
-                if (value != null && value >= 1.0 && value <= 10000.0) null else "1 – 10000 %"
+                val value = parsePercent(text)
+                if (value != null && value in limits) null else "${Format.mm(limits.start)} – ${Format.mm(limits.endInclusive)} %"
             },
             onDismiss = { askScale = false },
             onConfirm = { text ->
                 askScale = false
-                engine.setScale(index, text.replace(',', '.').toDouble() / 100.0)
+                parsePercent(text)?.let { engine.setScale(index, it / 100.0) }
             },
         )
     }

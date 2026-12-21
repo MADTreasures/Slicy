@@ -118,7 +118,7 @@
     <string name="object_lay_flat">Auto-orient</string>
     <string name="object_rotate">%1$s +%2$d°</string>
     <string name="object_scale">Size</string>
-    <string name="object_scale_info">Size in percent of the original.</string>
+    <string name="object_scale_info">Size in percent of the original. A model that was converted from metres or inches when it was opened starts at 100000 % or 2540 %.</string>
     <string name="object_filament">Filament</string>
     <string name="object_multicolor">multi-coloured object</string>
 
