@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import kotlinx.serialization.json.Json
@@ -314,11 +315,27 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         try {
             return block()
         } finally {
-            synchronized(lock) {
-                busyOperations--
-                busyEndedNanos = System.nanoTime()
-            }
+            endBusy()
         }
+    }
+
+    private fun endBusy() {
+        synchronized(lock) {
+            busyOperations--
+            busyEndedNanos = System.nanoTime()
+        }
+    }
+
+    /**
+     * Holds the clock of [watch] for a transfer that does not go through this session, because it
+     * opens a file server connection of its own, until the returned object is closed: meanwhile
+     * the session does not connect again because the printer says nothing. Closing it again does
+     * nothing.
+     */
+    fun transferStarted(): Closeable {
+        synchronized(lock) { busyOperations++ }
+        val open = AtomicBoolean(true)
+        return Closeable { if (open.getAndSet(false)) endBusy() }
     }
 
     private class LinkException(val problem: LinkProblem, message: String, val certificate: CertificateInfo? = null) : Exception(message)

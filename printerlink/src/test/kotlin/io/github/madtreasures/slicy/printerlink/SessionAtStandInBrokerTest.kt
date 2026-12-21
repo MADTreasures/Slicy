@@ -244,6 +244,24 @@ class SessionAtStandInBrokerTest {
     }
 
     @Test
+    fun noNewConnectionWhileAFileComesFromThePrinterOverAConnectionOfItsOwn() {
+        // The app fetches the file of a job that other software started with a file server
+        // connection of its own, and tells the session so.
+        val session = session()
+        session.reconnectAfterSilenceMs = 2_000
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        val transfer = session.transferStarted()
+        Thread.sleep(6_000)
+        assertEquals("connections while the file came", 1, broker.connections.get())
+        transfer.close()
+        transfer.close() // a second close counts once
+        val ended = System.nanoTime()
+        waitFor("a second connection", timeoutMs = 20_000) { broker.connections.get() >= 2 }
+        assertTrue("connected again ${millisSince(ended)} ms after the file", millisSince(ended) >= 2_000)
+    }
+
+    @Test
     fun noNewConnectionWhileTheSessionWaitsForTheStartOfAJob() {
         val session = session()
         session.reconnectAfterSilenceMs = 2_000
