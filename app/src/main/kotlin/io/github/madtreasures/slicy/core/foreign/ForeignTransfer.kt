@@ -121,6 +121,8 @@ internal suspend fun fetchForeign(
             progress(percent)
         }
     }
+    // the printer may say nothing while it serves a large file: the session must not end its connection for that
+    val transfer = session.transferStarted()
     try {
         progress(-1)
         val address = LanGuard.resolve(endpoint.ip)
@@ -179,6 +181,7 @@ internal suspend fun fetchForeign(
     } catch (_: GeneralSecurityException) {
         throw ForeignFailure(ForeignProblem.TRANSFER)
     } finally {
+        transfer.close()
         part.delete()
     }
 }

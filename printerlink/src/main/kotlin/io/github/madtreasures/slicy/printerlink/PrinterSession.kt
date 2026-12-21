@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import kotlinx.serialization.json.Json
@@ -154,6 +155,18 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     private var lastMessageNanos = 0L
     private var lastPushAllNanos = 0L
 
+    // File transfers and start commands under way, and when the last of them ended: a printer
+    // may say nothing while it takes a file or reads it to start a job (see [watch]).
+    private var busyOperations = 0
+    private var busyEndedNanos = 0L
+
+    /**
+     * How long the printer may say nothing at all, although it is asked for its status, before
+     * the session ends the connection and connects again (see [watch]). Shorter in tests.
+     */
+    @Volatile
+    internal var reconnectAfterSilenceMs = RECONNECT_AFTER_SILENCE_MS
+
     @Volatile
     var linkState: LinkState = LinkState.Connecting
         private set
@@ -272,16 +285,57 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         setLinkState(LinkState.Closed)
     }
 
-    /** Stays here while the connection is up. Asks for a full status when the printer went quiet. */
+    /**
+     * Stays here while the connection is up. Asks for a full status when the printer went quiet,
+     * and returns, so that [run] connects again, once the printer has said nothing at all for
+     * [reconnectAfterSilenceMs]: its broker may still answer pings while the printer behind it
+     * no longer reports, and its status would stay as it was. Not while a file transfer or a
+     * start command is under way, nor before that time has passed since the last of them ended:
+     * a printer can say nothing while it takes a large file.
+     */
     private fun watch(mqtt: MqttClient) {
         while (!closed && mqtt.isConnected) {
+            val limitMs = reconnectAfterSilenceMs
             val quietFor: Long
+            val silentFor: Long
             synchronized(lock) {
-                lock.wait(5_000)
-                quietFor = (System.nanoTime() - lastMessageNanos) / 1_000_000
+                lock.wait((limitMs / 3).coerceIn(50L, 5_000L))
+                val now = System.nanoTime()
+                quietFor = (now - lastMessageNanos) / 1_000_000
+                silentFor = if (busyOperations > 0) 0L else (now - maxOf(lastMessageNanos, busyEndedNanos)) / 1_000_000
             }
-            if (!closed && mqtt.isConnected && quietFor > 30_000) requestFullStatus(force = false)
+            if (closed || !mqtt.isConnected || silentFor >= limitMs) return
+            if (quietFor > 30_000) requestFullStatus(force = false)
         }
+    }
+
+    /** Runs [block] as an operation during which the printer may say nothing (see [watch]). */
+    private inline fun <T> busy(block: () -> T): T {
+        synchronized(lock) { busyOperations++ }
+        try {
+            return block()
+        } finally {
+            endBusy()
+        }
+    }
+
+    private fun endBusy() {
+        synchronized(lock) {
+            busyOperations--
+            busyEndedNanos = System.nanoTime()
+        }
+    }
+
+    /**
+     * Holds the clock of [watch] for a transfer that does not go through this session, because it
+     * opens a file server connection of its own, until the returned object is closed: meanwhile
+     * the session does not connect again because the printer says nothing. Closing it again does
+     * nothing.
+     */
+    fun transferStarted(): Closeable {
+        synchronized(lock) { busyOperations++ }
+        val open = AtomicBoolean(true)
+        return Closeable { if (open.getAndSet(false)) endBusy() }
     }
 
     private class LinkException(val problem: LinkProblem, message: String, val certificate: CertificateInfo? = null) : Exception(message)
@@ -468,6 +522,23 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     fun stopPrint(): String = sendCommand("print", "stop", qos = 1, extra = mapOf("param" to ""))
 
     /**
+     * Switches the chamber light on or off as Bambu Studio does (DevLamp::CtrlSetChamberLight):
+     * one command for the light "chamber_light" and one for "chamber_light2", the second light of
+     * the H2 printers, to every model; the printers ignore a light they do not have. Neither
+     * command needs the developer mode of the LAN mode. The printer reports the new state with
+     * its status ([PrinterStatus.chamberLight]).
+     *
+     * @return false if a command did not go out because there is no connection
+     */
+    fun setChamberLight(on: Boolean): Boolean {
+        var sent = true
+        for (node in CHAMBER_LIGHTS) {
+            if (publishOrNull(lightCommand(nextSequenceId(), node, on), qos = 0) == null) sent = false
+        }
+        return sent
+    }
+
+    /**
      * Uploads a print file to the printer's storage (external storage: USB stick / SD card).
      * Blocks until the printer has confirmed the file.
      *
@@ -499,10 +570,10 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      */
     fun removeUpload(path: String): Boolean = withFileServer { ftp -> ftp.delete(path) }
 
-    private fun <T> withFileServer(block: (FtpsClient) -> T): T {
+    private fun <T> withFileServer(block: (FtpsClient) -> T): T = busy {
         val address = LanGuard.resolve(endpoint.ip)
         val trust = PrinterTrustManager(endpoint.serial, endpoint.pinnedCertificate)
-        return FtpsClient(address, PrinterTls.context(trust), endpoint.ftpPort).use { ftp ->
+        FtpsClient(address, PrinterTls.context(trust), endpoint.ftpPort).use { ftp ->
             ftp.connect("bblp", endpoint.accessCode)
             block(ftp)
         }
@@ -656,7 +727,11 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      * @param build creates the command for the given sequence id (see [PrintJob.startCommand])
      * @param jobId the job number used in the command
      */
-    fun startPrint(jobId: String, timeoutMs: Long = 150_000, build: (sequenceId: String) -> JsonObject): StartResult {
+    fun startPrint(jobId: String, timeoutMs: Long = 150_000, build: (sequenceId: String) -> JsonObject): StartResult = busy {
+        startPrintNow(jobId, timeoutMs, build)
+    }
+
+    private fun startPrintNow(jobId: String, timeoutMs: Long, build: (sequenceId: String) -> JsonObject): StartResult {
         val sequenceId = nextSequenceId()
         val command = build(sequenceId)
         // Which file the job prints: the printer only reports the job's number and name later,
@@ -875,6 +950,37 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     }
 
     companion object {
+        /**
+         * How long a printer may say nothing at all before a session connects to it again. Home
+         * Assistant's Bambu Lab integration counts a printer as offline after 60 s without a
+         * message; this stays above the 60 to 77 s after which sessions used to lose such a
+         * connection by accident (see [MqttClient]'s pings).
+         */
+        internal const val RECONNECT_AFTER_SILENCE_MS = 90_000L
+
+        /** The lights that [setChamberLight] switches, in Bambu Studio's order. */
+        internal val CHAMBER_LIGHTS = listOf("chamber_light", "chamber_light2")
+
+        /**
+         * Bambu Studio's command for one light (DevLamp::command_set_chamber_light and
+         * command_set_chamber_light2, with their default times, which only count for flashing).
+         */
+        internal fun lightCommand(sequenceId: String, node: String, on: Boolean): JsonObject = buildJsonObject {
+            put(
+                "system",
+                buildJsonObject {
+                    put("command", "ledctrl")
+                    put("led_node", node)
+                    put("sequence_id", sequenceId)
+                    put("led_mode", if (on) "on" else "off")
+                    put("led_on_time", 500)
+                    put("led_off_time", 500)
+                    put("loop_times", 1)
+                    put("interval_time", 1000)
+                },
+            )
+        }
+
         /**
          * Connects once to read the printer's certificate, without logging in. Used when a printer
          * is added by its IP address: the serial number is the certificate's common name.

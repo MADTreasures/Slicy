@@ -181,6 +181,7 @@
     <string name="printer_add">Add printer</string>
     <string name="printer_edit">Edit printer</string>
     <string name="printer_settings">Printer settings</string>
+    <string name="printer_lamp">Lamp</string>
     <string name="printer_switch">Switch printer</string>
     <string name="printer_none">No printer has been set up yet.</string>
     <string name="printer_none_info">The app finds printers in the same Wi-Fi network; the IP address can be entered by hand as well.</string>
