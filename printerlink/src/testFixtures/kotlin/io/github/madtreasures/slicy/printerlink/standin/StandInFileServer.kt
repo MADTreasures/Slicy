@@ -66,7 +66,7 @@ class StandInFileServer(
 
     /**
      * After this many bytes of a file the server stops reading and says nothing more on that
-     * connection until it is closed, like a file service that hangs.
+     * connection, like a file service that hangs, until [endStall] or until it is closed.
      */
     @Volatile
     var stallAfter: Long? = null
@@ -74,11 +74,24 @@ class StandInFileServer(
     /** The bytes of files read so far, over all transfers. */
     val received = AtomicLong()
 
-    private val released = CountDownLatch(1)
+    private val stallEnded = CountDownLatch(1)
+
+    @Volatile
+    private var stallAnswer: String? = null
     private val dataSockets = CopyOnWriteArrayList<Closeable>()
 
     init {
         startAccepting()
+    }
+
+    /**
+     * Ends what [stallAfter] began (once per server): the server says [answer] about the
+     * transfer it had stopped reading, keeps what came of the file and takes commands again.
+     * It leaves the data connection as it is: giving that up is the client's part.
+     */
+    fun endStall(answer: String = "426 Failure reading network stream.") {
+        stallAnswer = answer
+        stallEnded.countDown()
     }
 
     /** The commands with one of these verbs, e.g. "STOR", "DELE". */
@@ -143,6 +156,7 @@ class StandInFileServer(
         dataSockets.add(plain)
         val content = ByteArrayOutputStream()
         var complete = false
+        var stalled = false
         try {
             val tls = context.socketFactory.createSocket(plain, plain.inetAddress.hostAddress, plain.port, true) as SSLSocket
             tls.useClientMode = false
@@ -152,9 +166,10 @@ class StandInFileServer(
             while (true) {
                 val limit = stallAfter
                 if (limit != null && content.size() >= limit) {
-                    // hangs: neither reads nor answers, until this server is closed
-                    released.await()
-                    return
+                    // hangs: neither reads nor answers
+                    stalled = true
+                    stallEnded.await()
+                    break
                 }
                 val n = input.read(buffer)
                 if (n < 0) {
@@ -168,9 +183,15 @@ class StandInFileServer(
         } catch (e: IOException) {
             // the client dropped the data connection
         } finally {
-            runCatching { plain.close() }
+            if (!stalled) runCatching { plain.close() }
         }
         val bytes = content.toByteArray()
+        if (stalled) {
+            val answer = stallAnswer ?: return // this server is being closed
+            files[path] = bytes
+            say(answer)
+            return
+        }
         if (!complete) {
             // what came stays, as on a printer, until it is deleted
             files[path] = bytes
@@ -183,7 +204,7 @@ class StandInFileServer(
     }
 
     override fun close() {
-        released.countDown()
+        stallEnded.countDown()
         for (socket in dataSockets) runCatching { socket.close() }
         super.close()
     }

@@ -5,10 +5,14 @@ import io.github.madtreasures.slicy.printerlink.standin.StandInIdentity
 import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
+import java.io.InputStream
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.nio.file.Files
 import java.util.Random
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -104,5 +108,139 @@ class UploadEndingsTest {
         assertEquals(listOf("DELE $PATH", "STOR $PATH", "DELE $PATH"), server.requests("STOR", "DELE"))
         // nothing is there to remove a second time
         assertFalse(session.removeUpload(path))
+    }
+
+    /** A file of [length] bytes that is made up while it is read, so that a large one needs no memory. */
+    private class Generated(private val length: Long) : InputStream() {
+        private var position = 0L
+
+        override fun read(): Int = if (position >= length) -1 else (position++ and 0x7F).toInt()
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (position >= length) return -1
+            val n = minOf(len.toLong(), length - position).toInt()
+            for (i in 0 until n) b[off + i] = ((position + i) and 0x7F).toByte()
+            position += n
+            return n
+        }
+    }
+
+    /** An upload on a thread of its own, as one that hangs must not hang the test. */
+    private class Upload(run: () -> Unit) {
+        @Volatile
+        var outcome: Throwable? = null
+
+        @Volatile
+        var returned = false
+        val thread = thread(isDaemon = true, name = "upload") {
+            try {
+                run()
+                returned = true
+            } catch (e: Throwable) {
+                outcome = e
+            }
+        }
+    }
+
+    private fun waitFor(what: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000
+        while (System.nanoTime() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        fail("Timed out waiting for: $what")
+    }
+
+    /** Waits until the upload has stopped moving: the printer takes no more data and the buffers on the way are full. */
+    private fun waitUntilStuck(sent: AtomicLong) {
+        waitFor("the printer to take the first part") { server.received.get() >= server.stallAfter!! }
+        var last = -1L
+        var since = System.nanoTime()
+        waitFor("the upload to come to a halt") {
+            val now = sent.get()
+            if (now != last) {
+                last = now
+                since = System.nanoTime()
+            }
+            System.nanoTime() - since > 1_500_000_000L
+        }
+    }
+
+    @Test
+    fun uploadToAPrinterThatHasStoppedTakingDataCanBeCancelled() {
+        // The printer takes the first part of the file and then nothing more, without closing
+        // anything: switched off, out of reach of the Wi-Fi, or its file service hangs.
+        server.stallAfter = 256 * 1024L
+        val length = 256L * 1024 * 1024
+        val cancel = AtomicBoolean(false)
+        val sent = AtomicLong()
+        val client = client()
+        val upload = Upload { client.upload(PATH, Generated(length), length, progress = { sent.set(it) }, cancelled = { cancel.get() }) }
+        waitUntilStuck(sent)
+        assertTrue("the upload is waiting for the printer", upload.thread.isAlive)
+
+        val cancelledAt = System.nanoTime()
+        cancel.set(true)
+        upload.thread.join(20_000)
+        val took = (System.nanoTime() - cancelledAt) / 1_000_000
+        assertFalse("Cancel had no effect: the upload is stuck in a write to the printer", upload.thread.isAlive)
+        assertTrue("${upload.outcome}", upload.outcome is TransferCancelledException)
+        assertTrue("the cancel took $took ms", took < 10_000)
+        // and closing does not wait for a printer that says nothing
+        val closing = System.nanoTime()
+        client.close()
+        assertTrue((System.nanoTime() - closing) / 1_000_000 < 2_000)
+    }
+
+    @Test
+    fun cancelOfAStuckUploadRemovesWhatCameOfTheFileIfThePrinterStillAnswers() {
+        // The printer has stopped taking data, but it is still there: a moment after the cancel
+        // it reports the broken transfer, as one does that was only busy for a while.
+        server.stallAfter = 256 * 1024L
+        val length = 256L * 1024 * 1024
+        val cancel = AtomicBoolean(false)
+        val sent = AtomicLong()
+        val client = client()
+        val upload = Upload { client.upload(PATH, Generated(length), length, progress = { sent.set(it) }, cancelled = { cancel.get() }) }
+        waitUntilStuck(sent)
+        cancel.set(true)
+        server.endStall()
+        upload.thread.join(20_000)
+        assertFalse("Cancel had no effect: the upload is stuck in a write to the printer", upload.thread.isAlive)
+        assertTrue("${upload.outcome}", upload.outcome is TransferCancelledException)
+        assertNull("the part of the file must not stay on the printer", server.files[PATH])
+        client.close()
+        assertEquals(listOf("STOR $PATH", "DELE $PATH", "QUIT"), server.requests("STOR", "DELE", "QUIT"))
+    }
+
+    @Test
+    fun uploadToAPrinterThatHasStoppedTakingDataEndsByItself() {
+        server.stallAfter = 256 * 1024L
+        val length = 256L * 1024 * 1024
+        val sent = AtomicLong()
+        val client = client()
+        val upload = Upload { client.upload(PATH, Generated(length), length, progress = { sent.set(it) }, stallTimeoutMs = 4_000) }
+        waitUntilStuck(sent)
+        // about 1.5 s of the 4 s have passed; then the transfer is dropped and the printer gets 3 s to say something
+        upload.thread.join(25_000)
+        assertFalse("the upload is stuck in a write to the printer", upload.thread.isAlive)
+        val outcome = upload.outcome
+        assertTrue("$outcome", outcome is SocketTimeoutException)
+        assertEquals("The printer has stopped taking the file", outcome!!.message)
+        assertTrue("${sent.get()} bytes were sent", sent.get() in server.stallAfter!!..length / 2)
+    }
+
+    @Test
+    fun aSlowPrinterIsNotTakenForOneThatHasStopped() {
+        // The printer takes about 800 KB a second, so the file needs about 10 s: far longer
+        // than it may go without taking anything (3 s here), which is no limit for the upload.
+        server.readPauseMs = 20
+        val length = 8L * 1024 * 1024
+        val client = client()
+        val started = System.nanoTime()
+        client.upload(PATH, Generated(length), length, stallTimeoutMs = 3_000)
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertEquals(length, server.files[PATH]!!.size.toLong())
+        assertTrue("the upload took $took ms", took > 6_000)
     }
 }

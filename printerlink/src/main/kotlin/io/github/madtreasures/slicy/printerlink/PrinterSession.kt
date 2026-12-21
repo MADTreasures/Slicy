@@ -463,9 +463,12 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      * Uploads a print file to the printer's storage (external storage: USB stick / SD card).
      * Blocks until the printer has confirmed the file.
      *
+     * @param cancelled asked again and again while the file goes out, at times from another
+     *        thread than the caller's (see [FtpsClient.upload])
      * @return the path the file has on the printer's storage (for [removeUpload])
      * @throws FtpException e.g. 530 wrong access code, 553/550/552 storage missing, full or read-only
      * @throws TransferCancelledException if [cancelled] returned true
+     * @throws SocketTimeoutException if the printer stopped taking the file, or never confirmed it
      */
     fun upload(file: File, remoteName: String, progress: (sent: Long, total: Long) -> Unit, cancelled: () -> Boolean): String {
         val total = file.length()

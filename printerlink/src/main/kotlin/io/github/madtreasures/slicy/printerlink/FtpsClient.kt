@@ -48,6 +48,9 @@ class FtpsClient(
     var lastDataSessionReused = false
         private set
 
+    // Set when the printer did not answer on the control connection: [close] does not wait for it either.
+    private var unresponsive = false
+
     init {
         require(LanGuard.isLocal(address)) { "Not an address in the local network" }
     }
@@ -203,9 +206,9 @@ class FtpsClient(
      * Drops a data connection whose transfer ended early and reads the server's answer to that,
      * so that the control connection stays usable. Returns that answer, or null.
      */
-    private fun abortTransfer(data: TlsEngineSocket): Reply? {
+    private fun abortTransfer(data: TlsEngineSocket, timeoutMs: Int = replyTimeoutMs): Reply? {
         data.abort()
-        return runCatching { readReply() }.getOrNull()
+        return runCatching { readReply(timeoutMs) }.getOrNull()
     }
 
     /**
@@ -280,9 +283,14 @@ class FtpsClient(
      * @param progress called with the number of bytes sent so far
      * @param cancelled polled between blocks, and once more when the printer has confirmed the
      *        file; when it returns true the upload is aborted with a [TransferCancelledException]
-     *        and the file is removed from the printer, as far as it got there
+     *        and the file is removed from the printer, as far as it got there. While a block
+     *        waits to be taken by the printer it is polled from another thread.
      * @param completionTimeoutMs how long to wait for the printer to confirm that it has stored
      *        the file (an H2D can take more than 30 seconds)
+     * @param stallTimeoutMs how long the printer may take no data at all before the upload is
+     *        given up with a [SocketTimeoutException]. It is no limit for the whole upload: a
+     *        slow printer, or one that pauses while it writes to its storage, has all the time
+     *        it needs as long as it goes on taking data.
      */
     fun upload(
         path: String,
@@ -291,12 +299,14 @@ class FtpsClient(
         progress: (Long) -> Unit = {},
         cancelled: () -> Boolean = { false },
         completionTimeoutMs: Int = 180_000,
+        stallTimeoutMs: Int = 120_000,
     ) {
         val data = openDataConnection("STOR $path")
         var sent = 0L
         var failure: IOException? = null // the network
         var stopped: Throwable? = null // anything on this side: reading the file, a callback
         var wasCancelled = false
+        val watch = WriteWatch(data, cancelled, stallTimeoutMs)
         try {
             val buffer = ByteArray(64 * 1024)
             while (true) {
@@ -307,7 +317,7 @@ class FtpsClient(
                 val n = source.read(buffer)
                 if (n < 0) break
                 try {
-                    data.output.write(buffer, 0, n)
+                    watch.during { data.output.write(buffer, 0, n) }
                 } catch (e: IOException) {
                     failure = e
                     break
@@ -315,23 +325,32 @@ class FtpsClient(
                 sent += n
                 progress(sent)
             }
+            // End of file: the printer now writes the file to its storage and then confirms.
+            if (!wasCancelled && failure == null) watch.during { data.finishOutput() }
         } catch (e: Throwable) {
             stopped = e
+        } finally {
+            watch.close()
         }
 
-        if (wasCancelled || failure != null || stopped != null) {
-            // The server answers the broken transfer; that reply has to be consumed.
-            val answer = abortTransfer(data)
-            runCatching { delete(path) }
+        val gaveUp = watch.verdict
+        if (wasCancelled || failure != null || stopped != null || gaveUp != null) {
+            // The server answers the broken transfer; that reply has to be consumed. A printer
+            // that had stopped taking data may not answer at all: it gets a short time for it,
+            // and without an answer the connection is not asked for anything more.
+            val answer = if (gaveUp == null) abortTransfer(data) else abortTransfer(data, minOf(replyTimeoutMs, STUCK_REPLY_TIMEOUT_MS))
+            if (gaveUp == null || answer != null) runCatching { delete(path) } else unresponsive = true
             stopped?.let { throw it }
-            if (wasCancelled) throw TransferCancelledException()
+            watch.thrown?.let { throw it }
+            if (wasCancelled || gaveUp == WriteWatch.Verdict.CANCELLED) throw TransferCancelledException()
+            if (gaveUp == WriteWatch.Verdict.STALLED) {
+                throw SocketTimeoutException("The printer has stopped taking the file").apply { initCause(failure) }
+            }
             // The server's reason (storage full, data connection refused, ...) says more than "broken pipe".
             if (answer != null && answer.code >= 400) throw FtpException(answer.code, answer.text).apply { initCause(failure) }
             throw failure!!
         }
 
-        // End of file: the printer now writes the file to its storage and then confirms.
-        data.finishOutput()
         val reply = try {
             readReply(completionTimeoutMs)
         } catch (e: SocketTimeoutException) {
@@ -357,6 +376,89 @@ class FtpsClient(
             reply == null -> throw SocketTimeoutException("The printer did not confirm the upload")
             reply.code in 200..299 -> return
             else -> throw FtpException(reply.code, reply.text)
+        }
+    }
+
+    /**
+     * Watches the writes of an upload from a thread of its own. A write to a printer that has
+     * stopped taking data does not return by itself (a socket has no time limit for writing),
+     * and the loop of [upload] cannot ask whether the transfer was cancelled while it is stuck
+     * in one. The watch ends such a write by dropping the data connection.
+     */
+    private class WriteWatch(
+        private val data: TlsEngineSocket,
+        private val cancelled: () -> Boolean,
+        private val stallTimeoutMs: Int,
+    ) : Closeable {
+        enum class Verdict { STALLED, CANCELLED, FAILED }
+
+        /** Why the watch dropped the data connection; null if it did not. Final once [close] has returned. */
+        @Volatile
+        var verdict: Verdict? = null
+            private set
+
+        /** What [cancelled] threw when the watch asked it ([Verdict.FAILED]). */
+        @Volatile
+        var thrown: Throwable? = null
+            private set
+
+        @Volatile
+        private var writing = false
+
+        @Volatile
+        private var writingSince = 0L
+        private var done = false // guarded by this
+        private val thread = Thread({ run() }, "slicy-upload-watch").apply {
+            isDaemon = true
+            start()
+        }
+
+        /** Runs [write], which hands data to the printer, under the watch. */
+        fun during(write: () -> Unit) {
+            writingSince = System.nanoTime()
+            writing = true
+            try {
+                write()
+            } finally {
+                writing = false
+            }
+        }
+
+        private fun run() {
+            while (true) {
+                try {
+                    Thread.sleep(WATCH_POLL_MS)
+                } catch (e: InterruptedException) {
+                    return
+                }
+                if (!writing) continue
+                val waitedMs = (System.nanoTime() - writingSince) / 1_000_000
+                val reason = try {
+                    when {
+                        waitedMs >= stallTimeoutMs -> Verdict.STALLED
+                        // A block that is taken in the usual time is left to the loop of upload,
+                        // which asks between two blocks.
+                        waitedMs >= CANCEL_GRACE_MS && cancelled() -> Verdict.CANCELLED
+                        else -> null
+                    }
+                } catch (e: Throwable) {
+                    thrown = e
+                    Verdict.FAILED
+                }
+                if (reason == null) continue
+                synchronized(this) {
+                    if (done) return
+                    verdict = reason
+                }
+                data.abort()
+                return
+            }
+        }
+
+        /** Ends the watch. Without a [verdict] by now it leaves the data connection alone for good. */
+        override fun close() {
+            synchronized(this) { done = true }
+            thread.interrupt()
         }
     }
 
@@ -402,6 +504,15 @@ class FtpsClient(
 
     companion object {
         private const val MAX_LISTING_BYTES = 4 * 1024 * 1024
+
+        // How often the watch of an upload looks at the write in progress.
+        private const val WATCH_POLL_MS = 200L
+
+        // A cancel ends a write that has waited this long to be taken by the printer.
+        private const val CANCEL_GRACE_MS = 2_000L
+
+        // What a printer that had stopped taking data gets to answer the broken transfer.
+        private const val STUCK_REPLY_TIMEOUT_MS = 3_000
 
         // "-rw-r--r--    1 1000     1000      1632221 Jun 17  2025 name with spaces.3mf"
         private val LIST_LINE = Regex("""^([-dlbcps])[-rwxsStT]{9}\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s(.+)$""")
@@ -518,12 +629,14 @@ class FtpsClient(
     override fun close() {
         val tls = control ?: return
         try {
-            controlSocket?.soTimeout = 3000
-            tls.output.write("QUIT\r\n".toByteArray(StandardCharsets.US_ASCII))
-            tls.output.flush()
-            // The server's goodbye (read from [control], so that is dropped only afterwards):
-            // once it is here, the server has taken the end of the session.
-            runCatching { readLine() }
+            if (!unresponsive) {
+                controlSocket?.soTimeout = 3000
+                tls.output.write("QUIT\r\n".toByteArray(StandardCharsets.US_ASCII))
+                tls.output.flush()
+                // The server's goodbye (read from [control], so that is dropped only afterwards):
+                // once it is here, the server has taken the end of the session.
+                runCatching { readLine() }
+            }
         } catch (e: IOException) {
             // closing anyway
         } finally {
