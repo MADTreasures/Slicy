@@ -24,6 +24,13 @@ class SlicyApp : Application() {
     lateinit var history: JobHistory
         private set
 
+    /**
+     * The screen has taken what it was started or called with since this process began. Whatever a
+     * file among that has put onto the plate lives as long as the process does, also when the screen
+     * is closed and started again.
+     */
+    var startTaken = false
+
     private var language = ""
 
     override fun onCreate() {
