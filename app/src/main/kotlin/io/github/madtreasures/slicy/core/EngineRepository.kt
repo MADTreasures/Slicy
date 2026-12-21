@@ -1117,8 +1117,7 @@ class EngineRepository internal constructor(
         val file = state.slices.values.firstOrNull { it.result.size > 0 }?.file ?: return false
         return withContext(Dispatchers.IO) {
             try {
-                val output = app.contentResolver.openOutputStream(uri, "w") ?: return@withContext false
-                output.use { out -> file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+                ExportFiles.replace(app.contentResolver, uri, file)
                 true
             } catch (e: Exception) {
                 false
