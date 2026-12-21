@@ -18,16 +18,18 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Read the started plate off the UI thread. The visitor can see a partial file, so only publish
- * its scene after the reader has checked the final length and checksum.
+ * Read a plate of [entry] off the UI thread: the started one, or another plate of the same file that
+ * the printer prints. The visitor can see a partial file, so only publish its scene after the reader
+ * has checked the final length and checksum.
  */
-internal fun readJobScene(entry: JobEntry): JobScene? {
-    val file = entry.snapshot ?: return null
+internal fun readJobScene(entry: JobEntry, plate: Int = entry.record.plate): JobScene? {
+    val file = entry.snapshotForPlate(plate) ?: return null
     return try {
         val length = file.length()
         if (length <= 0L || length > JobSnapshot.MAX_BYTES + 4L) return null
-        if (entry.record.snapshotBytes > 0L && length != entry.record.snapshotBytes) return null
-        val reader = SceneReader(entry.record.plate)
+        val recorded = if (plate == entry.record.plate) entry.record.snapshotBytes else entry.record.otherSnapshotBytes[plate] ?: 0L
+        if (recorded > 0L && length != recorded) return null
+        val reader = SceneReader(plate)
         file.inputStream().use { JobSnapshot.read(it, reader, length) }
         reader.scene()
     } catch (_: IOException) {

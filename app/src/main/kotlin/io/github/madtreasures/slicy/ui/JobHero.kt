@@ -58,8 +58,12 @@ internal sealed interface JobSceneState {
 // A cancelled read may still be finishing on its thread. Do not decode two large files at once.
 private val snapshotDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-private suspend fun loadScene(entry: JobEntry, read: (JobEntry) -> JobScene? = ::readJobScene): JobSceneState {
-    val scene = withContext(snapshotDispatcher) { read(entry) } ?: return JobSceneState.Failed
+private suspend fun loadScene(
+    entry: JobEntry,
+    plate: Int = entry.record.plate,
+    read: (JobEntry, Int) -> JobScene? = ::readJobScene,
+): JobSceneState {
+    val scene = withContext(snapshotDispatcher) { read(entry, plate) } ?: return JobSceneState.Failed
     return JobSceneState.Ready(scene)
 }
 
@@ -67,26 +71,30 @@ private suspend fun loadScene(entry: JobEntry, read: (JobEntry) -> JobScene? = :
 // this key alone; removing the snapshot or switching job, plate or printer changes it.
 private data class SnapshotKey(val id: String, val serial: String, val plate: Int, val file: File)
 
-private val JobEntry.sceneKey: SnapshotKey?
-    get() = snapshot?.let { SnapshotKey(record.id, record.printer.serial, record.plate, it) }
+private fun JobEntry.sceneKey(plate: Int = record.plate): SnapshotKey? =
+    snapshotForPlate(plate)?.let { SnapshotKey(record.id, record.printer.serial, plate, it) }
 
 /** One decoded dashboard snapshot across rotation, full screen and visits to the camera. */
-internal class JobSceneCache(private val read: (JobEntry) -> JobScene? = ::readJobScene) : ViewModel() {
+internal class JobSceneCache(private val read: (JobEntry, Int) -> JobScene? = ::readJobScene) : ViewModel() {
     private var cached by mutableStateOf<Pair<SnapshotKey, JobSceneState>?>(null)
 
     // Check identity when reading as well: the first frame of a new job precedes its effect.
-    operator fun get(entry: JobEntry): JobSceneState? = cached?.takeIf { it.first == entry.sceneKey }?.second
+    operator fun get(entry: JobEntry, plate: Int = entry.record.plate): JobSceneState? =
+        cached?.takeIf { it.first == entry.sceneKey(plate) }?.second
 
-    /** Called by a keyed effect on the main thread. Cancellation discards late results of [loadScene]. */
-    suspend fun update(entry: JobEntry?, visible: Boolean) {
-        val key = entry?.sceneKey
+    /**
+     * Called by a keyed effect on the main thread. Cancellation discards late results of [loadScene].
+     * [plate]: the plate of [entry] to show, the one that was sent unless the printer prints another.
+     */
+    suspend fun update(entry: JobEntry?, visible: Boolean, plate: Int = entry?.record?.plate ?: 0) {
+        val key = entry?.sceneKey(plate)
         if (key == null || !visible && (!entry.record.outcome.open || cached?.second !is JobSceneState.Ready)) {
             cached = null
             return
         }
         if (cached?.first == key) return
         cached = null
-        if (visible) cached = key to loadScene(entry, read)
+        if (visible) cached = key to loadScene(entry, plate, read)
     }
 }
 
@@ -95,14 +103,15 @@ internal class JobSceneCache(private val read: (JobEntry) -> JobScene? = ::readJ
 internal fun dashboardJobScene(display: JobDisplay, visible: Boolean): JobSceneState {
     val cache: JobSceneCache = viewModel()
     val entry = display.entry?.takeUnless { display.loading || display.missing }
-    LaunchedEffect(cache, entry?.sceneKey, visible, !visible && entry?.record?.outcome?.open == true) {
-        onMain { cache.update(entry, visible) }
+    val plate = display.plate
+    LaunchedEffect(cache, entry?.sceneKey(plate), visible, !visible && entry?.record?.outcome?.open == true) {
+        onMain { cache.update(entry, visible, plate) }
     }
     return when {
         display.loading -> JobSceneState.Loading
         display.missing -> JobSceneState.Missing
-        entry?.snapshot == null -> JobSceneState.Empty
-        else -> cache[entry] ?: JobSceneState.Loading
+        entry?.snapshotForPlate(plate) == null -> JobSceneState.Empty
+        else -> cache[entry, plate] ?: JobSceneState.Loading
     }
 }
 
@@ -158,7 +167,7 @@ private fun SceneNotice(fullScreen: Boolean, label: Int, info: Int = 0) {
 /** The detail always shows the whole job. Only the dashboard keeps a scene after leaving it. */
 @Composable
 internal fun HistoryJobHero(entry: JobEntry, modifier: Modifier) {
-    key(entry.sceneKey, entry.record.id) {
+    key(entry.sceneKey(), entry.record.id) {
         if (entry.snapshot == null) {
             JobPicture(entry, modifier)
         } else {

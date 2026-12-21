@@ -123,6 +123,20 @@ class JobSceneReaderTest {
     }
 
     @Test
+    fun anotherPlateOfTheSameFileIsReadFromItsOwnSnapshot() {
+        val sent = saved()
+        val file = saved(plate = 1, heights = floatArrayOf(0.2f, 0.4f)).snapshot!!
+        val entry = sent.copy(record = sent.record.copy(otherSnapshotBytes = mapOf(1 to file.length())), otherSnapshots = mapOf(1 to file))
+        assertArrayEquals(floatArrayOf(0.2f, 0.4f), readJobScene(entry, 1)!!.layerHeights, 0f)
+        assertArrayEquals(layers, readJobScene(entry)!!.layerHeights, 0f)
+        assertNull(readJobScene(entry, 3))
+        // The size kept for that plate must fit, and its file must be of that plate.
+        assertNull(readJobScene(entry.copy(record = entry.record.copy(otherSnapshotBytes = mapOf(1 to file.length() + 1))), 1))
+        val renumbered = entry.copy(record = entry.record.copy(otherSnapshotBytes = mapOf(3 to file.length())), otherSnapshots = mapOf(3 to file))
+        assertNull(readJobScene(renumbered, 3))
+    }
+
+    @Test
     fun missingWrongAndDamagedPlatesCannotBecomePictures() {
         val good = saved()
         val other = saved(plate = 3)
