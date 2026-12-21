@@ -720,9 +720,10 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
     if (askScale) {
         val current = (here.firstOrNull { it.index == state.selectedInstance }?.scale?.x ?: 1.0) * 100
         val limits = scaleLimits(current)
+        val shown = Format.mm(current)
         TextInputDialog(
             title = stringResource(R.string.object_scale),
-            initial = Format.mm(current),
+            initial = shown,
             suffix = "%",
             keyboard = KeyboardType.Decimal,
             info = stringResource(R.string.object_scale_info),
@@ -733,7 +734,8 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
             onDismiss = { askScale = false },
             onConfirm = { text ->
                 askScale = false
-                parsePercent(text)?.let { engine.setScale(index, it / 100.0) }
+                // the size as shown is rounded (33.3 for a third): "OK" on it leaves the copies and their slice as they are
+                if (text != shown) parsePercent(text)?.let { engine.setScale(index, it / 100.0) }
             },
         )
     }
@@ -799,7 +801,7 @@ internal fun PreviewPanel(
                 val shown = layers.coerceIn(1, paths.layerCount)
                 val label = @Composable { modifier: Modifier ->
                     Text(
-                        stringResource(R.string.preview_layer, shown, paths.layerCount, Format.mm(paths.layerZ[shown - 1].toDouble())),
+                        stringResource(R.string.preview_layer, shown, paths.layerCount, Format.fineMm(paths.layerZ[shown - 1].toDouble())),
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = TABULAR_NUMBERS),
                         color = SlicyColors.Text,
                         modifier = modifier,

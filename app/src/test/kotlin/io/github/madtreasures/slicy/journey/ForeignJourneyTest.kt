@@ -128,7 +128,7 @@ class ForeignJourneyTest : ConnectedModelJourney() {
         assertArrayEquals(bytes, local.file.readBytes())
         press(R.string.action_show_result)
         val layers = local.result.layers
-        assertShown(text(R.string.preview_layer, layers, layers, Format.mm(20.0)))
+        assertShown(text(R.string.preview_layer, layers, layers, Format.fineMm(20.0)))
     }
 
     /** Export two plates and remove the second from Files, leaving a usable first preview. */

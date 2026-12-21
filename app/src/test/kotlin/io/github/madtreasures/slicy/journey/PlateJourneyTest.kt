@@ -202,7 +202,7 @@ class PlateProjectJourneyTest : ModelJourney() {
         val paths = outcome.toolpaths!!
         assertEquals(height, paths.layerZ.last(), 0.001f)
         assertEquals(outcome.result.layers, paths.layerCount)
-        assertShown(text(R.string.preview_layer, paths.layerCount, paths.layerCount, Format.mm(height.toDouble())))
+        assertShown(text(R.string.preview_layer, paths.layerCount, paths.layerCount, Format.fineMm(height.toDouble())))
     }
 
     private fun removeSecondPlate() {

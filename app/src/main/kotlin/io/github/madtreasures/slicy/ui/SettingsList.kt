@@ -152,7 +152,7 @@ private fun SettingRow(info: SettingInfo, onToggle: (Boolean) -> Unit, onOpen: (
 
 /** Lets the user change one option. What the option does waits behind the ⓘ of the title. */
 @Composable
-private fun SettingDialog(info: SettingInfo, onDismiss: () -> Unit, onChange: (String) -> Unit) {
+internal fun SettingDialog(info: SettingInfo, onDismiss: () -> Unit, onChange: (String) -> Unit) {
     val defaultText = valueText(info, info.default)
     val tooltip = info.tooltip.trim()
     val defaultNote = if (info.modified) stringResource(R.string.settings_default_is, defaultText) else ""
@@ -182,9 +182,10 @@ private fun SettingDialog(info: SettingInfo, onDismiss: () -> Unit, onChange: (S
             val numeric = info.type == SettingType.FLOAT || info.type == SettingType.INT || info.type == SettingType.PERCENT
             val rangeText = when {
                 !numeric -> ""
-                info.min != null && info.max != null -> stringResource(R.string.settings_range, Format.mm(info.min!!), Format.mm(info.max!!))
-                info.min != null -> stringResource(R.string.settings_min, Format.mm(info.min!!))
-                info.max != null -> stringResource(R.string.settings_max, Format.mm(info.max!!))
+                // the limits that checkValue applies, written like the value in the field
+                info.min != null && info.max != null -> stringResource(R.string.settings_range, Format.plain(info.min!!), Format.plain(info.max!!))
+                info.min != null -> stringResource(R.string.settings_min, Format.plain(info.min!!))
+                info.max != null -> stringResource(R.string.settings_max, Format.plain(info.max!!))
                 else -> ""
             }
             val invalid = stringResource(R.string.settings_invalid)

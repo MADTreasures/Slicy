@@ -11,6 +11,7 @@ import io.github.madtreasures.slicy.R
 import java.io.File
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -83,5 +84,24 @@ class SizeJourneyTest : Journey() {
         pressInDialog(R.string.action_cancel)
         assertTrue(closed())
         assertEquals(20.0, width(), 0.01)
+
+        // a size that the dialog can only show rounded: "OK" on it leaves the copy as it is, and its slice with it
+        openSize()
+        rule.onNode(field).performTextReplacement("33333,3333")
+        pressInDialog(R.string.action_ok)
+        waitFor("a holder of a third of 40 mm", 60) { closed() && engine.busy == null && abs(width() - 40.0 / 3) < 0.001 }
+        press(R.string.action_deselect)
+        press(R.string.action_slice)
+        waitFor("the sliced plate", 900) { engine.slice != null && engine.busy == null }
+        press(R.string.action_back)
+        waitFor("the set-up of the plate") { exists(clickable(text(R.string.action_show_result))) }
+        tapPlate(0.5f, 0.5f)
+        waitFor("the object to be selected again") { engine.selectedObject == 0 }
+        openSize()
+        assertEquals("33333,3", typed())
+        pressInDialog(R.string.action_ok)
+        waitFor("the dialog to close", 15) { closed() && engine.busy == null }
+        assertNotNull("the slice stays", engine.slice)
+        assertEquals(40.0 / 3, width(), 0.0001)
     }
 }

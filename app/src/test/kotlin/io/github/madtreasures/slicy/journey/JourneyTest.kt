@@ -273,7 +273,7 @@ class JourneyTest : Journey() {
         idle()
         pressInDialog(R.string.action_ok)
         assertShown(text(R.string.settings_out_of_range))
-        assertShown(text(R.string.settings_range, Format.mm(option.min!!), Format.mm(option.max!!)))
+        assertShown(text(R.string.settings_range, Format.plain(option.min!!), Format.plain(option.max!!)))
         shot("setting-out-of-range")
         pressInDialog(R.string.action_cancel)
         assertFalse("nothing was changed", runBlocking { app.engine.describeSettings(EngineSession.SCOPE_PROCESS, listOf(option.key)) }.single().modified)
