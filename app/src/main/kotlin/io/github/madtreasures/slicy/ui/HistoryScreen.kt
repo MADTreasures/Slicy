@@ -217,7 +217,8 @@ fun HistoryScreen(
             .statusBarsPadding(),
     ) {
         TopBar(stringResource(R.string.tab_history), info = stringResource(R.string.history_info)) {
-            if (history.jobs.isNotEmpty()) {
+            // folders that cannot be read are not in the list, but go with it
+            if (history.jobs.isNotEmpty() || history.unreadable > 0) {
                 Box {
                     IconAction(SlicyIcons.More, stringResource(R.string.action_more), onClick = { menuOpen = true })
                     SlicyMenu(expanded = menuOpen, onDismiss = { menuOpen = false }) {

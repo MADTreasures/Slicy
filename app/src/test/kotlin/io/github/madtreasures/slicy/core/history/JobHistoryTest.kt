@@ -16,6 +16,7 @@ import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -377,6 +378,20 @@ class JobHistoryTest {
         while (history.state.value.outcomeOf("Kurz") != JobOutcome.UNKNOWN && System.nanoTime() < deadline) Thread.sleep(50)
         assertEquals(listOf("Lang" to JobOutcome.SENT, "Kurz" to JobOutcome.UNKNOWN), history.state.value.outcomes())
         assertEquals(until + 1, history.state.value.jobs.last().record.outcomeAt)
+    }
+
+    @Test
+    fun foldersThatCannotBeReadCanBeClearedEvenWithoutAnyJob() {
+        val later = File(root, "later").apply { mkdirs() }
+        File(later, JobStore.RECORD).writeText("{\"format\":99,\"id\":\"later\"}")
+        File(later, JobStore.PRINT_FILE).writeBytes(ByteArray(1024))
+        val history = history()
+        val state = history.settled()
+        assertEquals(emptyList<JobEntry>(), state.jobs)
+        assertEquals(1, state.unreadable)
+        history.clear()
+        assertEquals(HistoryState(loaded = true), history.settled())
+        assertFalse(later.exists())
     }
 
     @Test

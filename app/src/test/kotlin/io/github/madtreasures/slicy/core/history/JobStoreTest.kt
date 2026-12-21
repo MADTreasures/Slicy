@@ -227,6 +227,7 @@ class JobStoreTest {
         // what cannot be read is left as it is, with its files: it may be of a later version of the app
         val unreadable = setOf("garbage", "cut", "later", "moved", "huge", "empty-object")
         assertEquals(setOf("good", "other") + unreadable, root.list()!!.toSet())
+        assertEquals(unreadable.size, again.unreadableCount)
         assertTrue(File(root, "later/" + JobStore.PRINT_FILE).isFile)
         assertEquals(200L, File(root, "later/" + JobStore.SNAPSHOT).length())
         assertFalse(File(File(root, "other"), JobStore.RECORD + ".part").exists())
@@ -238,6 +239,7 @@ class JobStoreTest {
         // clearing the history removes it too
         again.clear()
         assertEquals(emptySet<String>(), root.list()!!.toSet())
+        assertEquals(0, again.unreadableCount)
     }
 
     @Test

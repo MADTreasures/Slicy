@@ -52,6 +52,20 @@ class HistoryScreenTest {
     private fun menu() = rule.onAllNodes(hasContentDescription(text(R.string.action_more)) and hasClickAction())
 
     @Test
+    fun foldersThatCannotBeReadCanBeClearedFromAnEmptyList() {
+        show(HistoryState(loaded = true))
+        assertTrue(menu().fetchSemanticsNodes().isEmpty())
+        var cleared = 0
+        show(HistoryState(loaded = true, unreadable = 1), onClear = { cleared++ })
+        assertTrue(exists(text(R.string.history_empty)))
+        menu().onFirst().performClick()
+        rule.onAllNodes(hasText(text(R.string.history_clear)) and hasClickAction()).onFirst().performClick()
+        rule.onAllNodes(hasText(text(R.string.history_clear)) and hasClickAction() and hasAnyAncestor(isDialog())).onFirst().performClick()
+        rule.waitForIdle()
+        assertEquals(1, cleared)
+    }
+
+    @Test
     fun todayAndYesterdayAreThoseOfTheDayTheListIsLookedAt() {
         val evening = Calendar.getInstance().apply {
             set(2026, Calendar.MARCH, 10, 20, 0, 0)

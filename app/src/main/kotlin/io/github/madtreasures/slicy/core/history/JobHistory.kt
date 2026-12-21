@@ -28,6 +28,11 @@ data class HistoryState(
     val loaded: Boolean = false,
     /** newest first */
     val jobs: List<JobEntry> = emptyList(),
+    /**
+     * Folders of jobs whose records cannot be read (damaged, or written by a later version of the
+     * app): not in [jobs], they stay until the history is cleared.
+     */
+    val unreadable: Int = 0,
 ) {
     fun job(id: String): JobEntry? = jobs.firstOrNull { it.record.id == id }
 }
@@ -186,7 +191,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     }
 
     private fun publish(jobs: List<JobEntry>) {
-        mutableState.value = HistoryState(loaded = true, jobs = jobs)
+        mutableState.value = HistoryState(loaded = true, jobs = jobs, unreadable = store.unreadableCount)
         scheduleExpiry(jobs)
     }
 
