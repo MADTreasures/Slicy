@@ -56,6 +56,8 @@
     <string name="error_file_too_large_info">So große Modelldateien öffnet Slicy nicht. Speichere das Modell mit weniger Dreiecken oder als binäre STL- oder 3MF-Datei und öffne es erneut.</string>
     <string name="error_file_storage">Zu wenig freier Speicherplatz.</string>
     <string name="error_file_storage_info">Slicy kopiert eine Datei zum Lesen in den eigenen Speicher. Schaffe Platz auf deinem Telefon und öffne die Datei erneut.</string>
+    <string name="error_file_access">Slicy darf diese Datei nicht lesen.</string>
+    <string name="error_file_access_info">Die andere App hat die Datei ohne die Erlaubnis zum Lesen übergeben, oder die Erlaubnis ist abgelaufen. Öffne die Datei in Slicy unter „Dateien“ mit „Datei öffnen“ oder wähle in der anderen App „Teilen“.</string>
     <string name="error_memory">Nicht genug Arbeitsspeicher</string>
 
     <!-- start -->

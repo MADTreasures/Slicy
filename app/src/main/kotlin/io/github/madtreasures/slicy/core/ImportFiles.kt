@@ -8,6 +8,7 @@ import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.foreign.FOREIGN_STORAGE_RESERVE
 import io.github.madtreasures.slicy.core.foreign.foreignFreeBytes
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
@@ -83,7 +84,7 @@ object ImportFiles {
         try {
             val raw = File(directory, "model.bin")
             val known = EXTENSIONS.firstOrNull { name.endsWith(it, ignoreCase = true) }
-            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
+            val input = open(context, uri)
             var head = ByteArray(0)
             var total = 0L
             input.use { source ->
@@ -126,6 +127,27 @@ object ImportFiles {
             throw e
         }
     }
+
+    /**
+     * Opens the document. Where Android does not let the app read it, the system's own words are of
+     * no use to the user: the answer says what the matter is and how the file can be opened instead.
+     */
+    private fun open(context: Context, uri: Uri): InputStream {
+        val stream = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (e: SecurityException) {
+            // a link that came without the permission to read it, or whose permission has ended
+            throw noAccess()
+        } catch (e: FileNotFoundException) {
+            // The path of a file in the shared storage, as older file managers hand it over. Android
+            // shows such a file to no app without a special permission, for which this app does not ask.
+            if (uri.scheme == ContentResolver.SCHEME_FILE && uri.path?.let { File(it).canRead() } != true) throw noAccess()
+            throw e
+        }
+        return stream ?: throw IOException("Cannot open $uri")
+    }
+
+    private fun noAccess() = ImportFailure(R.string.error_file_access, R.string.error_file_access_info)
 
     /**
      * True for a 3MF file that holds the finished G-code of a print ("….gcode.3mf") as slicers

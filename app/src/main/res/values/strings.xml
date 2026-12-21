@@ -58,6 +58,8 @@
     <string name="error_file_too_large_info">Slicy does not open model files of this size. Save the model with fewer triangles, or as a binary STL or 3MF file, and open it again.</string>
     <string name="error_file_storage">Not enough free storage space.</string>
     <string name="error_file_storage_info">Slicy copies a file into its own storage to read it. Free up space on your phone and open the file again.</string>
+    <string name="error_file_access">Slicy is not allowed to read this file.</string>
+    <string name="error_file_access_info">The other app handed over the file without the permission to read it, or the permission has expired. Open the file in Slicy under “Files” with “Open file”, or choose “Share” in the other app.</string>
     <string name="error_memory">Not enough memory</string>
 
     <!-- start -->

@@ -7,12 +7,14 @@ import android.content.Context
 import android.content.res.Configuration
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.test.core.app.ApplicationProvider
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.foreign.FOREIGN_STORAGE_RESERVE
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.util.Locale
 import org.junit.Assert.assertArrayEquals
@@ -38,10 +40,17 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class ImportCopyTest {
-    /** Says what a source knows of its document: a name, a size, both or neither. */
+    /** Says what a source knows of its document: a name, a size, both or neither. With [denial] it refuses to open it. */
     class Provider : ContentProvider() {
         var name: String? = null
         var size: Long? = null
+        var denial: String? = null
+
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+            denial?.let { throw SecurityException(it) }
+            return super.openFile(uri, mode)
+        }
+
         override fun onCreate() = true
         override fun getType(uri: Uri): String? = null
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) =
@@ -303,6 +312,36 @@ class ImportCopyTest {
         // something else of that head, longer than the STL would be
         val other = File(folder.root, "daten").apply { writeBytes(bytes + ByteArray(2 * 1024 * 1024)) }
         assertThrows(UnsupportedFileException::class.java) { ImportFiles.copyToCache(app, Uri.fromFile(other)) }
+        assertNothingIsLeft()
+    }
+
+    /**
+     * What Android does not let the app read gets one answer that says so and what to do instead:
+     * the words of the system ("open failed: EACCES", "Permission Denial: …") help nobody.
+     */
+    @Test
+    fun aFileThatTheAppMayNotReadIsAnsweredInTheAppSOwnWords() {
+        fun assertRefused(uri: Uri) {
+            val refused = assertThrows(uri.toString(), ImportFailure::class.java) { ImportFiles.copyToCache(app, uri) }
+            assertEquals(uri.toString(), R.string.error_file_access, refused.textRes)
+            assertEquals(uri.toString(), R.string.error_file_access_info, refused.infoRes)
+            assertFalse("the words of the system are not passed on: ${refused.message}", refused.message.orEmpty().contains("cube"))
+            assertNothingIsLeft()
+        }
+        // the path of a file in the shared storage, as an older file manager hands it over: not there for this app
+        assertRefused(Uri.parse("file:///storage/emulated/0/Download/cube.stl"))
+        // a file that is there and may not be read (who runs the tests may read every file: then this case says nothing)
+        val locked = File(folder.root, "cube.stl").apply { writeBytes(binaryStl(triangles = 12)) }
+        if (locked.setReadable(false, false) && !locked.canRead()) assertRefused(Uri.fromFile(locked))
+        // a link without the permission to read it, or whose permission has ended
+        provider.name = "cube.stl"
+        provider.denial = "Permission Denial: reading models/cube uri content://models/cube requires that you obtain access using ACTION_OPEN_DOCUMENT or related APIs"
+        assertRefused(Uri.parse("content://models/cube"))
+
+        // what is wrong with a file for another reason keeps its own answer
+        provider.denial = null
+        assertThrows(FileNotFoundException::class.java) { ImportFiles.copyToCache(app, Uri.parse("content://models/cube")) }
+        assertThrows(FileNotFoundException::class.java) { ImportFiles.copyToCache(app, Uri.fromFile(folder.newFolder("cube.stl.d"))) }
         assertNothingIsLeft()
     }
 
