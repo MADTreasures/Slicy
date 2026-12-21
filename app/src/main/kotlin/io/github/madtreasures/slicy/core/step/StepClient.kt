@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import io.github.madtreasures.slicy.engine.EngineException
 import io.github.madtreasures.slicy.engine.StepOptions
+import io.github.madtreasures.slicy.engine.StepReport
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,14 +46,14 @@ internal class StepClient(
     }
 
     /** [output] is a new private cache file. Only a successful return passes it to the caller. */
-    suspend fun convert(input: File, output: File, options: StepOptions, onProgress: (Int) -> Unit = {}) {
+    suspend fun convert(input: File, output: File, options: StepOptions, onProgress: (Int) -> Unit = {}): StepReport {
         check(started.compareAndSet(false, true))
         var created = false
         var complete = false
         try {
-            withContext(Dispatchers.IO) {
+            val report = withContext(Dispatchers.IO) {
                 checkCancelled()
-                ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY).use { source ->
+                val report = ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY).use { source ->
                     if (!output.createNewFile()) throw StepFailure()
                     created = true
                     ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_WRITE_ONLY).use { target ->
@@ -69,16 +70,18 @@ internal class StepClient(
                     }
                 }
                 if (output.length() <= 0) throw StepFailure()
+                report
             }
             checkCancelled()
             complete = true
+            return report
         } finally {
             connection.events.cancel()
             if (created && !complete) withContext(NonCancellable + Dispatchers.IO) { output.delete() }
         }
     }
 
-    private suspend fun exchange(request: Message, onProgress: (Int) -> Unit) {
+    private suspend fun exchange(request: Message, onProgress: (Int) -> Unit): StepReport {
         var linked: IBinder? = null
         var pending: Messenger? = null
         checkCancelled()
@@ -108,7 +111,7 @@ internal class StepClient(
                     else -> {
                         pending = null
                         when (event) {
-                            Event.Done -> return
+                            is Event.Done -> return event.report
                             Event.Cancelled -> throw EngineException(EngineException.CANCELED, "")
                             is Event.Failed -> throw StepFailure(event.detail)
                             else -> throw StepFailure()
@@ -160,7 +163,7 @@ internal class StepClient(
         class Connected(val binder: IBinder) : Event
         class Progress(val percent: Int) : Event
         class Failed(val detail: String = "") : Event
-        data object Done : Event
+        class Done(val report: StepReport) : Event
         data object CancelRequested : Event
         data object Cancelled : Event
     }
@@ -174,7 +177,8 @@ internal class StepClient(
             val event = try {
                 when (message.what) {
                     StepProtocol.PROGRESS -> Event.Progress(message.arg1)
-                    StepProtocol.DONE -> Event.Done
+                    // (counts from the worker: a negative one is no count)
+                    StepProtocol.DONE -> Event.Done(StepReport(message.arg1.coerceAtLeast(0), message.arg2.coerceAtLeast(0)))
                     StepProtocol.CANCELED -> Event.Cancelled
                     StepProtocol.FAILED -> Event.Failed(message.data.getString(StepProtocol.DETAIL).orEmpty().take(StepProtocol.MAX_DETAIL))
                     else -> Event.Failed()

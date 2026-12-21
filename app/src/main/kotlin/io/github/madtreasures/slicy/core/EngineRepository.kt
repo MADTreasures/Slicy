@@ -24,6 +24,7 @@ import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.SliceResult
 import io.github.madtreasures.slicy.engine.SlicerEngine
 import io.github.madtreasures.slicy.engine.StepOptions
+import io.github.madtreasures.slicy.engine.StepReport
 import io.github.madtreasures.slicy.engine.SupportEnforcers
 import io.github.madtreasures.slicy.engine.ToolpathData
 import io.github.madtreasures.slicy.engine.Vec3
@@ -438,6 +439,18 @@ class EngineRepository internal constructor(
         notify(Notice.Failure(R.string.error_file, app.getString(R.string.step_failed), R.string.step_failed_info))
     }
 
+    /**
+     * Bodies of an imported STEP file that are surfaces, not solids, and so are not printed as drawn: an open one is
+     * filled like a solid (Bambu Studio warns about these too), a flat one was left out. One notice tells both.
+     */
+    private fun stepSurfaces(report: StepReport) {
+        val lines = buildList {
+            if (report.openShells > 0) add(app.getString(R.string.step_open_surfaces, report.openShells))
+            if (report.leftOut > 0) add(app.getString(R.string.step_flat_surfaces, report.leftOut))
+        }
+        if (lines.isNotEmpty()) notify(Notice.Failure(R.string.step_surfaces, lines.joinToString("\n"), R.string.step_surfaces_info))
+    }
+
     // --- files ----------------------------------------------------------------------------------
 
     /** Puts model files onto the plate, one after the other. */
@@ -514,7 +527,7 @@ class EngineRepository internal constructor(
                 val client = stepClientFactory()
                 stepClient = client
                 if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
-                client.convert(pending.file, converted, options) { percent ->
+                val found = client.convert(pending.file, converted, options) { percent ->
                     if (stepClient === client) {
                         progress(percent, "")
                         WorkService.update(token, "", percent)
@@ -527,6 +540,7 @@ class EngineRepository internal constructor(
                 val info = SlicerEngine.run { openFile(converted) }
                 if (info.objects == 0) throw InvalidStepFileException()
                 importIntoScene(pending.displayName, ImportOptions())
+                stepSurfaces(found)
             } catch (e: Throwable) {
                 // A failed parse or cancel after openFile must not leave a model to import later.
                 withContext(NonCancellable) { runCatching { SlicerEngine.run { discardPending() } } }

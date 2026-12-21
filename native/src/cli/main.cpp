@@ -401,9 +401,10 @@ int main(int argc, char **argv)
             return 2;
         }
         try {
-            slicy::step_convert(argv[2], argv[3], argc == 5 ? argv[4] : "{}", [](int percent, const std::string &) {
+            const std::string found = slicy::step_convert(argv[2], argv[3], argc == 5 ? argv[4] : "{}", [](int percent, const std::string &) {
                 std::fprintf(stderr, "[%d%%]\n", percent);
             });
+            std::printf("%s\n", found.c_str());
             return 0;
         } catch (const slicy::Error &e) {
             std::fprintf(stderr, "error [%s]: %s\n", e.code().c_str(), e.what());

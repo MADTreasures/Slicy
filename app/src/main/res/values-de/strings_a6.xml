@@ -11,4 +11,8 @@
     <string name="busy_step_percent">%1$d %%</string>
     <string name="step_failed">STEP-Umwandlung fehlgeschlagen.</string>
     <string name="step_failed_info">Die Datei ist möglicherweise leer, beschädigt oder zu groß für die Umwandlung. Exportiere das Modell als STEP-Datei mit allen Bauteilen. Probiere bei komplexen Modellen die Qualität „Grob“ aus.</string>
+    <string name="step_surfaces">Flächenkörper in der STEP-Datei</string>
+    <string name="step_open_surfaces">Offene Flächen, als Volumenkörper gedruckt: %1$d</string>
+    <string name="step_flat_surfaces">Ebene Flächen, weggelassen: %1$d</string>
+    <string name="step_surfaces_info">Einige Körper der Datei sind Flächen und keine geschlossenen Volumenkörper. Eine offene Fläche, etwa ein Kasten ohne Deckel, wird gesliced, als wäre sie geschlossen, und gefüllt gedruckt. Bambu Studio warnt davor und macht es genauso. Eine ebene Fläche hat kein Volumen, das sich drucken ließe, und wird weggelassen. Damit das Modell wie entworfen gedruckt wird, mache die Flächen im CAD-Programm zu Volumenkörpern und importiere die Datei erneut.</string>
 </resources>

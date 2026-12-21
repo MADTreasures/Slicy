@@ -10,6 +10,7 @@
 #include <istream>
 #include <mutex>
 #include <streambuf>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -138,8 +139,27 @@ size_t drop_flat_parts(Slic3r::Model &model)
     return dropped;
 }
 
+// The parts that are a surface which is not closed (by name, from Bambu Studio's list of unclosed shells). The slicer
+// fills them like solids; Bambu Studio imports them after a warning, and so does the app.
+size_t count_open_parts(const Slic3r::Model &model, const std::vector<std::string> &unclosed)
+{
+    size_t count = 0;
+    for (const Slic3r::ModelObject *object : model.objects)
+        for (const Slic3r::ModelVolume *part : object->volumes)
+            if (std::find(unclosed.begin(), unclosed.end(), part->name) != unclosed.end())
+                ++count;
+    return count;
+}
+
+// What the user should know about a converted file (see step_convert()).
+struct Findings
+{
+    size_t open_shells = 0;
+    size_t left_out    = 0;
+};
+
 // The host's trusted direct import uses the identical reader, skipping only the wire format.
-void convert(int input, int output, Slic3r::Model &model, const Options &options, const ProgressFn &progress)
+Findings convert(int input, int output, Slic3r::Model &model, const Options &options, const ProgressFn &progress)
 {
     using namespace Slic3r;
     std::unique_lock<std::mutex> lock(conversion, std::try_to_lock);
@@ -179,6 +199,7 @@ void convert(int input, int output, Slic3r::Model &model, const Options &options
         stop = canceled.load();
     };
 
+    Findings found;
     try {
         report(0);
         check_cancel();
@@ -196,10 +217,11 @@ void convert(int input, int output, Slic3r::Model &model, const Options &options
         status = reader.mesh(&model, stop, options.split, options.linear, options.angle);
         check_cancel();
         if (status == Step::Step_Status::MESH_SUCCESS)
-            drop_flat_parts(model);
+            found.left_out = drop_flat_parts(model);
         if (status != Step::Step_Status::MESH_SUCCESS || model.objects.empty())
             throw Error("STEP file contains no usable mesh", "file");
         check_step_hulls(model);
+        found.open_shells = count_open_parts(model, reader.get_unclosed_shells());
         report(95);
         check_cancel();
         if (output >= 0)
@@ -215,6 +237,7 @@ void convert(int input, int output, Slic3r::Model &model, const Options &options
         check_cancel();
         throw Error("Cannot convert STEP file", "file");
     }
+    return found;
 }
 
 } // namespace
@@ -224,20 +247,21 @@ void step_cancel()
     canceled.store(true);
 }
 
-void step_convert(int input_fd, int output_fd, const std::string &options_json, const ProgressFn &progress)
+std::string step_convert(int input_fd, int output_fd, const std::string &options_json, const ProgressFn &progress)
 {
     if (output_fd < 0)
         throw Error("Invalid STEP output descriptor", "file");
-    Slic3r::Model model;
-    convert(input_fd, output_fd, model, Options(options_json), progress);
+    Slic3r::Model  model;
+    const Findings found = convert(input_fd, output_fd, model, Options(options_json), progress);
+    return nlohmann::json{{"open_shells", found.open_shells}, {"left_out", found.left_out}}.dump();
 }
 
-void step_convert(const std::string &input_path, const std::string &output_path,
-                  const std::string &options_json, const ProgressFn &progress)
+std::string step_convert(const std::string &input_path, const std::string &output_path,
+                         const std::string &options_json, const ProgressFn &progress)
 {
     File input(input_path, O_RDONLY);
     File output(output_path, O_CREAT | O_WRONLY);
-    step_convert(input.fd, output.fd, options_json, progress);
+    return step_convert(input.fd, output.fd, options_json, progress);
 }
 
 #ifndef __ANDROID__

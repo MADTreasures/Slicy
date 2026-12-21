@@ -11,4 +11,8 @@
     <string name="busy_step_percent">%1$d%%</string>
     <string name="step_failed">STEP conversion failed.</string>
     <string name="step_failed_info">The file may be empty, damaged, or too large to convert. Export the model as a STEP file with all parts included. For a complex model, try Coarse quality.</string>
+    <string name="step_surfaces">Surface bodies in the STEP file</string>
+    <string name="step_open_surfaces">Open surfaces, printed as solid bodies: %1$d</string>
+    <string name="step_flat_surfaces">Flat surfaces, left out: %1$d</string>
+    <string name="step_surfaces_info">Some bodies in the file are surfaces, not closed solid bodies. An open surface, such as a box without a lid, is sliced as if it were closed and printed filled. Bambu Studio warns about this and does the same. A flat surface has no volume to print and is left out. To print the model as designed, turn the surfaces into solid bodies in the CAD program and import the file again.</string>
 </resources>

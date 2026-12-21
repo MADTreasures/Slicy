@@ -3,6 +3,8 @@ package io.github.madtreasures.slicy.core.step
 /**
  * Each request has a fresh reply Messenger, also supplied on cancellation to identify the job.
  * Only descriptors, tessellation options, integer progress and a short error cross the boundary.
+ * [DONE] carries what the user should know about the result: arg1 the parts that are open surfaces (sliced as
+ * solids), arg2 the flat parts that were left out.
  */
 internal object StepProtocol {
     const val CONVERT = 1

@@ -100,7 +100,13 @@ class StepSamplesJourneyTest : StepJourney() {
                 "InchBox" -> assertEquals(12.7, model.size.z, 0.001)
                 "CylinderWithHole" -> assertEquals(1188L, model.triangles)
                 "Gehäuse" -> assertEquals(listOf("Würfel", "Stift Ø3 – 2 €", "Smiley 😀"), model.parts.map { it.name })
-                "OpenBox" -> assertEquals(10L, model.triangles)
+                "OpenBox" -> {
+                    assertEquals(10L, model.triangles)
+                    // the box without a lid is sliced as a solid: the import says so, as Bambu Studio does
+                    assertShown(text(R.string.step_surfaces))
+                    assertShown(app.getString(R.string.step_open_surfaces, 1))
+                    pressInDialog(R.string.action_ok)
+                }
             }
             sliceAndClear()
         }

@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.madtreasures.slicy.core.step.StepServiceFixture.await
 import io.github.madtreasures.slicy.engine.EngineException
 import io.github.madtreasures.slicy.engine.StepOptions
+import io.github.madtreasures.slicy.engine.StepReport
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -38,7 +39,7 @@ internal fun StepClient.startConversion(
     runCatching { convert(input, output, options, progress) }
 }
 
-internal fun Deferred<Result<Unit>>.finish(seconds: Long = 10): Result<Unit> {
+internal fun Deferred<Result<StepReport>>.finish(seconds: Long = 10): Result<StepReport> {
     StepServiceFixture.await("conversion", seconds) { isCompleted }
     return runBlocking { await() }
 }
@@ -88,6 +89,19 @@ class StepServiceTest {
             StepClient(app).startConversion(assembly, canceled).finish(120).getOrThrow()
             checkHandoff(canceled, 1)
             await("service disconnected") { shadowOf(app).boundServiceConnections.isEmpty() }
+        }
+    }
+
+    @Test
+    fun theWorkerTellsOfOpenSurfaces() {
+        val samples = StepServiceFixture.samples()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        StepServiceFixture.bind(app).use {
+            fun report(name: String) =
+                StepClient(app).startConversion(File(samples, name), File(folder.root, "$name.slicystep")).finish(120).getOrThrow()
+            // five faces of a box without its lid, which the slicer fills like a solid
+            assertEquals(StepReport(openShells = 1), report("open-shell.step"))
+            assertEquals(StepReport(), report("box.step"))
         }
     }
 

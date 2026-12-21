@@ -791,15 +791,18 @@ jboolean n_enable_support_for_enforcers(JNIEnv *env, jclass)
 }
 
 // The isolated STEP worker loads this library without ever creating an engine.
-void n_step_convert(JNIEnv *env, jclass, jint input_fd, jint output_fd, jstring options, jobject listener)
+jstring n_step_convert(JNIEnv *env, jclass, jint input_fd, jint output_fd, jstring options, jobject listener)
 {
-    guarded(env, [&] { slicy::step_convert(input_fd, output_fd, to_utf8(env, options), make_progress(env, listener)); });
+    return guarded(env, [&] {
+        return to_jstring(env, slicy::step_convert(input_fd, output_fd, to_utf8(env, options), make_progress(env, listener)));
+    });
 }
 
-void n_step_convert_paths(JNIEnv *env, jclass, jstring input, jstring output, jstring options, jobject listener)
+jstring n_step_convert_paths(JNIEnv *env, jclass, jstring input, jstring output, jstring options, jobject listener)
 {
-    guarded(env, [&] {
-        slicy::step_convert(to_utf8(env, input), to_utf8(env, output), to_utf8(env, options), make_progress(env, listener));
+    return guarded(env, [&] {
+        return to_jstring(env, slicy::step_convert(to_utf8(env, input), to_utf8(env, output), to_utf8(env, options),
+                                                   make_progress(env, listener)));
     });
 }
 
@@ -885,8 +888,8 @@ const JNINativeMethod kMethods[] = {
     SLICY_NATIVE("nativeReorderFilaments", "([I)V", n_reorder_filaments),
     SLICY_NATIVE("nativeEnableSupportForEnforcers", "()Z", n_enable_support_for_enforcers),
     // isolated STEP worker
-    SLICY_NATIVE("nativeStepConvert", "(II" SLICY_STR SLICY_LISTENER ")V", n_step_convert),
-    SLICY_NATIVE("nativeStepConvertPaths", "(" SLICY_STR SLICY_STR SLICY_STR SLICY_LISTENER ")V", n_step_convert_paths),
+    SLICY_NATIVE("nativeStepConvert", "(II" SLICY_STR SLICY_LISTENER ")" SLICY_STR, n_step_convert),
+    SLICY_NATIVE("nativeStepConvertPaths", "(" SLICY_STR SLICY_STR SLICY_STR SLICY_LISTENER ")" SLICY_STR, n_step_convert_paths),
     SLICY_NATIVE("nativeStepCancel", "()V", n_step_cancel),
 };
 

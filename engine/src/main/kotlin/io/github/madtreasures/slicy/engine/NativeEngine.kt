@@ -98,8 +98,8 @@ internal object NativeEngine {
     @JvmStatic external fun nativeEnableSupportForEnforcers(): Boolean
 
     // Separate process only, without nativeInit. nativeStepCancel can run on any thread.
-    @JvmStatic external fun nativeStepConvert(input: Int, output: Int, optionsJson: String, listener: ProgressListener?)
-    @JvmStatic external fun nativeStepConvertPaths(input: String, output: String, optionsJson: String, listener: ProgressListener?)
+    @JvmStatic external fun nativeStepConvert(input: Int, output: Int, optionsJson: String, listener: ProgressListener?): String
+    @JvmStatic external fun nativeStepConvertPaths(input: String, output: String, optionsJson: String, listener: ProgressListener?): String
     @JvmStatic external fun nativeStepCancel()
 }
 

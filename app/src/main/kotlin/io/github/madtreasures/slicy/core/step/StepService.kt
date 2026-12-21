@@ -13,6 +13,7 @@ import android.os.RemoteException
 import io.github.madtreasures.slicy.engine.EngineException
 import io.github.madtreasures.slicy.engine.StepConverter
 import io.github.madtreasures.slicy.engine.StepOptions
+import io.github.madtreasures.slicy.engine.StepReport
 import java.util.concurrent.Executors
 
 /** Private, isolated CAD reader. The service has no access to the app's files or engine session. */
@@ -57,11 +58,12 @@ class StepService : Service() {
 
         fun run() {
             var detail = ""
+            var report = StepReport()
             val result = try {
                 input.use { source ->
                     output.use { target ->
                         if (!cancelled) {
-                            StepConverter.convert(source.fd, target.fd, options) { percent, _ ->
+                            report = StepConverter.convert(source.fd, target.fd, options) { percent, _ ->
                                 // The first callback is after the reader resets its cancellation flag.
                                 enteredNative = true
                                 if (cancelled || !reply.sendResult(StepProtocol.PROGRESS, percent)) {
@@ -83,7 +85,11 @@ class StepService : Service() {
                 unlink()
                 if (active === this) {
                     active = null
-                    reply.sendResult(if (cancelled) StepProtocol.CANCELED else result, detail = detail)
+                    when {
+                        cancelled -> reply.sendResult(StepProtocol.CANCELED, detail = detail)
+                        result == StepProtocol.DONE -> reply.sendResult(result, report.openShells, report.leftOut)
+                        else -> reply.sendResult(result, detail = detail)
+                    }
                 }
             }
         }
@@ -142,8 +148,8 @@ class StepService : Service() {
     }
 }
 
-private fun Messenger.sendResult(code: Int, progress: Int = 0, detail: String = ""): Boolean {
-    val message = Message.obtain(null, code, progress, 0)
+private fun Messenger.sendResult(code: Int, arg1: Int = 0, arg2: Int = 0, detail: String = ""): Boolean {
+    val message = Message.obtain(null, code, arg1, arg2)
     if (detail.isNotEmpty()) message.data.putString(StepProtocol.DETAIL, detail)
     return try {
         send(message)

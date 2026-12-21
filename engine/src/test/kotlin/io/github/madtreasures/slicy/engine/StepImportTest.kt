@@ -215,13 +215,15 @@ class StepImportTest {
         }
     }
 
+    /** The open box reduced to its bottom: one planar face, a surface body that has no hull in 3D. */
+    private fun flatFace(): String = sample("open-shell").readText()
+        .replace("#16 = OPEN_SHELL('',(#17,#57,#97,#119,#141));", "#16 = OPEN_SHELL('',(#17));")
+        .replace("'OpenBox'", "'FlatFace'")
+        .also { assertTrue(it.contains("OPEN_SHELL('',(#17));")) }
+
     @Test
     fun aFlatSurfaceBodyIsLeftOutAndTheSolidBesideItIsImported() {
-        // the open box reduced to its bottom: one planar face, a surface body that has no hull in 3D
-        val face = sample("open-shell").readText()
-            .replace("#16 = OPEN_SHELL('',(#17,#57,#97,#119,#141));", "#16 = OPEN_SHELL('',(#17));")
-            .replace("'OpenBox'", "'FlatFace'")
-        assertTrue(face.contains("OPEN_SHELL('',(#17));"))
+        val face = flatFace()
         val flat = File(work, "flat.step").apply { writeText(face) }
         val both = merged("box-and-face.step", sample("box").readText(), face)
         for (split in listOf(false, true)) {
@@ -238,6 +240,20 @@ class StepImportTest {
             // with nothing printable in it the file stays refused
             expectFileError { StepConverter.convert(flat.path, result("flat").path, StepOptions(splitCompound = split)) }
         }
+    }
+
+    @Test
+    fun theConversionTellsOfOpenSurfacesAndOfFlatOnesLeftOut() {
+        fun report(input: File, split: Boolean = false) =
+            StepConverter.convert(input.path, result("report").path, StepOptions(splitCompound = split))
+        assertEquals(StepReport(), report(sample("box")))
+        assertEquals(StepReport(), report(sample("assembly-colors"), split = true))
+        // five faces of a box without its lid: sliced as a solid, as Bambu Studio does after its warning
+        val open = sample("open-shell")
+        for (split in listOf(false, true)) assertEquals(StepReport(openShells = 1), report(open, split))
+        assertEquals(StepReport(leftOut = 1), report(merged("box-and-face.step", sample("box").readText(), flatFace())))
+        // a flat surface that is left out is not counted as an open one as well
+        assertEquals(StepReport(openShells = 1, leftOut = 1), report(merged("open-and-face.step", open.readText(), flatFace())))
     }
 
     @Test

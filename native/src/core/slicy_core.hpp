@@ -66,9 +66,11 @@ using ProgressFn = std::function<void(int percent, const std::string &message)>;
 // FDs are borrowed, distinct regular files. Read from byte zero, replace the output.
 // Only import the .slicystep result after success. Options (JSON, all optional):
 // linear_deflection (mm, 0.003), angle_deflection (radians, 0.5), split_compound (false).
-void step_convert(int input_fd, int output_fd, const std::string &options_json, const ProgressFn &progress = nullptr);
-void step_convert(const std::string &input_path, const std::string &output_path,
-                  const std::string &options_json, const ProgressFn &progress = nullptr);
+// Returns (JSON) what the user should know about the result: "open_shells", the parts that are surfaces which are
+// not closed (sliced as solids, as Bambu Studio does after its warning), and "left_out", flat parts left out.
+std::string step_convert(int input_fd, int output_fd, const std::string &options_json, const ProgressFn &progress = nullptr);
+std::string step_convert(const std::string &input_path, const std::string &output_path,
+                         const std::string &options_json, const ProgressFn &progress = nullptr);
 void step_cancel(); // From any thread. Conversion reports "canceled", other failures "file".
 
 // Geometry of one object for display, in object coordinates (before the instance

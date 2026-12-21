@@ -65,8 +65,8 @@ internal class PausedWorker(app: Application) {
         binder.deathRecipients.single().binderDied()
     }
 
-    fun send(code: Int, progress: Int = 0) {
-        client.send(Message.obtain(null, code, progress, 0))
+    fun send(code: Int, arg1: Int = 0, arg2: Int = 0) {
+        client.send(Message.obtain(null, code, arg1, arg2))
     }
 
     fun checkReleased() {
