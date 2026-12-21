@@ -5,6 +5,7 @@ import io.github.madtreasures.slicy.printerlink.standin.StandInIdentity
 import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.SocketTimeoutException
@@ -108,6 +109,71 @@ class UploadEndingsTest {
         assertEquals(listOf("DELE $PATH", "STOR $PATH", "DELE $PATH"), server.requests("STOR", "DELE"))
         // nothing is there to remove a second time
         assertFalse(session.removeUpload(path))
+    }
+
+    @Test
+    fun uploadThatThePrinterEndsWithAnErrorGivesThePrintersReasonAndLeavesNothing() {
+        // All of the file went out, but the storage ran full: the printer keeps the part that
+        // fitted and says why it stopped.
+        val content = ByteArray(300_000).also { Random(13).nextBytes(it) }
+        server.keepBytes = 100_000
+        server.storeReply = "552 Requested file action aborted. Exceeded storage allocation."
+        val client = client()
+        try {
+            client.upload(PATH, ByteArrayInputStream(content), content.size.toLong())
+            fail("a part of a file must not be accepted")
+        } catch (e: FtpException) {
+            assertEquals(552, e.code)
+        }
+        assertNull("the cut-off file must not stay on the printer", server.files[PATH])
+        assertEquals(listOf("STOR $PATH", "DELE $PATH"), server.requests("STOR", "DELE"))
+        // the connection is still in step: the next command gets its own answer
+        assertNull(client.size(PATH))
+    }
+
+    @Test
+    fun printersReasonCountsAlsoWhereNothingOfTheFileIsLeft() {
+        val content = ByteArray(300_000).also { Random(14).nextBytes(it) }
+        // a printer that clears away what it could not store
+        server.beforeStoreReply = { server.files.remove(it) }
+        server.storeReply = "451 Requested action aborted. Local error in processing."
+        val client = client()
+        try {
+            client.upload(PATH, ByteArrayInputStream(content), content.size.toLong())
+            fail("the printer has not stored the file")
+        } catch (e: FtpException) {
+            assertEquals(451, e.code)
+        }
+        assertNull(client.size(PATH))
+    }
+
+    @Test
+    fun cutOffFileThatThePrinterCallsCompleteIsNotAcceptedAndDoesNotStay() {
+        val content = ByteArray(300_000).also { Random(15).nextBytes(it) }
+        server.keepBytes = 100_000
+        val client = client()
+        try {
+            client.upload(PATH, ByteArrayInputStream(content), content.size.toLong())
+            fail("a part of a file must not be accepted")
+        } catch (e: FtpException) {
+            fail("the printer had no objection: $e")
+        } catch (e: IOException) {
+            assertEquals("Incomplete upload: 100000 of 300000 bytes arrived", e.message)
+        }
+        assertNull("the cut-off file must not stay on the printer", server.files[PATH])
+        assertEquals(listOf("STOR $PATH", "DELE $PATH"), server.requests("STOR", "DELE"))
+    }
+
+    @Test
+    fun fileThatArrivedCompleteCountsAlthoughThePrinterCallsTheTransferBroken() {
+        // Some printers end a transfer that went well with an error (community software sees
+        // "426 Failure reading network stream" from a P2S): what is on the storage decides.
+        val content = ByteArray(300_000).also { Random(16).nextBytes(it) }
+        server.storeReply = "426 Failure reading network stream."
+        val client = client()
+        client.upload(PATH, ByteArrayInputStream(content), content.size.toLong())
+        assertArrayEquals(content, server.files[PATH])
+        assertEquals(listOf("STOR $PATH"), server.requests("STOR", "DELE"))
     }
 
     /** A file of [length] bytes that is made up while it is read, so that a large one needs no memory. */

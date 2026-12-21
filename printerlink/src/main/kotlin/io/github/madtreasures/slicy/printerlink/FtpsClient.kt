@@ -291,6 +291,9 @@ class FtpsClient(
      *        given up with a [SocketTimeoutException]. It is no limit for the whole upload: a
      *        slow printer, or one that pauses while it writes to its storage, has all the time
      *        it needs as long as it goes on taking data.
+     * @throws FtpException with the printer's answer if it did not store the file (e.g. 552: the
+     *         storage is full); what it kept of the file is removed
+     * @throws IOException if the file did not arrive completely for another reason
      */
     fun upload(
         path: String,
@@ -370,9 +373,20 @@ class FtpsClient(
 
         val stored = runCatching { size(path) }.getOrNull()
         when {
-            // The size on the printer is the best evidence there is.
+            // The size on the printer is the best evidence there is: it also counts where a
+            // printer ends a transfer that went well with an error.
             stored != null && stored == length -> return
-            stored != null -> throw IOException("Incomplete upload: $stored of $length bytes arrived")
+            // The printer's reason (storage full, ...) says more than the number of bytes that
+            // are missing, and the part of the file that it kept is of no use.
+            reply != null && reply.code >= 400 -> {
+                runCatching { delete(path) }
+                throw FtpException(reply.code, reply.text)
+            }
+            stored != null -> {
+                // without the printer's answer the connection is not asked for more, as above
+                if (reply != null) runCatching { delete(path) }
+                throw IOException("Incomplete upload: $stored of $length bytes arrived")
+            }
             reply == null -> throw SocketTimeoutException("The printer did not confirm the upload")
             reply.code in 200..299 -> return
             else -> throw FtpException(reply.code, reply.text)
