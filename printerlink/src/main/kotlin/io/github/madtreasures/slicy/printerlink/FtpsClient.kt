@@ -287,10 +287,11 @@ class FtpsClient(
      *        waits to be taken by the printer it is polled from another thread.
      * @param completionTimeoutMs how long to wait for the printer to confirm that it has stored
      *        the file (an H2D can take more than 30 seconds)
-     * @param stallTimeoutMs how long the printer may take no data at all before the upload is
-     *        given up with a [SocketTimeoutException]. It is no limit for the whole upload: a
-     *        slow printer, or one that pauses while it writes to its storage, has all the time
-     *        it needs as long as it goes on taking data.
+     * @param stallTimeoutMs how long one block (64 KiB) may wait to be taken by the printer
+     *        before the upload is given up with a [SocketTimeoutException]: the printer has
+     *        stopped taking data. It is no limit for the whole upload: a slow printer, or one
+     *        that pauses while it writes to its storage, has all the time it needs as long as
+     *        it goes on taking data.
      * @throws FtpException with the printer's answer if it did not store the file (e.g. 552: the
      *         storage is full); what it kept of the file is removed
      * @throws IOException if the file did not arrive completely for another reason
