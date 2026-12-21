@@ -58,7 +58,7 @@
     <string name="error_file_too_large">Diese Datei ist größer als 4 GB.</string>
     <string name="error_file_too_large_info">So große Modelldateien öffnet Slicy nicht. Speichere das Modell mit weniger Dreiecken oder als binäre STL- oder 3MF-Datei und öffne es erneut.</string>
     <string name="error_file_storage">Zu wenig freier Speicherplatz.</string>
-    <string name="error_file_storage_info">Slicy kopiert eine Datei zum Lesen in den eigenen Speicher. Schaffe Platz auf deinem Telefon und öffne die Datei erneut.</string>
+    <string name="error_file_storage_info">Slicy kopiert eine Datei zum Lesen in den eigenen Speicher. Schaffe Platz auf deinem Smartphone und öffne die Datei erneut.</string>
     <string name="error_file_access">Slicy darf diese Datei nicht lesen.</string>
     <string name="error_file_access_info">Die andere App hat die Datei ohne die Erlaubnis zum Lesen übergeben, oder die Erlaubnis ist abgelaufen. Öffne die Datei in Slicy unter „Dateien“ mit „Datei öffnen“ oder wähle in der anderen App „Teilen“.</string>
     <string name="error_memory">Nicht genug Arbeitsspeicher</string>
@@ -67,7 +67,7 @@
     <string name="starting_title">Slicer wird vorbereitet</string>
     <string name="starting_info">Beim ersten Start werden die Drucker- und Filamentprofile entpackt. Das dauert einen Moment.</string>
     <string name="failed_title">Der Slicer konnte nicht gestartet werden</string>
-    <string name="failed_info">Ohne den Slicer kannst du keine neuen Druckdateien erstellen. Starte die App oder dein Telefon neu. Prüfe auch, ob genug Speicherplatz frei ist.</string>
+    <string name="failed_info">Ohne den Slicer kannst du keine neuen Druckdateien erstellen. Starte die App oder dein Smartphone neu. Prüfe auch, ob genug Speicherplatz frei ist.</string>
     <string name="busy_slicing">Slicen</string>
     <string name="busy_opening">Datei wird gelesen</string>
     <string name="busy_importing">Objekte werden platziert</string>
@@ -97,7 +97,7 @@
     <string name="clear_plate_title">Platte leeren?</string>
     <string name="clear_plate_info">Alle Objekte werden von der Platte entfernt. Die Dateien selbst bleiben unverändert.</string>
     <string name="empty_title">STL, 3MF, OBJ oder STEP</string>
-    <string name="empty_info">Slicy bereitet das Modell auf diesem Telefon für deinen Drucker vor und sendet es über dein WLAN. Alle Daten bleiben in deinem Netzwerk.</string>
+    <string name="empty_info">Slicy bereitet das Modell auf diesem Smartphone für deinen Drucker vor und sendet es über dein WLAN. Alle Daten bleiben in deinem Netzwerk.</string>
     <string name="legend_left_limit">Grenze der linken Düse</string>
     <string name="legend_right_limit">Grenze der rechten Düse</string>
     <string name="nozzle_left">Linke Düse</string>
@@ -117,7 +117,7 @@
     <string name="object_outside">Dieses Objekt liegt außerhalb des Druckbereichs.</string>
     <string name="object_outside_info">Dieses Objekt liegt nicht vollständig auf der Druckplatte oder außerhalb des Bereichs, den seine Düse erreicht.</string>
     <string name="object_copies">Anzahl</string>
-    <string name="object_copies_info">Die Exemplare werden automatisch nebeneinander platziert.</string>
+    <string name="object_copies_info">Die Kopien werden automatisch nebeneinander platziert.</string>
     <string name="object_copies_type">Anzahl eingeben</string>
     <string name="object_lay_flat">Ausrichten</string>
     <string name="object_rotate">%1$s +%2$d°</string>
@@ -198,8 +198,8 @@
     <string name="printer_none_info">Die App findet Drucker im selben WLAN; die IP-Adresse lässt sich auch von Hand eingeben.</string>
     <string name="printer_saved">Meine Drucker</string>
     <string name="printer_help_title">Das braucht der Drucker</string>
-    <string name="printer_help_info">Verbinde dein Handy und den Drucker mit demselben WLAN.</string>
-    <string name="printer_help_privacy_info">Die App spricht direkt mit dem Drucker und nur innerhalb des eigenen Netzes. Der Zugangscode wird verschlüsselt auf diesem Telefon gespeichert.</string>
+    <string name="printer_help_info">Verbinde dein Smartphone und den Drucker mit demselben WLAN.</string>
+    <string name="printer_help_privacy_info">Die App spricht direkt mit dem Drucker und nur innerhalb des eigenen Netzes. Der Zugangscode wird verschlüsselt auf diesem Smartphone gespeichert.</string>
     <string name="printer_not_developer_mode">Der Entwicklermodus ist ausgeschaltet.</string>
     <string name="printer_not_developer_mode_info">Der Drucker nimmt keine Befehle dieser App an: Der Entwicklermodus ist ausgeschaltet. Er findet sich in den Einstellungen des Druckers beim Modus „Nur LAN“.</string>
     <string name="printer_no_storage">Kein Speicher erkannt.</string>
@@ -222,9 +222,9 @@
     <string name="link_connecting">Verbindung wird aufgebaut …</string>
     <string name="link_online">Verbunden</string>
     <string name="link_unreachable">Der Drucker antwortet unter %1$s nicht.</string>
-    <string name="link_unreachable_info">Ist er eingeschaltet und im selben WLAN wie dieses Telefon?</string>
+    <string name="link_unreachable_info">Ist er eingeschaltet und im selben WLAN wie dieses Smartphone?</string>
     <string name="link_access_code">Der Drucker lehnt den Zugangscode ab.</string>
-    <string name="link_access_code_info">Den aktuellen Code zeigt der Bildschirm des Druckers.</string>
+    <string name="link_access_code_info">Den aktuellen Code zeigt das Display des Druckers.</string>
     <string name="link_certificate_unknown">Das Zertifikat des Geräts ist unbekannt.</string>
     <string name="link_certificate_unknown_info">Die App kann nicht prüfen, ob dieses Gerät ein Bambu-Lab-Drucker ist: Sein Zertifikat ist unbekannt.</string>
     <string name="link_certificate_changed_info">Das Gerät weist sich anders aus als bisher: Sein Zertifikat hat sich geändert.</string>
@@ -291,7 +291,7 @@
     <string name="form_ip_info">z. B. 192.168.1.50 – steht in den Netzwerk-Einstellungen des Druckers</string>
     <string name="form_ip_invalid">IP-Adresse fehlt oder ist ungültig.</string>
     <string name="form_code">Zugangscode</string>
-    <string name="form_code_info">steht am Bildschirm des Druckers beim Modus „Nur LAN“</string>
+    <string name="form_code_info">steht am Display des Druckers beim Modus „Nur LAN“</string>
     <string name="form_code_show">Zugangscode anzeigen</string>
     <string name="form_code_saved">Gespeichert</string>
     <string name="form_code_keep_info">Bleibt das Feld leer, gilt weiter der gespeicherte Zugangscode.</string>
@@ -353,7 +353,7 @@
     <string name="send_done_info">Der Drucker hat den Auftrag angenommen. Er heizt jetzt auf und kalibriert, danach druckt er.</string>
     <string name="send_failed">Das hat nicht geklappt</string>
     <string name="send_failed_access_code">Der Drucker hat den Zugangscode abgelehnt.</string>
-    <string name="send_failed_access_code_info">Den aktuellen Code zeigt der Bildschirm des Druckers; in den Drucker-Einstellungen dieser App lässt er sich korrigieren.</string>
+    <string name="send_failed_access_code_info">Den aktuellen Code zeigt das Display des Druckers; in den Drucker-Einstellungen dieser App lässt er sich korrigieren.</string>
     <string name="send_failed_storage">Der Drucker konnte die Datei nicht speichern.</string>
     <string name="send_failed_storage_info">Prüfe, ob der Drucker den Speicher erkennt und genug Platz für die Datei frei ist.</string>
     <string name="send_failed_connection">Die Verbindung zum Drucker ist abgebrochen.</string>
@@ -372,11 +372,11 @@
     <!-- about -->
     <string name="about_title">Über die App</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_summary_info">Slicy bereitet STL-, 3MF-, OBJ- und STEP-Dateien für Bambu-Lab-Drucker direkt auf deinem Telefon vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud.</string>
+    <string name="about_summary_info">Slicy bereitet STL-, 3MF-, OBJ- und STEP-Dateien für Bambu-Lab-Drucker direkt auf deinem Smartphone vor. Die App sendet sie über dein lokales Netzwerk an den Drucker, ohne PC oder Cloud.</string>
     <string name="about_privacy_title">Die Daten bleiben hier</string>
-    <string name="about_privacy_info">• Slicy slict Modelle auf deinem Telefon. Der Verlauf und die neuesten Druckdateien bleiben auf dem Telefon.\n• Für die 3D-Ansicht von Aufträgen, die du von anderen Geräten gesendet hast, kann Slicy vorübergehend eine Kopie der Druckdatei vom Drucker laden. Livebilder der Kamera speichert Slicy nie.\n• Android verlangt die Berechtigung „Internet“ auch im Heimnetz. Slicy nutzt sie nur für verschlüsselte Verbindungen zu deinem eingerichteten Drucker im lokalen Netz und für die Druckersuche per unverschlüsseltem Multicast (SSDP).\n• Slicy speichert den Zugangscode des Druckers verschlüsselt auf dem Telefon. Die App-Daten sind vom Cloud-Backup von Android ausgenommen.\n• Slicy nutzt keine Cloud-Dienste, Werbung, Nutzungsanalyse oder Absturzberichte.</string>
+    <string name="about_privacy_info">• Slicy slict Modelle auf deinem Smartphone. Der Verlauf und die neuesten Druckdateien bleiben auf dem Smartphone.\n• Für die 3D-Ansicht von Aufträgen, die du von anderen Geräten gesendet hast, kann Slicy vorübergehend eine Kopie der Druckdatei vom Drucker laden. Livebilder der Kamera speichert Slicy nie.\n• Android verlangt die Berechtigung „Internet“ auch im Heimnetz. Slicy nutzt sie nur für verschlüsselte Verbindungen zu deinem eingerichteten Drucker im lokalen Netz und für die Druckersuche per unverschlüsseltem Multicast (SSDP).\n• Slicy speichert den Zugangscode des Druckers verschlüsselt auf dem Smartphone. Die App-Daten sind vom Cloud-Backup von Android ausgenommen.\n• Slicy nutzt keine Cloud-Dienste, Werbung, Nutzungsanalyse oder Absturzberichte.</string>
     <string name="about_engine_title">Slicing-Engine</string>
-    <string name="about_engine_info">Slicy verwendet die Slicing-Engine von Bambu Studio %1$s (libslic3r) und die Bambu-Lab-Profile für deinen Drucker. Die Engine läuft vollständig auf deinem Telefon.</string>
+    <string name="about_engine_info">Slicy verwendet die Slicing-Engine von Bambu Studio %1$s (libslic3r) und die Bambu-Lab-Profile für deinen Drucker. Die Engine läuft vollständig auf deinem Smartphone.</string>
     <string name="about_license_title">Lizenz</string>
     <string name="about_license_name">GNU Affero General Public License, Version 3</string>
     <string name="about_license_info">Slicy ist freie Software unter der GNU Affero General Public License, Version 3. Wer die App erhält, hat Anspruch auf den vollständigen Quelltext; er gehört zu dem Projekt, aus dem die App gebaut wurde. Die App wird ohne jede Gewährleistung bereitgestellt.</string>

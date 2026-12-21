@@ -19,7 +19,7 @@
     <string name="profile_restored_default_info">Einige gespeicherte Einstellungen sind für diesen Drucker oder diese Düse nicht mehr verfügbar. Slicy hat dafür die passenden Standardwerte eingesetzt. Prüfe Drucker, Filamente und Druckeinstellungen im Profil.</string>
 
     <string name="send_unknown_model">Druckermodell unbekannt.</string>
-    <string name="send_unknown_model_info">Slicy muss das Druckermodell kennen, um zu prüfen, ob die Datei dazu passt. Prüfe Modell und Seriennummer in den Druckereinstellungen.</string>
+    <string name="send_unknown_model_info">Slicy muss das Druckermodell kennen, um zu prüfen, ob die Datei dazu passt. Prüfe Modell und Seriennummer in den Drucker-Einstellungen.</string>
     <string name="send_rack_blocked">Düsenzuordnung erforderlich.</string>
     <string name="send_rack_blocked_info">Dieser Drucker wechselt während des Drucks die Hotends. Bevor Slicy den Auftrag senden kann, muss der Drucker bestätigen, welches Hotend welches Filament druckt.</string>
     <string name="send_setup_changed">Druckerkonfiguration geändert.</string>

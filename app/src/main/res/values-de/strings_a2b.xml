@@ -16,7 +16,7 @@
     <string name="camera_cert_changed">Zertifikat geändert</string>
     <string name="camera_cert_changed_info">Das Zertifikat der Kamera weicht vom bisher akzeptierten ab. Möglicherweise antwortet ein anderes Gerät. Prüfe den Fingerabdruck, bevor du das neue Zertifikat akzeptierst.</string>
     <string name="camera_serial_mismatch">Falsche Seriennummer</string>
-    <string name="camera_serial_mismatch_info">Das Zertifikat der Kamera gehört zu einem anderen Drucker. Slicy hat die Verbindung beendet. Prüfe IP-Adresse und Seriennummer in den Druckereinstellungen.</string>
+    <string name="camera_serial_mismatch_info">Das Zertifikat der Kamera gehört zu einem anderen Drucker. Slicy hat die Verbindung beendet. Prüfe IP-Adresse und Seriennummer in den Drucker-Einstellungen.</string>
     <string name="camera_unreachable">Kamera nicht erreichbar</string>
     <string name="camera_unreachable_info">Prüfe, ob der Drucker eingeschaltet und mit deinem WLAN verbunden ist. Slicy versucht es erneut. Das letzte Bild kann noch kurz sichtbar bleiben.</string>
     <string name="camera_unsupported">Format nicht unterstützt</string>
@@ -24,7 +24,7 @@
     <string name="camera_decoder">Fehler beim Abspielen</string>
     <string name="camera_decoder_info">Dein Smartphone konnte das Bild nicht anzeigen. Verbinde dich erneut. Falls das Problem bleibt, unterstützt dein Smartphone möglicherweise das Format oder die Auflösung der Kamera nicht.</string>
     <string name="camera_not_local">Adresse außerhalb des LAN</string>
-    <string name="camera_not_local_info">Slicy verbindet sich nur mit Druckern in deinem lokalen Netzwerk. Prüfe die IP-Adresse auf dem Display des Druckers und in den Druckereinstellungen in Slicy.</string>
+    <string name="camera_not_local_info">Slicy verbindet sich nur mit Druckern in deinem lokalen Netzwerk. Prüfe die IP-Adresse auf dem Display des Druckers und in den Drucker-Einstellungen in Slicy.</string>
     <string name="camera_stopped">Übertragung beendet</string>
     <string name="camera_stopped_info">Die Kamera läuft nur, solange „Live“ sichtbar, dein Bildschirm eingeschaltet und Slicy mit dem Drucker verbunden ist. Falls das Bild nicht zurückkehrt, prüfe die Verbindung zum Drucker.</string>
 </resources>
