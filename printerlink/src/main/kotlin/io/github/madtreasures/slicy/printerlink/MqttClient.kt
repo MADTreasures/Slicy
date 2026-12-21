@@ -60,6 +60,9 @@ class MqttClient(
 
     @Volatile
     private var lastSendNanos = System.nanoTime()
+
+    @Volatile
+    private var lastReceiveNanos = System.nanoTime()
     private var readerThread: Thread? = null
     private var pingThread: Thread? = null
 
@@ -117,6 +120,7 @@ class MqttClient(
             socket = tls
             output = out
             lastSendNanos = System.nanoTime()
+            lastReceiveNanos = lastSendNanos
             readerThread = Thread({ readLoop(input) }, "slicy-mqtt-reader").apply {
                 isDaemon = true
                 start()
@@ -204,6 +208,7 @@ class MqttClient(
                 if (length > MAX_PACKET) throw IOException("MQTT packet too large")
                 val payload = ByteArray(length)
                 input.readFully(payload)
+                lastReceiveNanos = System.nanoTime()
                 when (header shr 4) {
                     3 -> handlePublish(header, payload)
                     4 -> if (payload.size >= 2) pendingAcks[packetId(payload, 0)]?.countDown() // PUBACK
@@ -247,11 +252,21 @@ class MqttClient(
 
     private fun pingLoop() {
         val intervalNanos = keepAliveSeconds * 500_000_000L // half the keep-alive time
+        var lastPingNanos = System.nanoTime()
         try {
             while (!closed && !disconnectReported) {
                 Thread.sleep(1000)
-                if (System.nanoTime() - lastSendNanos >= intervalNanos) {
+                val now = System.nanoTime()
+                // A ping is due when nothing was sent for that long, and also when nothing came
+                // from the broker for that long. What this side sends in between does not show
+                // that the connection is alive: a request for the status goes out without an
+                // answer of the broker, and a printer that is busy may not react to it. Without
+                // a ping nothing would come back then, and the receiver gives the connection up
+                // after 1.5 keep-alive times without a byte. One ping per interval is enough.
+                val quietNanos = minOf(now - lastReceiveNanos, now - lastPingNanos)
+                if (now - lastSendNanos >= intervalNanos || quietNanos >= intervalNanos) {
                     send(byteArrayOf(0xC0.toByte(), 0x00))
+                    lastPingNanos = System.nanoTime()
                 }
             }
         } catch (e: InterruptedException) {
