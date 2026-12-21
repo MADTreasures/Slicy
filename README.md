@@ -16,6 +16,24 @@ The app is available in German and English.*
 > einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
 > Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.2.0
+
+- Slicy wurde als Ganzes noch einmal unabhängig geprüft: Funktionen, Druckermodelle,
+  3D-Ansicht, Kamera, Slicing, Druckerkommunikation, Bedienung und Datenschutz.
+  Die Prüfung fand 56 Fehler, darunter vier schwere. Alle Befunde, was behoben ist
+  und was offen bleibt, stehen im [Prüfbericht](docs/pruefbericht-2.2.0.md).
+- Beispiele: Ein „Abbrechen“ am Ende des Hochladens startet keinen Druck mehr.
+  Pausen und Filamentwechsel aus Bambu-Studio-Projekten bleiben erhalten. Eine
+  gespeicherte Druckdatei ersetzt eine längere alte Datei vollständig. Slicy trennt
+  eine intakte Verbindung zu einem stillen Drucker nicht mehr selbst.
+- Unter „Drucker“ schaltet das Lampensymbol neben dem Zahnrad die Beleuchtung des
+  Druckers ein und aus.
+- Slicy hat ein neues App-Icon.
+
+Die APK ist wie 2.1.1 mit dem Schlüssel der Versionen 1.0.0 und 2.0.0 signiert und
+lässt sich über 2.1.1 installieren. Wie du von 2.1.0 wechselst, steht unter
+[Installieren](#installieren).
+
 ## Neu in Version 2.1.1
 
 - Die 3D-Ansicht eines laufenden Drucks zeigt den Fortschritt jetzt am Modell selbst.
@@ -68,7 +86,9 @@ Ein Tipp auf **ⓘ** öffnet die Erklärung zur jeweiligen Funktion oder Meldung
   runde Schaltfläche vergrößern. Im Vollbild bleiben Fortschritt, Schicht und
   Restzeit sichtbar.
 - Du kannst den Druck pausieren, fortsetzen oder über „Stopp“ nach Bestätigung
-  abbrechen.
+  abbrechen. Erreicht ein Befehl den Drucker nicht, sagt Slicy das.
+- Das Lampensymbol neben dem Zahnrad schaltet die Beleuchtung des Druckers ein und
+  aus, solange er verbunden ist. Bei Druckern mit zwei Lampen schaltet es beide.
 
 ### Dateien
 
@@ -219,8 +239,8 @@ Absturzberichte. Profile und Übersetzungen sind in der APK enthalten.
   Verlaufs sind vom Android-Backup und von der Geräteübertragung ausgenommen.
 - Android verlangt die Berechtigung „Internet“ auch für das Heimnetz. Mit dem
   Netzwerkstatus führt die App die Verbindung zum Drucker über das WLAN, auch
-  wenn mobile Daten eingeschaltet sind und das WLAN kein Internet hat. WLAN-Status
-  und Multicast braucht sie für die Suche. Ab Android 17 kann sie zusätzlich nach dem Zugriff
+  wenn mobile Daten eingeschaltet sind und das WLAN kein Internet hat. Multicast
+  braucht sie für die Suche. Ab Android 17 kann sie zusätzlich nach dem Zugriff
   auf das lokale Netzwerk fragen. Vordergrunddienst, Benachrichtigung und Wachhaltesperre dienen
   dem Slicen und Senden, wenn die App im Hintergrund ist.
 - Die Slicing-Engine bindet keine Socket-Funktionen ein. Die Adressen eines
@@ -294,8 +314,10 @@ Art. Der Eintrag selbst bleibt erhalten. Fehlen die 3D-Daten, steht an ihrer
 Stelle das Bild der Platte, sofern es vorhanden ist.
 
 Die 3D-Ansicht unter „Drucker“ verwendet die gespeicherten Daten nur für den
-passenden Auftrag und die damals gestartete Platte. Meldet der Drucker eine
-andere Platte, versucht Slicy, deren Druckbahnen vom Drucker zu laden.
+passenden Auftrag. Druckt der Drucker eine andere Platte derselben Datei und nennt
+dabei den Auftrag oder die Datei, zeigt Slicy diese Platte aus ihren eigenen
+gespeicherten 3D-Daten. Fehlen diese, versucht Slicy, die Druckbahnen der Platte
+vom Drucker zu laden.
 
 Die App sichert die Druckdatei schon beim Hochladen, je nach Dateisystem als
 harten Link oder Kopie. Nimmt der Drucker den Auftrag nicht an, verwirft Slicy
@@ -333,13 +355,14 @@ dieses Druckers auf „Unbekannt“.
 
 ## Stand der Prüfung
 
-Slicy 2.1.0 hat **alle 1166 automatisierten Tests bestanden**. Von den
-537 App-Tests, 454 Netzwerktests und 175 Engine-Tests wurde keiner übersprungen.
-Version 2.1.1 ändert nur die 3D-Ansicht des laufenden Drucks. Dafür liefen die
-jetzt 541 App-Tests erneut, alle bestanden und keiner wurde übersprungen. Engine
-und Netzwerkteil sind gegenüber 2.1.0 unverändert und wurden nicht noch einmal
-geprüft. Die App-Tests umfassen 162 Tests zur 3D-Darstellung und die Prüfung der
-Infoboxen in jeweils 75 Bildschirmzuständen auf Deutsch und Englisch.
+Vor Version 2.2.0 haben acht spezialisierte Agenten die ganze App unabhängig
+voneinander geprüft. Alle Befunde, die Korrekturen und die offenen Punkte stehen
+im [Prüfbericht 2.2.0](docs/pruefbericht-2.2.0.md).
+
+Slicy 2.2.0 hat **alle 1375 automatisierten Tests bestanden**: 694 App-Tests,
+492 Netzwerktests und 189 Engine-Tests, keiner wurde übersprungen. Die App-Tests
+umfassen auch die 3D-Darstellung und die Prüfung der Infoboxen auf Deutsch und
+Englisch.
 
 - Die Tests der Engine slicen Modelle auf dem PC und prüfen die erzeugten
   Druckdateien. Für STEP gibt es auch Tests mit dem statisch gelinkten
@@ -353,13 +376,14 @@ Infoboxen in jeweils 75 Bildschirmzuständen auf Deutsch und Englisch.
   FFmpeg die Daten, die die App an den Videodecoder übergibt.
 - Zur Prüfung gehören Android Lint, der Abgleich der APK mit Android 9,
   die Berechtigungen und die Kontrolle der nativen Bibliothek auf
-  Netzwerkfunktionen. Einzelheiten stehen in [den Prüfberichten](docs/next-steps/reports/).
+  Netzwerkfunktionen. Einzelheiten stehen im [Prüfbericht 2.2.0](docs/pruefbericht-2.2.0.md)
+  und in [den früheren Prüfberichten](docs/next-steps/reports/).
 
 Beim Test auf dem PC brauchte der Start der Engine samt Laden des Katalogs
 mit allen 16 Druckermodellen rund 0,4 Sekunden und bis zu 121 MB Speicher.
 Mit den H2D-Profilen allein waren es rund 0,05 Sekunden und 33 MB. Die
 ARM64-Bibliothek ist unter anderem durch den STEP-Import von 15,9 MB in
-Version 1.0.0 auf 33,3 MB gewachsen.
+Version 1.0.0 auf 33,4 MB in Version 2.2.0 gewachsen.
 
 **Für die automatischen Tests standen weder ein echtes Telefon noch ein echter
 Drucker zur Verfügung.** Auf echter Hardware lief bisher nur Version 2.1.0, auf
