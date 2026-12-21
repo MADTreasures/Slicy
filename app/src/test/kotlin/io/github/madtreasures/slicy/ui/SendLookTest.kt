@@ -296,6 +296,14 @@ class SendLookTest {
         val sending = online()
         showSend("send-uploading", sending.copy(send = SendState(SendPhase.UPLOADING, sent = 1_200_000, total = 2_400_000, fileName = "Polarwolf.gcode.3mf")))
         assertShown(text(R.string.send_uploading), text(R.string.action_cancel))
+        assertTrue(rule.onAllNodes(hasText(text(R.string.action_cancel)) and isEnabled()).fetchSemanticsNodes().isNotEmpty())
+        // a cancel shows at once, also while the printer still has to confirm what it received
+        showSend(
+            "send-cancelling",
+            sending.copy(send = SendState(SendPhase.UPLOADING, sent = 2_400_000, total = 2_400_000, fileName = "Polarwolf.gcode.3mf", cancelling = true)),
+        )
+        assertShown(text(R.string.send_uploading), text(R.string.busy_cancelling))
+        assertTrue(rule.onAllNodes(hasText(text(R.string.action_cancel)) and isNotEnabled()).fetchSemanticsNodes().isNotEmpty())
         showSend("send-starting", sending.copy(send = SendState(SendPhase.STARTING, fileName = "Polarwolf.gcode.3mf")))
         assertShown(text(R.string.send_starting), text(R.string.send_starting_text))
         showSend("send-done", sending.copy(send = SendState(SendPhase.DONE, fileName = "Polarwolf.gcode.3mf")))

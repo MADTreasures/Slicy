@@ -463,10 +463,11 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
      * Uploads a print file to the printer's storage (external storage: USB stick / SD card).
      * Blocks until the printer has confirmed the file.
      *
+     * @return the path the file has on the printer's storage (for [removeUpload])
      * @throws FtpException e.g. 530 wrong access code, 553/550/552 storage missing, full or read-only
      * @throws TransferCancelledException if [cancelled] returned true
      */
-    fun upload(file: File, remoteName: String, progress: (sent: Long, total: Long) -> Unit, cancelled: () -> Boolean) {
+    fun upload(file: File, remoteName: String, progress: (sent: Long, total: Long) -> Unit, cancelled: () -> Boolean): String {
         val total = file.length()
         val path = PrintJob.uploadPath(remoteName, capabilities.model)
         withFileServer { ftp ->
@@ -475,7 +476,17 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
                 ftp.upload(path, input, total, progress = { sent -> progress(sent, total) }, cancelled = cancelled)
             }
         }
+        return path
     }
+
+    /**
+     * Removes a file that [upload] has put on the printer's storage and that is not going to be
+     * printed after all.
+     *
+     * @param path what [upload] returned: nothing else is touched
+     * @return false if the printer did not remove it (e.g. because it is no longer there)
+     */
+    fun removeUpload(path: String): Boolean = withFileServer { ftp -> ftp.delete(path) }
 
     private fun <T> withFileServer(block: (FtpsClient) -> T): T {
         val address = LanGuard.resolve(endpoint.ip)

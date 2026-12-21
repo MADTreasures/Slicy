@@ -79,6 +79,8 @@ data class SendState(
     val problem: SendProblem? = null,
     val detail: String = "",
     val fileName: String = "",
+    /** The user has cancelled the upload; it ends as soon as the printer lets it. */
+    val cancelling: Boolean = false,
 ) {
     val inProgress: Boolean get() = phase == SendPhase.UPLOADING || phase == SendPhase.STARTING
 }
@@ -469,19 +471,34 @@ class PrinterRepository(
                     return@launch
                 }
                 var lastPercent = -1
-                current.upload(
+                val uploaded = current.upload(
                     file,
                     remoteName,
                     progress = { sent, size ->
                         val percent = if (size > 0) (sent * 100 / size).toInt() else 0
                         if (percent != lastPercent) {
                             lastPercent = percent
-                            mutableState.update { it.copy(send = SendState(SendPhase.UPLOADING, sent, size, fileName = remoteName)) }
+                            mutableState.update {
+                                it.copy(send = SendState(SendPhase.UPLOADING, sent, size, fileName = remoteName, cancelling = cancelSend.get()))
+                            }
                             WorkService.update(token, remoteName, percent)
                         }
                     },
                     cancelled = { cancelSend.get() },
                 )
+                // Until the start command goes out, a cancel still keeps the printer from
+                // printing: the job ends like an upload that was cancelled, and the file that
+                // this job has just put on the printer is removed again.
+                fun cancelledBeforeStart(): Boolean {
+                    if (!cancelSend.get()) return false
+                    mutableState.update {
+                        it.copy(send = SendState(SendPhase.UPLOADING, total, total, fileName = remoteName, cancelling = true))
+                    }
+                    runCatching { current.removeUpload(uploaded) }
+                    mutableState.update { it.copy(send = null) }
+                    return true
+                }
+                if (cancelledBeforeStart()) return@launch
                 mutableState.update { it.copy(send = SendState(SendPhase.STARTING, total, total, fileName = remoteName)) }
                 WorkService.update(token, remoteName, -1)
                 val jobId = PrintJob.newJobId()
@@ -490,6 +507,8 @@ class PrinterRepository(
                     finish(SendProblem.SETUP_CHANGED)
                     return@launch
                 }
+                // The button to cancel is on the screen until it has drawn the new phase.
+                if (cancelledBeforeStart()) return@launch
                 val result = current.startPrint(jobId) { sequenceId ->
                     PrintJob.startCommand(
                         sequenceId, remoteName, filamentCount, sources, options,
@@ -527,9 +546,19 @@ class PrinterRepository(
         }
     }
 
-    /** Stops a running upload. A print that has been started is not affected. */
+    /**
+     * Cancels the job that is being sent, as long as the start command has not gone to the
+     * printer: the upload stops, or the uploaded file is removed again, and nothing is printed.
+     * A print that has been started is not affected.
+     */
     fun cancelSend() {
         cancelSend.set(true)
+        // Shown at once: the printer can take a while to confirm a file it has just received,
+        // and the upload only ends after that.
+        mutableState.update { state ->
+            val send = state.send
+            if (send?.phase == SendPhase.UPLOADING) state.copy(send = send.copy(cancelling = true)) else state
+        }
     }
 
     /** Forgets the result of the last job. */

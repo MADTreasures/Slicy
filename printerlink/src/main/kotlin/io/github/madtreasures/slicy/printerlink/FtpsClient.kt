@@ -278,8 +278,9 @@ class FtpsClient(
      * Uploads [length] bytes from [source] to [path].
      *
      * @param progress called with the number of bytes sent so far
-     * @param cancelled polled between blocks; when it returns true the upload is aborted with a
-     *        [TransferCancelledException] and the partial file is removed
+     * @param cancelled polled between blocks, and once more when the printer has confirmed the
+     *        file; when it returns true the upload is aborted with a [TransferCancelledException]
+     *        and the file is removed from the printer, as far as it got there
      * @param completionTimeoutMs how long to wait for the printer to confirm that it has stored
      *        the file (an H2D can take more than 30 seconds)
      */
@@ -337,6 +338,14 @@ class FtpsClient(
             null
         } finally {
             data.close()
+        }
+        // The wait above can be long, and nothing has been started yet: a cancel that came
+        // after the last block still counts. Without the printer's answer the connection is
+        // not asked for anything more: a late answer would be taken for the one to the next
+        // command.
+        if (cancelled()) {
+            if (reply != null) runCatching { delete(path) }
+            throw TransferCancelledException()
         }
         if (sent != length) throw IOException("The file changed while it was being sent")
 

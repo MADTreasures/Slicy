@@ -556,7 +556,7 @@ private fun SendDialog(send: SendState, storage: String, onCancel: () -> Unit, o
         outsideCloses = false,
         buttons = {
             when (send.phase) {
-                SendPhase.UPLOADING -> TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+                SendPhase.UPLOADING -> TextButton(onClick = onCancel, enabled = !send.cancelling) { Text(stringResource(R.string.action_cancel)) }
                 SendPhase.STARTING -> {}
                 SendPhase.DONE -> {
                     TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
@@ -572,7 +572,12 @@ private fun SendDialog(send: SendState, storage: String, onCancel: () -> Unit, o
                 SegmentedProgress(fraction)
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    stringResource(R.string.send_progress, Format.fileSize(send.sent), Format.fileSize(send.total)),
+                    // the printer may still be confirming what it received: the cancel waits for that
+                    if (send.cancelling) {
+                        stringResource(R.string.busy_cancelling)
+                    } else {
+                        stringResource(R.string.send_progress, Format.fileSize(send.sent), Format.fileSize(send.total))
+                    },
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TABULAR_NUMBERS),
                     color = SlicyColors.Text,
                 )
