@@ -30,6 +30,7 @@ import io.github.madtreasures.slicy.printerlink.TransferCancelledException
 import java.io.File
 import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -353,11 +354,17 @@ class PrinterRepository(
         multicastLock = null
     }
 
+    /** The network interfaces of the phone on which printers are searched for ([searchesOn]). */
     private fun localInterfaces(): List<NetworkInterface> = try {
         NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { nif ->
             runCatching {
-                nif.isUp && !nif.isLoopback && nif.supportsMulticast() &&
-                    nif.inetAddresses.toList().any { it is Inet4Address && LanGuard.isLocal(it) }
+                searchesOn(
+                    up = nif.isUp,
+                    loopback = nif.isLoopback,
+                    multicast = nif.supportsMulticast(),
+                    pointToPoint = nif.isPointToPoint,
+                    addresses = nif.inetAddresses.toList(),
+                )
             }.getOrDefault(false)
         }
     } catch (e: Exception) {
@@ -617,7 +624,19 @@ class PrinterRepository(
         mutableState.update { if (it.send?.inProgress == true) it else it.copy(send = null) }
     }
 
-    private companion object {
-        const val CLOSE_DELAY_MS = 120_000L
+    companion object {
+        private const val CLOSE_DELAY_MS = 120_000L
+
+        /**
+         * Whether printers are searched for on a network interface with these properties: the
+         * search request goes out there, and the announcements of the printers are asked for.
+         *
+         * The local network is on the adapters for Wi-Fi, cable and USB: they are up, take
+         * multicast and have a private IPv4 address. The interface of a tunnel (point-to-point,
+         * as that of a VPN) can have all of that too, but what is sent there travels to the
+         * other end of the tunnel, which is not the local network.
+         */
+        internal fun searchesOn(up: Boolean, loopback: Boolean, multicast: Boolean, pointToPoint: Boolean, addresses: List<InetAddress>): Boolean =
+            up && !loopback && multicast && !pointToPoint && addresses.any { it is Inet4Address && LanGuard.isLocal(it) }
     }
 }
