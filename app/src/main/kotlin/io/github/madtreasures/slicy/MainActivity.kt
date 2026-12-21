@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && !repeated) handleIntent(intent)
         setContent {
             SlicyTheme {
-                SlicyRoot(app.engine, app.printers, app.prefs, app.history)
+                SlicyRoot(app.engine, app.printers, app.prefs, app.history, app.runId)
             }
         }
     }

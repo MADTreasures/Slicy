@@ -9,6 +9,7 @@ import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.core.PrinterStore
 import io.github.madtreasures.slicy.core.history.JobHistory
 import java.io.File
+import kotlin.random.Random
 
 /**
  * The app has no account, no analytics and no server of its own. Everything it knows lives in
@@ -30,6 +31,13 @@ class SlicyApp : Application() {
      * is closed and started again.
      */
     var startTaken = false
+
+    /**
+     * Tells this run of the app from an earlier one. What the screen saves for Android to hand back
+     * when it builds the screen anew belongs to the plate and the jobs of the run that saved it.
+     */
+    var runId = Random.nextLong()
+        internal set
 
     private var language = ""
 
