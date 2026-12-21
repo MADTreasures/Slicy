@@ -23,7 +23,8 @@ import javax.net.ssl.SSLSocket
  * It can do what a printer does when sending goes wrong, which a real file server cannot be
  * told to: take its time before it confirms a file ([beforeStoreReply]), end a transfer with an
  * error and keep only a part of the file ([storeReply], [keepBytes]), take the data slowly
- * ([readPauseMs]) or stop taking it and say nothing more ([stallAfter]).
+ * ([readPauseMs]), stop taking it for a while ([pauseAfter]) or stop taking it and say nothing
+ * more ([stallAfter]).
  *
  * The end of a data connection is the end of the file for it, also where a client just dropped
  * the connection (the TLS of the JDK does not tell the two apart); only a connection that
@@ -63,6 +64,16 @@ class StandInFileServer(
     /** How long the server waits after each piece of a file it has read: a printer that takes the data slowly. */
     @Volatile
     var readPauseMs = 0L
+
+    /**
+     * After this many bytes of a file the server stops reading for [pauseMs] and then goes on,
+     * once per file: a printer that is busy writing to its storage.
+     */
+    @Volatile
+    var pauseAfter: Long? = null
+
+    @Volatile
+    var pauseMs = 0L
 
     /**
      * After this many bytes of a file the server stops reading and says nothing more on that
@@ -126,7 +137,7 @@ class StandInFileServer(
                         val data = ServerSocket()
                         // A small buffer, so that a client soon notices when its data is not taken.
                         // It has to be set before the socket listens to count for its connections.
-                        if (stallAfter != null) data.receiveBufferSize = 16 * 1024
+                        if (stallAfter != null || pauseAfter != null) data.receiveBufferSize = 16 * 1024
                         data.bind(java.net.InetSocketAddress(address, 0), 1)
                         dataSockets.add(data)
                         passive = data
@@ -157,6 +168,7 @@ class StandInFileServer(
         val content = ByteArrayOutputStream()
         var complete = false
         var stalled = false
+        var paused = false
         try {
             val tls = context.socketFactory.createSocket(plain, plain.inetAddress.hostAddress, plain.port, true) as SSLSocket
             tls.useClientMode = false
@@ -170,6 +182,11 @@ class StandInFileServer(
                     stalled = true
                     stallEnded.await()
                     break
+                }
+                val pauseAt = pauseAfter
+                if (pauseAt != null && !paused && content.size() >= pauseAt) {
+                    paused = true
+                    Thread.sleep(pauseMs)
                 }
                 val n = input.read(buffer)
                 if (n < 0) {

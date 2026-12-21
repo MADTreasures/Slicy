@@ -304,9 +304,40 @@ class UploadEndingsTest {
         val length = 8L * 1024 * 1024
         val client = client()
         val started = System.nanoTime()
-        client.upload(PATH, Generated(length), length, stallTimeoutMs = 3_000)
+        val lastBlockAt = AtomicLong()
+        client.upload(PATH, Generated(length), length, progress = { lastBlockAt.set(System.nanoTime()) }, stallTimeoutMs = 3_000)
         val took = (System.nanoTime() - started) / 1_000_000
+        val sending = (lastBlockAt.get() - started) / 1_000_000
         assertEquals(length, server.files[PATH]!!.size.toLong())
         assertTrue("the upload took $took ms", took > 6_000)
+        // and it was the blocks that took their time, not only the wait for the confirmation
+        assertTrue("the blocks went out within $sending ms", sending > 3_000)
+    }
+
+    @Test
+    fun printerThatTakesNothingForAWhileStillGetsTheFile() {
+        // The printer stops taking data for 6 s in the middle of the file, as one does that is
+        // busy writing to its storage, and then goes on. Nobody cancels, and the pause is
+        // shorter than what the upload allows (15 s here).
+        server.pauseAfter = 256 * 1024L
+        server.pauseMs = 6_000
+        val length = 16L * 1024 * 1024
+        val client = client()
+        var lastBlockAt = System.nanoTime()
+        var longestWait = 0L
+        client.upload(
+            PATH,
+            Generated(length),
+            length,
+            progress = {
+                val now = System.nanoTime()
+                longestWait = maxOf(longestWait, (now - lastBlockAt) / 1_000_000)
+                lastBlockAt = now
+            },
+            stallTimeoutMs = 15_000,
+        )
+        assertEquals(length, server.files[PATH]!!.size.toLong())
+        // a block did wait for the printer, for longer than a cancel would have left it waiting
+        assertTrue("the longest wait for a block was $longestWait ms", longestWait > 3_000)
     }
 }
