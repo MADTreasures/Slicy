@@ -16,6 +16,13 @@ The app is available in German and English.*
 > einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
 > Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.2.1
+
+- Die Seite „Über die App“ zeigt oben jetzt das App-Icon statt des alten Symbols.
+
+Die APK ist mit demselben Schlüssel signiert wie 2.2.0 und lässt sich darüber
+installieren.
+
 ## Neu in Version 2.2.0
 
 - Slicy wurde als Ganzes noch einmal unabhängig geprüft: Funktionen, Druckermodelle,
@@ -363,6 +370,10 @@ Slicy 2.2.0 hat **alle 1375 automatisierten Tests bestanden**: 694 App-Tests,
 492 Netzwerktests und 189 Engine-Tests, keiner wurde übersprungen. Die App-Tests
 umfassen auch die 3D-Darstellung und die Prüfung der Infoboxen auf Deutsch und
 Englisch.
+
+Version 2.2.1 ändert nur das Bild oben auf der Seite „Über die App“. Dafür liefen
+ein neuer Test, der das Bild auf der Seite mit dem App-Icon vergleicht, die drei
+Tests, die diese Seite zeigen, und Android Lint. Alles ist bestanden.
 
 - Die Tests der Engine slicen Modelle auf dem PC und prüfen die erzeugten
   Druckdateien. Für STEP gibt es auch Tests mit dem statisch gelinkten
