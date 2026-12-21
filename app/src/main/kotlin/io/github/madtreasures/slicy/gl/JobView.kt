@@ -252,7 +252,9 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
         val y = b.layerHeights
         if (x !== y && (x == null || y == null || !x.contentEquals(y))) return false
         for (i in a.meshes.indices) {
-            if (a.meshes[i].color != b.meshes[i].color || a.meshes[i].outward != b.meshes[i].outward) return false
+            val x = a.meshes[i]
+            val y = b.meshes[i]
+            if (x.color != y.color || x.outward != y.outward || x.run != y.run) return false
         }
         return true
     }

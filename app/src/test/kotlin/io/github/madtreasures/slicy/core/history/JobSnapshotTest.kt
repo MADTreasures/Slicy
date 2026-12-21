@@ -7,6 +7,7 @@ import io.github.madtreasures.slicy.engine.Point2
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.SceneInstance
 import io.github.madtreasures.slicy.engine.SceneObject
+import io.github.madtreasures.slicy.engine.ToolpathData
 import io.github.madtreasures.slicy.engine.Vec3
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -119,6 +120,82 @@ class JobSnapshotTest {
     }
 
     @Test
+    fun theAreasOfTheObjectsOfAJobPrintedObjectAfterObjectAreKept() {
+        // printed layer by layer, the file is what it always was: an older version of the app still reads it
+        val plain = ByteArrayOutputStream()
+        val meshes = listOf(mesh(100, 150))
+        val copies = listOf(SnapshotCopy(0, 1, 0, matrix(0f)), SnapshotCopy(0, 1, 0, matrix(100f)))
+        JobSnapshot.write(plain, SnapshotSource(header(1, 2, layers = 10), mesh = { meshes[it] }, copies = copies))
+        assertEquals(1, ByteBuffer.wrap(plain.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).getShort(4).toInt())
+        assertEquals(0, JobSnapshot.read(File(folder.root, "plain.bin").also { it.writeBytes(plain.toByteArray()) })!!.header.runAreas.size)
+
+        // printed object after object: two runs of layers, each with the area of its object
+        val plain10 = header(1, 2, layers = 10)
+        val areas = floatArrayOf(9f, 39f, 21f, 51f, 109f, 39f, 121f, 51f)
+        val runs = SnapshotHeader(
+            plain10.plate, plain10.bed, FloatArray(25) { if (it < 10) (it + 1) * 0.2f else (it - 9) * 0.2f }, 3f,
+            plain10.filamentColors, 1, 2, runAreas = areas,
+        )
+        val file = folder.newFile("runs.bin")
+        JobSnapshot.write(file, SnapshotSource(runs, mesh = { meshes[it] }, copies = copies))
+        assertEquals(JobSnapshot.sizeOf(runs, meshes.map { Triple(it.positions.size / 3, it.indices.size, it.parts.size / 3) }, 2), file.length())
+        assertTrue(JobSnapshot.looksWhole(file, file.length()))
+        val read = JobSnapshot.read(file)!!
+        assertSameHeader(runs, read.header)
+        assertArrayEquals(areas, read.header.runAreas, 0f)
+        assertArrayEquals(meshes[0].positions, read.meshes[0].positions, 0f)
+        assertEquals(listOf(0f, 100f), read.copies.map { it.matrix[12] })
+        // areas that are not whole are not written
+        try {
+            JobSnapshot.write(ByteArrayOutputStream(), SnapshotSource(SnapshotHeader(1, bed, FloatArray(0), 0f, IntArray(0), 0, 0, runAreas = FloatArray(5)), { error("none") }, emptyList()))
+            fail("five numbers are not an area")
+        } catch (e: SnapshotException) {
+        }
+    }
+
+    @Test
+    fun theToolPathsTellWhereEachObjectOfAJobPrintedObjectAfterObjectLies() {
+        // Two boxes, one after the other: a purge line (kind 19) and a brim (13) with the first, walls (2) and
+        // infill (4) of each. Three vertices per strip, one strip per kind and layer.
+        val strips = ArrayList<Triple<Float, Int, FloatArray>>()
+        val layerZ = ArrayList<Float>()
+        val layerEnd = ArrayList<Int>()
+        fun layer(z: Float, vararg lines: Pair<Int, FloatArray>) {
+            layerZ.add(z)
+            for ((role, xy) in lines) strips.add(Triple(z, role, xy))
+            layerEnd.add(strips.size * 4)
+        }
+        val purge = 19 to floatArrayOf(200f, 0f, 240f, 0f, 250f, 0f)
+        val brim = 13 to floatArrayOf(5f, 35f, 25f, 35f, 25f, 55f)
+        fun box(x: Float) = listOf(2 to floatArrayOf(x, 40f, x + 10f, 40f, x + 10f, 50f), 4 to floatArrayOf(x + 2f, 42f, x + 8f, 48f, x + 5f, 45f))
+        layer(0.2f, purge, brim, *box(10f).toTypedArray())
+        for (i in 2..10) layer(i * 0.2f, *box(10f).toTypedArray())
+        for (i in 1..15) layer(i * 0.2f, *box(110f).toTypedArray())
+        val positions = FloatArray(strips.size * 9)
+        val roles = ByteArray(strips.size * 3)
+        val indices = IntArray(strips.size * 4)
+        for ((n, strip) in strips.withIndex()) {
+            for (v in 0..2) {
+                positions[(n * 3 + v) * 3] = strip.third[v * 2]
+                positions[(n * 3 + v) * 3 + 1] = strip.third[v * 2 + 1]
+                positions[(n * 3 + v) * 3 + 2] = strip.first
+                roles[n * 3 + v] = strip.second.toByte()
+                indices[n * 4 + v] = n * 3 + v
+            }
+            indices[n * 4 + 3] = ToolpathData.RESTART_INDEX
+        }
+        val paths = ToolpathData(positions, roles, ByteArray(roles.size), indices, layerEnd.toIntArray(), layerZ.toFloatArray())
+        assertEquals(listOf(0, 10), layerRuns(paths.layerZ).toList())
+        // the walls and infill of each box: not its brim, not the purge line
+        assertArrayEquals(floatArrayOf(10f, 40f, 20f, 50f, 110f, 40f, 120f, 50f), runAreasOf(paths)!!, 0f)
+        // printed layer by layer, there is nothing to tell apart
+        val oneRun = ToolpathData(positions, roles, ByteArray(roles.size), indices, layerEnd.take(10).toIntArray(), layerZ.take(10).toFloatArray())
+        assertNull(runAreasOf(oneRun))
+        assertEquals(1, layerRuns(oneRun.layerZ).size)
+        assertEquals(0, layerRuns(FloatArray(0)).size)
+    }
+
+    @Test
     fun aLargeSnapshotIsReadPartByPart() {
         val meshes = List(5) { mesh(20_000, 40_000) }
         val out = ByteArrayOutputStream()
@@ -176,10 +253,10 @@ class JobSnapshotTest {
         assertNull(readOrNull("Das ist kein Schnappschuss.".toByteArray()))
         assertNull(readOrNull(ByteArray(0)))
         // a later version, even with a fitting checksum
-        val later = withChecksum(good.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(4, 2) })
+        val later = withChecksum(good.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(4, 3) })
         try {
             JobSnapshot.read(ByteArrayInputStream(later), Ignore)
-            fail("a snapshot of version 2 is not read")
+            fail("a snapshot of version 3 is not read")
         } catch (e: SnapshotException) {
             assertTrue(e.message, e.message!!.contains("version"))
         }
@@ -303,7 +380,7 @@ class JobSnapshotTest {
             assertFalse("${content.size} bytes", JobSnapshot.looksWhole(file))
         }
         // another version
-        file.writeBytes(good.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(4, 2) })
+        file.writeBytes(good.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(4, 3) })
         assertFalse(JobSnapshot.looksWhole(file))
         assertFalse(JobSnapshot.looksWhole(File(folder.root, "missing.bin")))
         assertFalse(JobSnapshot.looksWhole(folder.root))

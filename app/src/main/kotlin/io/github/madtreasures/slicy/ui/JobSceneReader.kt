@@ -8,11 +8,14 @@ import io.github.madtreasures.slicy.core.history.SnapshotException
 import io.github.madtreasures.slicy.core.history.SnapshotHeader
 import io.github.madtreasures.slicy.core.history.SnapshotMesh
 import io.github.madtreasures.slicy.core.history.SnapshotVisitor
+import io.github.madtreasures.slicy.core.history.layerRuns
 import io.github.madtreasures.slicy.engine.Bed
 import io.github.madtreasures.slicy.engine.Point2
 import io.github.madtreasures.slicy.gl.JobMesh
 import io.github.madtreasures.slicy.gl.JobScene
 import java.io.IOException
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Read the started plate off the UI thread. The visitor can see a partial file, so only publish
@@ -40,12 +43,19 @@ private class SceneReader(private val plate: Int) : SnapshotVisitor {
     private val objects = ArrayList<List<Part>>()
     private val bodies = ArrayList<JobMesh>()
 
+    /** For a job printed object after object, where the object of each run of layers lies; else empty. */
+    private var runAreas = FloatArray(0)
+
     override fun header(header: SnapshotHeader) {
         if (plate < 1 || header.plate != plate) throw SnapshotException("Wrong plate")
         if (!header.totalHeight.isFinite() || header.totalHeight < 0f || header.layerHeights.any { !it.isFinite() || it < 0f }) {
             throw SnapshotException("Invalid print height")
         }
         this.header = header
+        // Areas that do not fit the runs of the layers cannot tell which object is printed when: the bodies of such a
+        // job are shown as not begun until it is finished.
+        val areas = header.runAreas
+        if (areas.size >= 8 && areas.size == 4 * layerRuns(header.layerHeights).size && areas.all { it.isFinite() }) runAreas = areas
     }
 
     override fun mesh(index: Int, mesh: SnapshotMesh) {
@@ -59,11 +69,46 @@ private class SceneReader(private val plate: Int) : SnapshotVisitor {
         if (copy.matrix.any { !it.isFinite() }) throw SnapshotException("Invalid transformation")
         // Each copy has its own placement. JobGeometry and GL share the arrays of its parts.
         val parts = objects[copy.mesh]
+        val run = if (runAreas.isEmpty()) -1 else runOf(parts, copy.matrix)
         for (part in parts) {
             val color = header.filamentColors.getOrElse(part.filament - 1) { copy.color }
             // The engine fixes winding before export. Individual colour patches can be open.
-            bodies.add(JobMesh(part.positions, part.indices, copy.matrix, color, outward = parts.size > 1))
+            bodies.add(JobMesh(part.positions, part.indices, copy.matrix, color, outward = parts.size > 1, run = run))
         }
+    }
+
+    /**
+     * The run of layers in which a copy is printed: the one whose lines lie most nearly where the
+     * copy stands on the plate (the share that the two rectangles have in common of both
+     * together). Objects that are printed one after the other stand apart. -1 if none is near it.
+     */
+    private fun runOf(parts: List<Part>, m: FloatArray): Int {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (part in parts) {
+            val p = part.positions
+            for (i in 0 until p.size / 3) {
+                val x = m[0] * p[i * 3] + m[4] * p[i * 3 + 1] + m[8] * p[i * 3 + 2] + m[12]
+                val y = m[1] * p[i * 3] + m[5] * p[i * 3 + 1] + m[9] * p[i * 3 + 2] + m[13]
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        if (!(minX <= maxX && minY <= maxY)) return -1
+        var best = -1
+        var bestShare = 0f
+        for (run in 0 until runAreas.size / 4) {
+            val share = shared(minX, minY, maxX, maxY, runAreas[run * 4], runAreas[run * 4 + 1], runAreas[run * 4 + 2], runAreas[run * 4 + 3])
+            if (share > bestShare) {
+                bestShare = share
+                best = run
+            }
+        }
+        return best
     }
 
     fun scene(): JobScene? = if (bodies.isEmpty()) null else JobScene(
@@ -95,6 +140,23 @@ private fun SnapshotBed.toBed(): Bed {
 }
 
 private class Part(val positions: FloatArray, val indices: IntArray, val filament: Int)
+
+/**
+ * How much two rectangles have in common, of both together (0..1). Each is widened by a millimetre
+ * first: the lines of a wall lie half a line inside the surface, and a thin wall is a rectangle
+ * without width.
+ */
+private fun shared(ax0: Float, ay0: Float, ax1: Float, ay1: Float, bx0: Float, by0: Float, bx1: Float, by1: Float): Float {
+    val margin = 1f
+    val width = min(ax1, bx1) - max(ax0, bx0) + 2 * margin
+    val depth = min(ay1, by1) - max(ay0, by0) + 2 * margin
+    if (!(width > 0f && depth > 0f)) return 0f
+    val common = width * depth
+    val a = (ax1 - ax0 + 2 * margin) * (ay1 - ay0 + 2 * margin)
+    val b = (bx1 - bx0 + 2 * margin) * (by1 - by0 + 2 * margin)
+    val share = common / (a + b - common)
+    return if (share.isFinite()) share else 0f
+}
 
 /**
  * JobMesh has one colour, and its footprint includes every vertex. For a multi-part or painted

@@ -57,7 +57,7 @@ class JobDetails(
             val filaments = state.catalog.projectFilaments
             val colors = IntArray(filaments.size) { Format.parseColor(filaments[it].color) }
             fun source(slice: SliceOutcome) = snapshotOf(
-                state.scene, state.meshes, colors, slice.layerHeights, slice.result.height.toFloat(), slice.plateIndex + 1,
+                state.scene, state.meshes, colors, slice.layerHeights, slice.result.height.toFloat(), slice.plateIndex + 1, slice.runAreas,
             )
             return JobDetails(
                 name = outcome.jobName,
@@ -91,8 +91,18 @@ class JobDetails(
         /**
          * The plate as a snapshot is written from: the arrays of the engine are taken as they are,
          * one mesh after the other while the file is written. Null if there is nothing to write.
+         * [runAreas]: those of the runs of [layerZ] for a job printed object after object (see
+         * [SnapshotHeader.runAreas]); left out if they do not fit the layers.
          */
-        fun snapshotOf(scene: Scene, meshes: List<ObjectMesh>, colors: IntArray, layerZ: FloatArray?, height: Float, plate: Int): SnapshotSource? {
+        fun snapshotOf(
+            scene: Scene,
+            meshes: List<ObjectMesh>,
+            colors: IntArray,
+            layerZ: FloatArray?,
+            height: Float,
+            plate: Int,
+            runAreas: FloatArray? = null,
+        ): SnapshotSource? {
             if (scene.objects.isEmpty() || meshes.size != scene.objects.size) return null
             val bed = scene.bed
             fun flat(points: List<Point2>): FloatArray = FloatArray(points.size * 2) { i -> (if (i % 2 == 0) points[i / 2].x else points[i / 2].y).toFloat() }
@@ -128,6 +138,7 @@ class JobDetails(
                 filamentColors = colors.copyOf(),
                 meshCount = data.size,
                 copyCount = copies.size,
+                runAreas = runAreas?.takeIf { layerZ != null && it.size == 4 * layerRuns(layerZ).size }?.copyOf() ?: FloatArray(0),
             )
             val sizes = data.map { Triple(it.positions.size / 3, it.indices.size, it.parts.size / 3) }
             return SnapshotSource(header, mesh = data::get, copies = copies, byteSize = JobSnapshot.sizeOf(header, sizes, copies.size))

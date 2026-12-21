@@ -46,8 +46,9 @@ class JobSceneReaderTest {
         instances: List<SnapshotCopy> = copies,
         heights: FloatArray = layers,
         plate: Int = record.plate,
+        runAreas: FloatArray = FloatArray(0),
     ): JobEntry {
-        val header = SnapshotHeader(plate, bed, heights, 0.6f, colors, 1, instances.size)
+        val header = SnapshotHeader(plate, bed, heights, 0.6f, colors, 1, instances.size, runAreas)
         val file = folder.newFile()
         JobSnapshot.write(file, SnapshotSource(header, { mesh }, instances))
         return JobEntry(record.copy(snapshotBytes = file.length()), null, null, file)
@@ -85,6 +86,29 @@ class JobSceneReaderTest {
             assertArrayEquals(copies[0].matrix, meshes[i].matrix, 0f)
             assertArrayEquals(copies[1].matrix, meshes[i + 2].matrix, 0f)
         }
+    }
+
+    @Test
+    fun eachCopyOfAJobPrintedObjectAfterObjectKnowsTheRunOfLayersItIsPrintedIn() {
+        // The copy at 65, 55 is printed first, then the one at 20, 25: each run of layers has the area of its object.
+        val twice = floatArrayOf(0.2f, 0.4f, 0.6f, 0.2f, 0.4f, 0.6f)
+        val areas = floatArrayOf(65.2f, 55.2f, 74.8f, 64.8f, 20.2f, 25.2f, 29.8f, 34.8f)
+        val scene = readJobScene(saved(heights = twice, runAreas = areas))!!
+        // two parts of each copy
+        assertEquals(listOf(1, 1, 0, 0), scene.meshes.map { it.run })
+        assertEquals(1, JobProgress.layer(4, 6).run(scene))
+        // A thin wall: its lines are a rectangle without width, and still found.
+        val wall = SnapshotMesh(floatArrayOf(0f, 0f, 0f, 10f, 0f, 0f, 10f, 0.4f, 0.6f), intArrayOf(0, 1, 2), intArrayOf())
+        val thin = readJobScene(saved(wall, heights = twice, runAreas = floatArrayOf(20f, 25.2f, 30f, 25.2f, 65f, 55.2f, 75f, 55.2f)))!!
+        assertEquals(listOf(0, 1), thin.meshes.map { it.run })
+        // Without areas, with areas that do not fit the runs, or with areas far from every copy, which body is printed
+        // when is not known.
+        for (other in listOf(FloatArray(0), areas.copyOf(4), areas + areas.copyOf(4), floatArrayOf(200f, 200f, 210f, 210f, 300f, 300f, 310f, 310f))) {
+            val unknown = readJobScene(saved(heights = twice, runAreas = other))!!
+            assertEquals(other.toList().toString(), listOf(-1, -1, -1, -1), unknown.meshes.map { it.run })
+        }
+        // a job printed layer by layer has no runs to tell apart
+        assertEquals(listOf(-1, -1, -1, -1), readJobScene(saved())!!.meshes.map { it.run })
     }
 
     @Test

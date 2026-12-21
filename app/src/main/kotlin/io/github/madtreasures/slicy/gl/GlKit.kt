@@ -279,6 +279,16 @@ internal class LineSet(quad: Quad, lines: FloatArray) {
 
 /** Tool paths: line strips whose corners know their kind of line and their filament. */
 internal class PathSet(val source: ToolpathData) {
+    /**
+     * The height of the highest layer (mm). Printed object after object, the last layer is that of
+     * the last object, which need not be the highest.
+     */
+    val top: Float = source.layerZ.let { z ->
+        var top = if (z.isEmpty()) 0f else z[z.size - 1]
+        for (height in z) if (height > top) top = height
+        top
+    }
+
     private val positions = Gl.buffer()
     private val roles = Gl.buffer()
     private val filaments = Gl.buffer()

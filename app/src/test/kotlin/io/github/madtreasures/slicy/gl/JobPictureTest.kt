@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.gl
 
+import io.github.madtreasures.slicy.engine.ToolpathData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -273,6 +274,94 @@ class JobPictureTest {
         assertTrue("$lights", lights[0] > 150 && lights[1] > 150)
         assertTrue("$lights", lights[2] < 30 && lights[3] < 30 && lights[4] < 30)
         assertEquals(listOf(0, 0, 0), beside)
+    }
+
+    @Test
+    fun objectsPrintedOneAfterTheOtherAreEachShownAsFarAsTheyArePrinted() {
+        // Printed object after object: first the left box (20 mm, layers 1 to 100), then the right one (30 mm, layers
+        // 101 to 250). The printer counts its layers on from one object to the next.
+        val cube = TestModels.cube(20f)
+        val orange = 0xFFFF7A1A.toInt()
+        val left = Mat4.box(40f, 108f, 0f, 1f, 1f, 1f)
+        val right = Mat4.box(160f, 108f, 0f, 1f, 1f, 1.5f)
+        val heights = FloatArray(250) { if (it < 100) (it + 1) * 0.2f else (it - 99) * 0.2f }
+        fun scene(known: Boolean) = JobScene(
+            bed = TestModels.squareBed(256.0),
+            meshes = listOf(
+                JobMesh(cube.positions, cube.indices, left, orange, run = if (known) 0 else -1),
+                JobMesh(cube.positions, cube.indices, right, orange, run = if (known) 1 else -1),
+            ),
+            layerHeights = heights,
+            totalHeight = 30f,
+        )
+        val geometry = JobGeometry(scene(known = true))
+        val camera = cameraFor(geometry)
+        // the colour of the filament, also on the side of a box that turns away from the light
+        val orangeBody = { r: Int, g: Int, b: Int -> r > 90 && r > b + 50 && r > g + 30 }
+        // (looked at in the middle of the left side of the box whose middle is at x)
+        fun printed(picture: GlPicture, x: Float, z: Float) = patch(picture, camera, x - 10f, 118f, z, 8, 4).share(orangeBody)
+        val first = GlRig.keep(draw(geometry, JobProgress.layer(50, 250)), "hero-by-object-first")
+        val second = GlRig.keep(draw(geometry, JobProgress.layer(175, 250)), "hero-by-object-second")
+        val done = draw(geometry, JobProgress.DONE)
+        val report = listOf(
+            "first: left at 5 and 15 mm ${printed(first, 50f, 5f)} ${printed(first, 50f, 15f)}, right at 5 mm ${printed(first, 170f, 5f)}",
+            "second: left at 18 mm ${printed(second, 50f, 18f)}, right at 5 and 25 mm ${printed(second, 170f, 5f)} ${printed(second, 170f, 25f)}",
+        ).toString()
+        println("printed object after object, shares of the printed colour: $report")
+        // While the left box is printed, it is solid up to its layer, and of the right one nothing is printed yet.
+        assertTrue(report, printed(first, 50f, 5f) > 0.9f && printed(first, 50f, 15f) < 0.1f)
+        assertTrue(report, printed(first, 170f, 5f) < 0.1f)
+        // While the right box is printed, the left one is finished: whole, and as it is when the job is done.
+        assertTrue(report, printed(second, 50f, 18f) > 0.9f)
+        assertTrue(report, printed(second, 170f, 5f) > 0.9f && printed(second, 170f, 25f) < 0.1f)
+        val leftBox = { picture: GlPicture -> patch(picture, camera, 50f, 118f, 10f, 70, 90) }
+        assertTrue("the finished box differs from the done job in ${leftBox(second).difference(leftBox(done), 12)}", leftBox(second).difference(leftBox(done), 12) < 0.01f)
+        // the light of the layer in work is on the box in work alone
+        assertTrue(layerLight(second, camera, 170f, 118f, 15f, rows = 40, columns = 60) - layerLight(done, camera, 170f, 118f, 15f, rows = 40, columns = 60) > 50)
+        assertEquals(0, JobPictures.lightOffTheModel(second, done, plateAlone(scene(true), camera)))
+
+        // A job of which it is not known which body is printed when (a snapshot of an older version) shows nothing as
+        // printed before it is finished, rather than objects that are not.
+        val unknown = draw(JobGeometry(scene(known = false)), JobProgress.layer(175, 250), camera = camera)
+        assertTrue(printed(unknown, 50f, 5f) < 0.1f && printed(unknown, 170f, 5f) < 0.1f)
+        assertTrue(printed(draw(JobGeometry(scene(known = false)), JobProgress.DONE, camera = camera), 170f, 25f) > 0.9f)
+    }
+
+    @Test
+    fun toolPathsPrintedOneAfterTheOtherAreToldApartByTheirPlaceInTheJob() {
+        // The taller vase first (60 mm, layers 1 to 300), then the lower one (40 mm, layers 301 to 500).
+        val tall = TestModels.vasePaths(70f, 128f, height = 60f, radius = 25f)
+        val low = TestModels.vasePaths(185f, 128f, height = 40f, radius = 25f)
+        val shift = tall.vertexCount
+        val paths = ToolpathData(
+            tall.positions + low.positions, tall.roles + low.roles, tall.filaments + low.filaments,
+            tall.indices + IntArray(low.indices.size) { if (low.indices[it] < 0) low.indices[it] else low.indices[it] + shift },
+            tall.layerIndexEnd + IntArray(low.layerCount) { low.layerIndexEnd[it] + tall.indices.size },
+            tall.layerZ + low.layerZ,
+        )
+        val scene = JobScene(bed = TestModels.squareBed(256.0), toolpaths = paths, layerHeights = paths.layerZ)
+        assertEquals(60f, scene.height, 0.001f)
+        val geometry = JobGeometry(scene)
+        val camera = cameraFor(geometry)
+        val first = GlRig.keep(draw(geometry, JobProgress.layer(300, 500)), "hero-paths-by-object-first")
+        val second = GlRig.keep(draw(geometry, JobProgress.layer(400, 500)), "hero-paths-by-object-second")
+        val done = draw(geometry, JobProgress.DONE)
+        val none = draw(geometry, JobProgress.NONE)
+        // how much a place on the wall of a vase differs from the same place in another picture
+        fun apart(picture: GlPicture, other: GlPicture, x: Float, z: Float) =
+            patch(picture, camera, x, 128f, z, 20, 8).difference(patch(other, camera, x, 128f, z, 20, 8), 12)
+        val report = listOf(
+            "first: tall at 50 mm from done ${apart(first, done, 70f, 50f)}, low at 20 mm from none ${apart(first, none, 185f, 20f)}",
+            "second: tall at 50 mm from done ${apart(second, done, 70f, 50f)}, low at 10 mm from done ${apart(second, done, 185f, 10f)}",
+            "none and done: ${apart(none, done, 70f, 50f)} ${apart(none, done, 185f, 10f)}",
+        ).toString()
+        println("tool paths printed object after object, shares of differing pixels: $report")
+        // (the two pictures that are compared differ, else the comparisons below would prove nothing)
+        assertTrue(report, apart(none, done, 70f, 50f) > 0.5f && apart(none, done, 185f, 10f) > 0.5f)
+        // the tall vase is finished, the low one not begun, though its lines lie lower than the top of the tall one
+        assertTrue(report, apart(first, done, 70f, 50f) < 0.02f && apart(first, none, 185f, 20f) < 0.02f)
+        // the tall one stays finished while the low one is printed up to its layer
+        assertTrue(report, apart(second, done, 70f, 50f) < 0.02f && apart(second, done, 185f, 10f) < 0.02f)
     }
 
     @Test
