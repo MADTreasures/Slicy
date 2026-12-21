@@ -135,6 +135,22 @@ class ImportCopyTest {
     }
 
     @Test
+    fun aModelWithALongNameInAnotherScriptIsCopied() {
+        // 200 signs of three bytes each: more than a file name may have, in characters and in bytes
+        val model = binaryStl(12)
+        source("模".repeat(200) + ".stl", model.size.toLong(), ByteArrayInputStream(model))
+        val copy = ImportFiles.copyToCache(app, uri)
+        assertEquals("模".repeat(65) + ".stl", copy.displayName)
+        assertEquals(copy.displayName, copy.file.name)
+        assertArrayEquals(model, copy.file.readBytes())
+        // a name without an extension gets one, and still fits
+        source("模".repeat(200), model.size.toLong(), ByteArrayInputStream(model))
+        val named = ImportFiles.copyToCache(app, uri)
+        assertEquals("模".repeat(66) + ".stl", named.displayName)
+        assertArrayEquals(model, named.file.readBytes())
+    }
+
+    @Test
     fun aFileThatIsNoModelIsRefusedAfterItsFirstBytes() {
         // A video of 3 GB, picked by mistake: its name and its first bytes say that it is no model.
         // Read as an STL its head would announce 2 GB, a size that the app opens, but not this file's.

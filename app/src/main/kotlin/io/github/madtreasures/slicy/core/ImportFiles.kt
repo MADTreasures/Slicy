@@ -41,6 +41,10 @@ object ImportFiles {
     private val STEP_TYPES = setOf("model/step", "application/step", "application/x-step", "application/p21")
     private val EXTENSIONS = listOf(".3mf", ".stl", ".obj") + STEP_EXTENSIONS
     private const val PRIVATE_STEP = ".slicystep"
+
+    /** The most bytes that the name of a copy has in UTF-8, before an extension is added to it. */
+    private const val NAME_BYTES = 200
+
     private const val HEAD_BYTES = 512
     private const val BLOCK_BYTES = 256 * 1024
     private const val UNKNOWN = -1L
@@ -189,7 +193,30 @@ object ImportFiles {
         val cleaned = name.substringAfterLast('/').substringAfterLast('\\')
             .map { c -> if (c.isISOControl() || c in "<>:\"|?*") '_' else c }
             .joinToString("").trim().trimStart('.')
-        return cleaned.takeLast(120).ifEmpty { "model" }
+        return fitting(cleaned.takeLast(120)).ifEmpty { "model" }
+    }
+
+    /**
+     * The end of [name] that a file system takes as the name of a file. It counts the bytes of the
+     * name in UTF-8 and takes 255 of them, and 120 signs of Chinese, Japanese, Korean, Thai or Hindi
+     * are 360. The end is kept because the extension is there; the limit leaves room for one that is
+     * added, and no sign is cut in two.
+     */
+    private fun fitting(name: String): String {
+        var bytes = 0
+        var start = name.length
+        while (start > 0) {
+            val sign = name.codePointBefore(start)
+            bytes += when {
+                sign < 0x80 -> 1
+                sign < 0x800 -> 2
+                sign < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes > NAME_BYTES) break
+            start -= Character.charCount(sign)
+        }
+        return name.substring(start)
     }
 
     /** MIME is only a hint for the error message. It cannot make arbitrary bytes a STEP file. */

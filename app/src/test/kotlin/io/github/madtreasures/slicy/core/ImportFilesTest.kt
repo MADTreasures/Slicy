@@ -40,6 +40,28 @@ class ImportFilesTest {
     }
 
     @Test
+    fun aLongNameFitsAFileSystemInEveryScript() {
+        // A file system counts the bytes of a name in UTF-8 and takes 255. A sign of these scripts has
+        // three of them, so 120 signs are too many: the name keeps its end, where the extension is.
+        for (sign in listOf("模", "あ", "한", "ก", "क")) {
+            val name = ImportFiles.sanitize(sign.repeat(200) + ".stl")
+            assertEquals(sign.repeat(65) + ".stl", name)
+            assertEquals(199, name.toByteArray(Charsets.UTF_8).size)
+            assertTrue("a file can have this name", File(folder.root, name).createNewFile())
+        }
+        // two bytes each
+        assertEquals("ü".repeat(98) + ".stl", ImportFiles.sanitize("ü".repeat(300) + ".stl"))
+        // Four bytes each, and two characters for Kotlin: such a sign is kept whole or not at all.
+        val face = "\uD83D\uDE00"
+        assertEquals(face.repeat(49) + ".stl", ImportFiles.sanitize(face.repeat(100) + ".stl"))
+        assertEquals(face.repeat(48) + "x.stl", ImportFiles.sanitize(face.repeat(100) + "x.stl"))
+        // names that fit stay as they are
+        for (name in listOf("模".repeat(65) + ".stl", "ü".repeat(98) + ".3mf", "Würfel 模型 20 mm.step", "x".repeat(116) + ".stl")) {
+            assertEquals(name, ImportFiles.sanitize(name))
+        }
+    }
+
+    @Test
     fun fileTypesAreRecognisedByTheirContent() {
         assertEquals(".3mf", ImportFiles.sniff(file(byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 3, 4, 20, 0, 0, 0))))
         assertEquals(".stl", ImportFiles.sniff(file(binaryStl(12))))
