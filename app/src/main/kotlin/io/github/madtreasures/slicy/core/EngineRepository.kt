@@ -57,6 +57,7 @@ class ObjectMesh(val id: Long, val data: MeshData, val marks: PaintSurface? = nu
 
 /** A sliced plate: the print file and what the engine says about it. */
 class SliceOutcome(
+    /** Its size is 0 as long as the plate is in no file that may be saved or sent. */
     val result: SliceResult,
     /** null if the tool paths did not fit into memory; the print file is fine nevertheless */
     val toolpaths: ToolpathData?,
@@ -145,6 +146,9 @@ class EngineRepository internal constructor(
     private var started = false
     // Accessed only on the engine thread, like the nozzle inventory itself.
     private var hotends = HotendSettings()
+    // The print file holds the G-code of all valid plates, but the model of before the last edits
+    // (see change()). Accessed only on the engine thread.
+    private var staleModel = false
 
     private val outputFile: File get() = File(File(app.filesDir, "output"), "plate.gcode.3mf")
     private val stagingFile: File get() = File(outputFile.parentFile, "pending.gcode.3mf")
@@ -327,21 +331,56 @@ class EngineRepository internal constructor(
             else takeSnapshot(old, reload, persist, failure)
             val scene = snapshot.scene
             val output = outputFile
-            fun reusable() = (selectOnly || (slicing != null && isCancelling())) && scene.matchesArchive(before.slices, output.length())
+            val stale = staleModel
+            fun cancelled() = slicing != null && isCancelling()
+            fun reusable() = !stale && (selectOnly || cancelled()) && scene.matchesArchive(before.slices, output.length())
+            // The file also holds the model of every plate, and writing it takes seconds for large
+            // plates. But it is saved or sent only from a plate with a result. While another plate is
+            // on the screen, an edit of the plates that leaves every slice valid therefore keeps the
+            // file as it is: from then on the results count as not in a file (size 0), so that
+            // nothing saves or sends the older model, until the file is written. That happens as soon
+            // as a plate with a result is on the screen again, and with every slice. A change of the
+            // profile (persist) does not wait: it can be made with the send screen still open.
+            fun postponable() = slicing == null && !persist && !scene.showsResult() &&
+                scene.matchesArchive(before.slices, output.length(), sized = !stale)
+            var postponed = false
+            // A cancel does not take away what was sliced before it: that is written like the result
+            // of a whole run. Only where the file cannot be written it stays behind what is sliced.
+            var behind = false
             val size = try {
-                if (reusable()) output.length() else updateArchive(scene, slicing, failure)
+                when {
+                    reusable() -> output.length()
+                    postponable() -> {
+                        postponed = true
+                        0L
+                    }
+                    else -> updateArchive(scene, slicing, failure)
+                }
             } catch (e: Throwable) {
                 archiveError = e
-                // The printer file may have been ready before we were asked to cancel the export.
-                if (reusable()) {
-                    output.length()
-                } else {
-                    output.delete()
-                    0L
+                when {
+                    // The printer file may have been ready before we were asked to cancel the export.
+                    reusable() -> output.length()
+                    // The cancel stopped the writing itself, or what was sliced before the cancel could
+                    // not be written. The file of before stays if all that it holds is still valid.
+                    cancelled() -> {
+                        behind = true
+                        if (!stale && scene.keepsArchive(before.slices, output.length())) {
+                            output.length()
+                        } else {
+                            output.delete()
+                            0L
+                        }
+                    }
+                    else -> {
+                        output.delete()
+                        0L
+                    }
                 }
             } finally {
                 stagingFile.delete()
             }
+            staleModel = postponed
             val name = before.projectName.ifBlank { app.getString(R.string.app_name) }
             val dropped = if (scene.plates.size < before.scene.plates.size) removedPlate else -1
             val previous = when {
@@ -351,7 +390,7 @@ class EngineRepository internal constructor(
             }
             if (slicing != null && failure == null && !isCancelling()) sliceSerial++
             val outcomes = try {
-                scene.sliceOutcomes(previous, dropped, output, size, name, sliceSerial) { plate ->
+                scene.sliceOutcomes(previous, dropped, output, size, name, sliceSerial, behind) { plate ->
                     previewPaths(plate, slicing)
                 }
             } finally {
@@ -426,6 +465,8 @@ class EngineRepository internal constructor(
             stepFailure()
         } else if (e is UnsupportedFileException) {
             notify(Notice.Failure(R.string.error_file_type, e.displayName))
+        } else if (e is ImportFailure) {
+            notify(Notice.Failure(R.string.error_file, app.getString(e.textRes), e.infoRes))
         } else if (e is OutOfMemoryError) {
             notify(Notice.Failure(R.string.error_memory, ""))
         } else if (e is IOException) {
@@ -469,7 +510,13 @@ class EngineRepository internal constructor(
     }
 
     private suspend fun openOne(uri: Uri) {
-        val imported = withContext(Dispatchers.IO) { ImportFiles.copyToCache(app, uri) }
+        val imported = withContext(Dispatchers.IO) {
+            ImportFiles.copyToCache(app, uri) { if (isCancelling()) throw EngineException(EngineException.CANCELED, "") }
+        }
+        if (isCancelling()) {
+            imported.clearCache()
+            throw EngineException(EngineException.CANCELED, "")
+        }
         if (imported.isStep) {
             // Never give raw STEP to the scene engine, including on hosts that could open it.
             mutableState.update { it.copy(pendingStep = imported) }
@@ -477,6 +524,8 @@ class EngineRepository internal constructor(
         }
         try {
             val info = SlicerEngine.run { openFile(imported.file) { percent, message -> progress(percent, message) } }
+            // The engine reads a file to its end. A cancel that came meanwhile counts from here on.
+            if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
             if (info.objects == 0) {
                 SlicerEngine.run { discardPending() }
                 throw EngineException(EngineException.FILE, app.getString(R.string.error_file_empty))
@@ -497,8 +546,11 @@ class EngineRepository internal constructor(
                 import(imported, ImportOptions())
             }
         } catch (e: Throwable) {
+            val cancelled = e is EngineException && e.code == EngineException.CANCELED
+            // What the engine has read of a file that was given up must not wait for a later import.
+            if (cancelled) withContext(NonCancellable) { runCatching { SlicerEngine.run { discardPending() } } }
             val printFile = withContext(NonCancellable + Dispatchers.IO) {
-                val sliced = e is EngineException && ImportFiles.isPrintFile(imported.file)
+                val sliced = e is EngineException && !cancelled && ImportFiles.isPrintFile(imported.file)
                 imported.delete()
                 sliced
             }
@@ -1054,8 +1106,9 @@ class EngineRepository internal constructor(
                             problem = EngineException(it.code, it.message)
                         }
                     } else {
-                        // slice() always writes plate 1. Its file is only usable as-is for a single plate.
-                        slice(stagingFile, run.listener)
+                        // slice() always writes plate 1. Its file is only usable as-is for a single plate:
+                        // with several plates the print file is written afterwards, once, for all of them.
+                        slice(stagingFile.takeIf { scene().plates.size == 1 }, run.listener)
                     }
                 }
                 problem?.let { report(it) }
@@ -1102,13 +1155,15 @@ class EngineRepository internal constructor(
     }
 
     /** Replace the shared file only once it is complete. It also contains the unsliced model of
-     * every plate, so even an edit to an unsliced plate can require a new export. */
+     * every plate, so even an edit to an unsliced plate requires a new export before the file is
+     * used again (see change()). A run that was cancelled is no exception: the plates that it
+     * finished, and those that were valid before, are written as after a failure. */
     private fun EngineSession.updateArchive(scene: Scene, run: Slicing?, failure: Throwable?): Long {
         val output = outputFile
         val pending = stagingFile
         val single = scene.plates.size == 1
         val ready = single && run?.all == false && failure == null
-        if (isCancelling() || (!ready && scene.plates.none { it.sliced && it.summary?.printable == true })) {
+        if (!ready && scene.plates.none { it.sliced && it.summary?.printable == true }) {
             output.delete()
             return 0
         }
@@ -1124,28 +1179,32 @@ class EngineRepository internal constructor(
         return output.length()
     }
 
-    private fun EngineSession.previewPaths(plate: Int, run: Slicing?): ToolpathData? {
-        if (isCancelling()) return null
-        return try {
+    private fun EngineSession.previewPaths(plate: Int, run: Slicing?): ToolpathData? = try {
+        previewOrNull {
             run?.reading(plate)
             loadPlateToolpaths(plate)
             toolpaths()
-        } catch (e: Throwable) {
-            null // A missing preview must not prevent printing the valid G-code.
-        } finally {
-            releaseToolpaths()
         }
+    } finally {
+        releaseToolpaths()
     }
 
-    /** Stops slicing in the scene engine or a STEP conversion in its isolated process. */
+    /**
+     * Stops slicing in the scene engine or a STEP conversion in its isolated process. A file that is
+     * being opened is given up at the next block of its copy, or when the engine has read it.
+     */
     fun cancel() {
         val busy = mutableState.value.busy ?: return
-        if (busy.kind != BusyKind.SLICING && busy.kind != BusyKind.STEP) return
+        if (busy.kind != BusyKind.SLICING && busy.kind != BusyKind.STEP && busy.kind != BusyKind.OPENING) return
         mutableState.update { state ->
             val active = state.busy ?: return@update state
             if (active.kind == busy.kind) state.copy(busy = active.copy(cancelling = true)) else state
         }
-        if (busy.kind == BusyKind.STEP) stepClient?.cancel() else SlicerEngine.cancel()
+        when (busy.kind) {
+            BusyKind.STEP -> stepClient?.cancel()
+            BusyKind.SLICING -> SlicerEngine.cancel()
+            else -> {} // openOne() asks for it
+        }
     }
 
     /** Writes the print file to a place that the user picked. */
@@ -1154,8 +1213,7 @@ class EngineRepository internal constructor(
         val file = state.slices.values.firstOrNull { it.result.size > 0 }?.file ?: return false
         return withContext(Dispatchers.IO) {
             try {
-                val output = app.contentResolver.openOutputStream(uri, "w") ?: return@withContext false
-                output.use { out -> file.inputStream().use { it.copyTo(out, 256 * 1024) } }
+                ExportFiles.replace(app.contentResolver, uri, file)
                 true
             } catch (e: Exception) {
                 false

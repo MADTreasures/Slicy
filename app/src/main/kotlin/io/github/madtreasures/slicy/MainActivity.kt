@@ -29,11 +29,15 @@ class MainActivity : ComponentActivity() {
         // light icons on the app's dark background in both system bars, whatever the system is set to
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
-        // a file that the app was opened with; not again when the activity is merely rebuilt
-        if (savedInstanceState == null) handleIntent(intent)
+        // A file that the app was opened with; not again when the activity is merely rebuilt. And not
+        // again when the app is fetched from the recent apps after Back has closed the screen (up to
+        // Android 11): Android repeats the intent of last time then, and this process has taken its
+        // file already. A new process has nothing of it, and opens the file as at the first start.
+        val repeated = app.startTaken && ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !repeated) handleIntent(intent)
         setContent {
             SlicyTheme {
-                SlicyRoot(app.engine, app.printers, app.prefs, app.history)
+                SlicyRoot(app.engine, app.printers, app.prefs, app.history, app.runId)
             }
         }
     }
@@ -55,6 +59,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        app.startTaken = true
         if (intent == null) return
         val uris: List<Uri> = try {
             when (intent.action) {

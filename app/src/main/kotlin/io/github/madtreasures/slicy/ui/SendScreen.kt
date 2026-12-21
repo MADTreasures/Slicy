@@ -378,6 +378,12 @@ fun SendScreen(
                 prefs.setSendOption(OPTION_TIMELAPSE, if (timelapse) "on" else "off")
             },
         )
+        // what the slicer says about a timelapse concerns only a print that is filmed: it stands here, not with the result
+        if (timelapse && selectedJob.fromPlate) {
+            for (warning in engineState?.timelapseWarnings(selectedJob.plate - 1).orEmpty()) {
+                MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), lineModifier)
+            }
+        }
 
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 16.dp, bottom = 32.dp), verticalAlignment = Alignment.CenterVertically) {
             PillButton(

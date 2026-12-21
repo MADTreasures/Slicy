@@ -17,6 +17,7 @@
     <string name="action_more">Mehr</string>
     <string name="action_ok">OK</string>
     <string name="action_open_file">Datei öffnen</string>
+    <string name="action_remove">Entfernen</string>
     <string name="action_reset">Zurücksetzen</string>
     <string name="action_reset_view">Ansicht zurücksetzen</string>
     <string name="action_save_file">Datei speichern</string>
@@ -53,6 +54,12 @@
     <string name="error_file_empty">Die Datei enthält kein druckbares Objekt.</string>
     <string name="error_file_sliced">Das ist eine fertige Druckdatei.</string>
     <string name="error_file_sliced_info">Diese Datei enthält nur die Bahnen für den Drucker. Um das Modell erneut zu slicen, öffne die ursprüngliche STL-, 3MF-, OBJ- oder STEP-Datei.</string>
+    <string name="error_file_too_large">Diese Datei ist größer als 4 GB.</string>
+    <string name="error_file_too_large_info">So große Modelldateien öffnet Slicy nicht. Speichere das Modell mit weniger Dreiecken oder als binäre STL- oder 3MF-Datei und öffne es erneut.</string>
+    <string name="error_file_storage">Zu wenig freier Speicherplatz.</string>
+    <string name="error_file_storage_info">Slicy kopiert eine Datei zum Lesen in den eigenen Speicher. Schaffe Platz auf deinem Telefon und öffne die Datei erneut.</string>
+    <string name="error_file_access">Slicy darf diese Datei nicht lesen.</string>
+    <string name="error_file_access_info">Die andere App hat die Datei ohne die Erlaubnis zum Lesen übergeben, oder die Erlaubnis ist abgelaufen. Öffne die Datei in Slicy unter „Dateien“ mit „Datei öffnen“ oder wähle in der anderen App „Teilen“.</string>
     <string name="error_memory">Nicht genug Arbeitsspeicher</string>
 
     <!-- start -->
@@ -102,14 +109,18 @@
     <!-- an object on the plate -->
     <string name="object_unnamed">Objekt</string>
     <string name="object_size">%1$s × %2$s × %3$s mm</string>
+    <string name="object_remove_title">Objekt von der Platte entfernen?</string>
+    <string name="object_remove_copies">%1$d Kopien</string>
+    <string name="object_remove_info">Alle Kopien dieses Objekts auf dieser Platte werden entfernt. Hat das Objekt keine Kopie auf einer anderen Platte, gehen mit ihm auch seine Markierungen verloren: Farbe, Stützen und Naht. Das lässt sich nicht rückgängig machen. Die Datei selbst bleibt unverändert.</string>
     <string name="object_outside">Dieses Objekt liegt außerhalb des Druckbereichs.</string>
     <string name="object_outside_info">Dieses Objekt liegt nicht vollständig auf der Druckplatte oder außerhalb des Bereichs, den seine Düse erreicht.</string>
     <string name="object_copies">Anzahl</string>
     <string name="object_copies_info">Die Exemplare werden automatisch nebeneinander platziert.</string>
+    <string name="object_copies_type">Anzahl eingeben</string>
     <string name="object_lay_flat">Ausrichten</string>
     <string name="object_rotate">%1$s +%2$d°</string>
     <string name="object_scale">Größe</string>
-    <string name="object_scale_info">Größe in Prozent des Originals.</string>
+    <string name="object_scale_info">Größe in Prozent des Originals. Ein Modell, das beim Öffnen aus Metern oder Zoll umgerechnet wurde, beginnt bei 100000 Prozent oder 2540 Prozent.</string>
     <string name="object_filament">Filament</string>
     <string name="object_multicolor">mehrfarbiges Objekt</string>
 
@@ -161,9 +172,11 @@
     <string name="filament_settings">Filament-Einstellungen</string>
     <string name="filament_add">Filament hinzufügen</string>
     <string name="filament_remove_last">Letztes entfernen</string>
+    <string name="filament_remove_title">Filament %1$d entfernen?</string>
+    <string name="filament_remove_info">Dieses Filament wird verwendet. Objekte und Teile, die damit gedruckt werden, wechseln zu Filament 1. Flächen, die damit bemalt sind, verlieren ihre Farbe und werden wieder mit dem Filament ihres Objekts gedruckt. Das lässt sich nicht rückgängig machen.</string>
     <string name="filament_in_printer">Im Drucker eingelegt</string>
     <string name="filament_sync_title">Filamente des Druckers übernehmen?</string>
-    <string name="filament_sync_info">Die Filamentliste wird durch die im Drucker eingelegten Spulen ersetzt. Objekte behalten ihre Filamentnummer.</string>
+    <string name="filament_sync_info">Die Filamentliste wird durch die im Drucker eingelegten Spulen ersetzt. Objekte und bemalte Flächen behalten ihre Filamentnummer. Sind im Drucker weniger Spulen eingelegt, als die Liste Filamente hat, entfallen die überzähligen Filamente: Objekte, die damit gedruckt werden, wechseln zu Filament 1, und Flächen, die damit bemalt sind, verlieren ihre Farbe.</string>
     <string name="filament_number">Filament %1$d</string>
     <string name="filament_material">Material</string>
     <string name="filament_color">Farbe</string>

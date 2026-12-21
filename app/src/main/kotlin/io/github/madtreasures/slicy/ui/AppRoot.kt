@@ -6,6 +6,7 @@ import android.os.Build
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -38,14 +40,18 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -165,6 +171,12 @@ class UiState : ViewModel() {
     /** Keep the close-up across rotation without changing the view of the whole plate. */
     var paintCamera = CameraMemory()
 
+    /**
+     * What went wrong and waits to be read, the oldest first. Files that fail one after the other each get their
+     * dialog, and the one that is open stays when Android builds the screen anew.
+     */
+    val failures = mutableStateListOf<Notice.Failure>()
+
     /** A file came from another app: it goes onto the plate, so the plate is what the user gets to see. */
     fun showFiles() {
         heroFullScreen = false
@@ -172,17 +184,80 @@ class UiState : ViewModel() {
     }
 }
 
+/**
+ * The whole screen.
+ * @param runId tells this run of the app from an earlier one, see [SavedInThisRun]
+ */
 @Composable
-fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Prefs, history: JobHistory) {
+fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Prefs, history: JobHistory, runId: Long) {
+    val snackbar = remember { SnackbarHostState() }
+    val resources = LocalResources.current
+    val scope = rememberMainScope()
+    // Android's file pickers are other apps. Android may end this one while one of them is open, and
+    // hands the answer to the screen that it builds then. So the two are found again in every run of
+    // the app, unlike what the pages keep.
+    val openFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) engine.open(uris)
+    }
+    // The file picker keeps the name only if it fits the type that is asked for.
+    val exportType = remember { MimeTypeMap.getSingleton().getMimeTypeFromExtension("3mf") ?: "application/octet-stream" }
+    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(exportType)) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val saved = engine.exportTo(uri)
+                snackbar.showSnackbar(resources.getString(if (saved) R.string.notice_file_saved else R.string.notice_file_not_saved))
+            }
+        }
+    }
+    SavedInThisRun(runId) {
+        SlicyPages(engine, printers, prefs, history, snackbar, openFiles, exportFile)
+    }
+}
+
+private const val PAGES_STATE = "slicy:pages"
+private const val SAVED_BY = "run"
+private const val SAVED_VALUES = "values"
+
+/**
+ * What [content] keeps for a screen that Android builds anew (`rememberSaveable`: a choice in a dialog,
+ * the spools picked on the send page) belongs to the plate and the jobs of the run of the app that
+ * saved it. Android hands it back also after it has ended the app, when all of that is gone and the
+ * same dialog or page is about another file or job. So it is saved with the run that it belongs to,
+ * and only that run gets it back.
+ */
+@Composable
+private fun SavedInThisRun(runId: Long, content: @Composable () -> Unit) {
+    val all = LocalSaveableStateRegistry.current
+    val own = remember(all, runId) {
+        val saved = all?.consumeRestored(PAGES_STATE) as? Map<*, *>
+        @Suppress("UNCHECKED_CAST")
+        val values = if (saved?.get(SAVED_BY) == runId) saved[SAVED_VALUES] as? Map<String, List<Any?>> else null
+        SaveableStateRegistry(values) { all?.canBeSaved(it) ?: true }
+    }
+    DisposableEffect(all, own) {
+        val entry = all?.registerProvider(PAGES_STATE) { mapOf(SAVED_BY to runId, SAVED_VALUES to own.performSave()) }
+        onDispose { entry?.unregister() }
+    }
+    CompositionLocalProvider(LocalSaveableStateRegistry provides own, content = content)
+}
+
+@Composable
+private fun SlicyPages(
+    engine: EngineRepository,
+    printers: PrinterRepository,
+    prefs: Prefs,
+    history: JobHistory,
+    snackbar: SnackbarHostState,
+    openFiles: ActivityResultLauncher<Array<String>>,
+    exportFile: ActivityResultLauncher<String>,
+) {
     val state by engine.state.collectOnMain()
     val printerState by printers.state.collectOnMain()
     val historyState by history.state.collectOnMain()
     val ui: UiState = viewModel()
     val navigator = ui.navigator
-    val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val resources = LocalResources.current
-    var failure by remember { mutableStateOf<Notice.Failure?>(null) }
     val scope = rememberMainScope()
 
     val screen = navigator.current
@@ -221,7 +296,7 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
         engine.notices.collectOnMain { notice ->
             when (notice) {
                 is Notice.Message -> launch { snackbar.showSnackbar(resources.getString(notice.textRes, *notice.args.toTypedArray())) }
-                is Notice.Failure -> failure = notice
+                is Notice.Failure -> ui.failures.add(notice)
             }
         }
     }
@@ -231,20 +306,6 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
         if (ui.previewedSerial != serial) {
             ui.previewedSerial = serial
             ui.previewWanted = true
-        }
-    }
-
-    val openFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) engine.open(uris)
-    }
-    // The file picker keeps the name only if it fits the type that is asked for.
-    val exportType = remember { MimeTypeMap.getSingleton().getMimeTypeFromExtension("3mf") ?: "application/octet-stream" }
-    val exportFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(exportType)) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val saved = engine.exportTo(uri)
-                snackbar.showSnackbar(resources.getString(if (saved) R.string.notice_file_saved else R.string.notice_file_not_saved))
-            }
         }
     }
 
@@ -432,7 +493,10 @@ fun SlicyRoot(engine: EngineRepository, printers: PrinterRepository, prefs: Pref
     state.busy?.let { busy ->
         if (state.status == EngineStatus.READY) BusyDialog(busy, onCancel = engine::cancel)
     }
-    failure?.let { notice -> FailureDialog(notice, onDismiss = { failure = null }) }
+    ui.failures.firstOrNull()?.let { notice ->
+        // each failure in a dialog of its own: what the one before had open does not carry over
+        key(notice) { FailureDialog(notice, onDismiss = { ui.failures.remove(notice) }) }
+    }
 }
 
 /** Something the engine was asked for did not work: what, and the engine's own words about it. */
@@ -506,10 +570,12 @@ fun EngineNotReady(state: EngineState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
+internal fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
     // Show Cancel immediately. Other tasks may be over before a dialog would be readable.
-    val cancellable = busy.kind == BusyKind.SLICING || busy.kind == BusyKind.STEP
-    var visible by remember(busy.kind) { mutableStateOf(cancellable) }
+    val lengthy = busy.kind == BusyKind.SLICING || busy.kind == BusyKind.STEP
+    // Most files are read before the dialog would be readable, but one can also be huge, or not a model at all.
+    val cancellable = lengthy || busy.kind == BusyKind.OPENING
+    var visible by remember(busy.kind) { mutableStateOf(lengthy) }
     LaunchedEffect(busy.kind) {
         if (!visible && busy.kind != BusyKind.WORKING) {
             delay(400)
@@ -670,6 +736,8 @@ private fun ImportDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .selectable(selected = plate == index, role = Role.RadioButton, onClick = { plate = index })
+                                // large enough to be hit with a finger, as a CheckRow
+                                .heightIn(min = 48.dp)
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

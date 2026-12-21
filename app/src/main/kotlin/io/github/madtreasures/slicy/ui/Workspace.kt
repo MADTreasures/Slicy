@@ -540,7 +540,7 @@ private fun StepButton(label: String, onClick: () -> Unit, enabled: Boolean) {
 
 /** The name and size of the selected object, with the ways to remove it and to let go of it. */
 @Composable
-private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineRepository) {
+private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineRepository, onRemove: () -> Unit) {
     Row(Modifier.padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
@@ -556,9 +556,23 @@ private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineReposi
                 color = SlicyColors.TextSecondary,
             )
         }
-        IconAction(SlicyIcons.Delete, stringResource(R.string.action_delete), onClick = { engine.removeObject(obj.index) }, enabled = enabled)
+        IconAction(SlicyIcons.Delete, stringResource(R.string.action_delete), onClick = onRemove, enabled = enabled)
         IconAction(SlicyIcons.Close, stringResource(R.string.action_deselect), onClick = { engine.select(-1) })
     }
+}
+
+/** The percent that was typed into the size dialog, with a comma or a point; null if it is no number. */
+internal fun parsePercent(text: String): Double? = text.replace(',', '.').toDoubleOrNull()
+
+/**
+ * The sizes in percent that the size dialog takes for a copy that stands at [current] percent of the size in its
+ * file: 1 to 10000, and as far beyond as a tenth and ten times of what the copy has. The factor of a file that was
+ * converted from metres or inches stays with the copy (100000 % and 2540 %), and a project file can hold a smaller
+ * copy: the dialog has to take the value that it opens with, and the sizes around it.
+ */
+internal fun scaleLimits(current: Double): ClosedFloatingPointRange<Double> {
+    val has = current.takeIf { it.isFinite() && it > 0.0 } ?: 100.0
+    return minOf(1.0, has / 10)..maxOf(10000.0, has * 10)
 }
 
 @Composable
@@ -566,17 +580,21 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
     var askCopies by remember { mutableStateOf(false) }
     var askScale by remember { mutableStateOf(false) }
     var askMove by remember { mutableStateOf(false) }
+    var askRemove by remember { mutableStateOf(false) }
     val index = obj.index
     val here = obj.instances.filter { it.plate == state.scene.currentPlate }
     val copies = here.size
     val enabled = state.busy == null
+    // The engine removes all copies on the plate at once, and with the last copy of the object its paint, and
+    // nothing brings them back: then the app asks first. A single copy without paint goes without a question.
+    val losesMore = copies > 1 || (obj.paint.any && obj.instances.all { it.plate == state.scene.currentPlate })
 
     // where the room is short, the tools scroll below the name, which stays with its ways out
     ScrollingPanel(
         Modifier
             .navigationBarsPadding()
             .padding(bottom = 8.dp),
-        head = { ObjectTitle(obj, enabled, engine) },
+        head = { ObjectTitle(obj, enabled, engine, onRemove = { if (losesMore) askRemove = true else engine.removeObject(index) }) },
     ) { room ->
         if (here.any { !it.inside }) {
             StatusLine(
@@ -605,7 +623,8 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
                 modifier = Modifier
                     .widthIn(min = 56.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = enabled) { askCopies = true }
+                    // a screen reader says what a tap on the number does
+                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = stringResource(R.string.object_copies_type)) { askCopies = true }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR_NUMBERS),
                 color = SlicyColors.Text,
@@ -668,6 +687,17 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
         }
     }
 
+    if (askRemove) {
+        val name = obj.name.ifBlank { stringResource(R.string.object_unnamed) }
+        ConfirmDialog(
+            title = stringResource(R.string.object_remove_title),
+            info = stringResource(R.string.object_remove_info),
+            subject = if (copies > 1) name + " · " + stringResource(R.string.object_remove_copies, copies) else name,
+            confirmLabel = stringResource(R.string.action_remove),
+            onDismiss = { askRemove = false },
+            onConfirm = { engine.removeObject(index) },
+        )
+    }
     if (askMove) {
         MoveToPlateDialog(obj, state, onDismiss = { askMove = false }) { instance, target ->
             askMove = false
@@ -690,26 +720,49 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
     }
     if (askScale) {
         val current = (here.firstOrNull { it.index == state.selectedInstance }?.scale?.x ?: 1.0) * 100
+        val limits = scaleLimits(current)
+        val shown = Format.mm(current)
         TextInputDialog(
             title = stringResource(R.string.object_scale),
-            initial = Format.mm(current),
+            initial = shown,
             suffix = "%",
             keyboard = KeyboardType.Decimal,
             info = stringResource(R.string.object_scale_info),
             check = { text ->
-                val value = text.replace(',', '.').toDoubleOrNull()
-                if (value != null && value >= 1.0 && value <= 10000.0) null else "1 – 10000 %"
+                val value = parsePercent(text)
+                if (value != null && value in limits) null else "${Format.mm(limits.start)} – ${Format.mm(limits.endInclusive)} %"
             },
             onDismiss = { askScale = false },
             onConfirm = { text ->
                 askScale = false
-                engine.setScale(index, text.replace(',', '.').toDouble() / 100.0)
+                // the size as shown is rounded (33.3 for a third): "OK" on it leaves the copies and their slice as they are
+                if (text != shown) parsePercent(text)?.let { engine.setScale(index, it / 100.0) }
             },
         )
     }
 }
 
 // --- the sliced plate ---------------------------------------------------------------------------
+
+/**
+ * The slicer's warnings about a timelapse. It gives the first to every plate of a printer with a moving bed that
+ * has no prime tower, and the second where the smooth timelapse has no prime tower, whether the print is filmed or
+ * not. As in Bambu Studio, they are shown where a print is started with a timelapse, not with the result.
+ */
+private val TIMELAPSE_WARNINGS = setOf("not_support_traditional_timelapse", "smooth_timelapse_without_prime_tower")
+
+/** The warnings of the slice that concern only a print that is filmed. */
+internal fun SliceResult.timelapseWarnings(): List<String> = warningDetails.filter { it.key in TIMELAPSE_WARNINGS }.map { it.text }
+
+/** The warnings of the slice that concern the plate itself; a warning that the slicer gave without its key stays. */
+internal fun SliceResult.plateWarnings(): List<String> {
+    val later = timelapseWarnings().toSet()
+    return warnings.filter { it !in later }
+}
+
+/** The warnings about a timelapse of the plate (counted from 0) as it was sliced last. */
+internal fun EngineState.timelapseWarnings(plateIndex: Int): List<String> =
+    (slices[plateIndex] ?: slice?.takeIf { it.plateIndex == plateIndex })?.result?.timelapseWarnings().orEmpty()
 
 /**
  * What a sliced plate comes to, below the picture of its tool paths or [beside] it, with the ways on
@@ -749,7 +802,7 @@ internal fun PreviewPanel(
                 val shown = layers.coerceIn(1, paths.layerCount)
                 val label = @Composable { modifier: Modifier ->
                     Text(
-                        stringResource(R.string.preview_layer, shown, paths.layerCount, Format.mm(paths.layerZ[shown - 1].toDouble())),
+                        stringResource(R.string.preview_layer, shown, paths.layerCount, Format.fineMm(paths.layerZ[shown - 1].toDouble())),
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = TABULAR_NUMBERS),
                         color = SlicyColors.Text,
                         modifier = modifier,
@@ -810,7 +863,7 @@ internal fun PreviewPanel(
             if (!result.printable && result.errors.isEmpty()) {
                 StatusLine(stringResource(R.string.preview_not_printable), line, StatusKind.ERROR)
             }
-            for (warning in result.warnings) MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), line)
+            for (warning in result.plateWarnings()) MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), line)
             if (paths == null) {
                 StatusLine(stringResource(R.string.preview_no_paths), line, info = stringResource(R.string.preview_no_paths_info))
             }

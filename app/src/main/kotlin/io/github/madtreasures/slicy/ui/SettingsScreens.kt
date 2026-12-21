@@ -1,7 +1,6 @@
 package io.github.madtreasures.slicy.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -61,6 +64,7 @@ import io.github.madtreasures.slicy.engine.EngineSession
 import io.github.madtreasures.slicy.engine.FilamentChoice
 import io.github.madtreasures.slicy.engine.FilamentPreset
 import io.github.madtreasures.slicy.engine.PrinterModel
+import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.SettingsGroup
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.SettingsPage
@@ -362,6 +366,14 @@ private val FILAMENT_COLORS = listOf(
     "#9D432C", "#E4BD68", "#A6A9AA", "#8E9089", "#545454", "#000000",
 )
 
+/**
+ * Whether anything on the plates is printed with this filament (1-based): an object, one of its parts or height
+ * ranges, or an area that is painted with it. Removing such a filament changes what is printed; one that nothing
+ * uses takes nothing with it.
+ */
+internal fun Scene.usesFilament(filament: Int): Boolean =
+    objects.any { obj -> obj.filament == filament || filament in obj.filaments || obj.parts.any { it.filament == filament } }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: EngineRepository, onBack: () -> Unit, onOpen: (Screen) -> Unit) {
@@ -370,6 +382,7 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
     val choices = filaments.map { FilamentChoice(it.preset, it.color, it.extruder) }
     var editing by remember { mutableIntStateOf(-1) }
     var confirmSync by remember { mutableStateOf<List<FilamentChoice>?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
     val dual = catalog.extruders.size > 1
 
     SubScreen(title = stringResource(R.string.filaments_title), onBack = onBack, info = stringResource(R.string.filaments_info)) {
@@ -407,7 +420,13 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
                 icon = SlicyIcons.Add,
             )
             if (filaments.size > 1) {
-                TextButton(onClick = { engine.removeFilament(choices.size) }) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
+                TextButton(
+                    onClick = {
+                        // The engine takes the paint of the filament with it and moves its objects to filament 1,
+                        // and nothing brings that back: ask first. An unused filament goes without a question.
+                        if (state.scene.usesFilament(choices.size)) confirmRemove = true else engine.removeFilament(choices.size)
+                    },
+                ) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
             }
         }
 
@@ -451,6 +470,16 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
             onConfirm = { engine.setFilaments(list) },
         )
     }
+    if (confirmRemove && filaments.size > 1) {
+        ConfirmDialog(
+            title = stringResource(R.string.filament_remove_title, filaments.size),
+            info = stringResource(R.string.filament_remove_info),
+            subject = filaments.last().label,
+            confirmLabel = stringResource(R.string.action_remove),
+            onDismiss = { confirmRemove = false },
+            onConfirm = { engine.removeFilament(choices.size) },
+        )
+    }
 }
 
 /** The name of a part of a dialog. */
@@ -461,7 +490,7 @@ private fun FieldLabel(text: String, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalog, onDismiss: () -> Unit, onConfirm: (FilamentChoice) -> Unit) {
+internal fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalog, onDismiss: () -> Unit, onConfirm: (FilamentChoice) -> Unit) {
     var preset by remember { mutableStateOf(current.preset) }
     var color by remember { mutableStateOf(current.color.uppercase()) }
     var hex by remember { mutableStateOf(current.color.uppercase().removePrefix("#")) }
@@ -494,13 +523,16 @@ private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalo
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (candidate in FILAMENT_COLORS) {
+                    // a screen reader names each colour by its code, as the field below it, and says which one is
+                    // chosen. The dots keep their size and places: a touch beside one goes to the nearest.
                     Box(
                         Modifier
                             .clip(CircleShape)
-                            .clickable {
+                            .selectable(selected = candidate == color, role = Role.RadioButton) {
                                 color = candidate
                                 hex = candidate.removePrefix("#")
-                            },
+                            }
+                            .semantics { contentDescription = candidate },
                     ) {
                         ColorDot(Format.parseColor(candidate), size = 34.dp, selected = candidate == color)
                     }

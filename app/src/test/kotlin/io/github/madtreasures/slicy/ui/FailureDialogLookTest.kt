@@ -144,6 +144,24 @@ class FailureDialogLookTest {
         press(text(R.string.action_close))
         assertNotShown(text(R.string.error_file_sliced_info))
 
+        // the same for a file that was not taken: what the matter is, and behind the ⓘ what to do about it
+        val refusals = listOf(
+            R.string.error_file_too_large to R.string.error_file_too_large_info,
+            R.string.error_file_storage to R.string.error_file_storage_info,
+            R.string.error_file_access to R.string.error_file_access_info,
+        )
+        for ((line, info) in refusals) {
+            show(Notice.Failure(R.string.error_file, text(line), info))
+            assertShown(text(R.string.error_file), text(line))
+            assertNotShown(text(info))
+            shot("refused-${refusals.indexOfFirst { it.first == line }}")
+            press(text(R.string.info_description, text(line)))
+            assertShown(text(info))
+            shot("refused-${refusals.indexOfFirst { it.first == line }}-info")
+            press(text(R.string.action_close))
+            assertNotShown(text(info))
+        }
+
         // nothing more to say: the title alone
         show(Notice.Failure(R.string.error_memory, ""))
         assertShown(text(R.string.error_memory))

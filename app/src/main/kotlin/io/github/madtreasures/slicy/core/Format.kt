@@ -1,6 +1,8 @@
 package io.github.madtreasures.slicy.core
 
+import java.math.BigDecimal
 import java.util.Locale
+import kotlin.math.pow
 import kotlin.math.roundToLong
 
 /** Numbers as the user reads them, in the conventions of the device's language. */
@@ -26,16 +28,35 @@ object Format {
     fun meters(meters: Double): String = String.format(Locale.getDefault(), "%.2f m", meters)
 
     /** "12.5" without needless digits: sizes in millimetres */
-    fun mm(value: Double): String {
-        val rounded = (value * 10).roundToLong() / 10.0
-        return if (rounded == rounded.toLong().toDouble()) rounded.toLong().toString() else String.format(Locale.getDefault(), "%.1f", rounded)
+    fun mm(value: Double): String = decimals(value, 1)
+
+    /** Like [mm] with up to two decimals, where tenths are too coarse: layers of 0.28 and 0.36 mm read apart. */
+    fun fineMm(value: Double): String = decimals(value, 2)
+
+    /**
+     * A number with the digits that it has and with a point, as the engine writes the values of its settings: a limit
+     * of 0.01 is not 0, and it reads like the value in the same dialog.
+     */
+    fun plain(value: Double): String =
+        if (value.isFinite()) BigDecimal.valueOf(value).stripTrailingZeros().toPlainString() else value.toString()
+
+    /** [value] rounded to at most [most] decimals, without zeros at the end. */
+    private fun decimals(value: Double, most: Int): String {
+        var scaled = (value * 10.0.pow(most)).roundToLong()
+        var digits = most
+        while (digits > 0 && scaled % 10 == 0L) {
+            scaled /= 10
+            digits--
+        }
+        return if (digits == 0) scaled.toString() else String.format(Locale.getDefault(), "%.${digits}f", scaled / 10.0.pow(digits))
     }
 
     fun number(value: Long): String = String.format(Locale.getDefault(), "%,d", value)
 
     fun fileSize(bytes: Long): String = when {
-        bytes >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
-        bytes >= 1024 -> String.format(Locale.getDefault(), "%.0f kB", bytes / 1024.0)
+        // counted in 1024s, named as the texts of the app name them
+        bytes >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f MiB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024 -> String.format(Locale.getDefault(), "%.0f KiB", bytes / 1024.0)
         else -> "$bytes B"
     }
 

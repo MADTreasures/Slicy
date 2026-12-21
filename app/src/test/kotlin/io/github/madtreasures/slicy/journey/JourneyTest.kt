@@ -33,6 +33,7 @@ import java.util.Properties
 import java.util.zip.ZipFile
 import kotlin.math.floor
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -162,10 +163,11 @@ class JourneyTest : Journey() {
         shot("preview")
         println("sliced: ${outcome.result.layers} layers, ${outcome.result.timeSeconds} s, ${outcome.result.weightGrams} g, ${outcome.file.length()} bytes")
 
-        // the print file can be saved to a place of the user's choice
+        // the print file can be saved to a place of the user's choice, also over a longer file that is there already
         assertTrue(exists(clickable(text(R.string.action_save_file))))
-        val saved = File(folder.root, "saved.gcode.3mf")
+        val saved = File(folder.root, "saved.gcode.3mf").apply { writeBytes(ByteArray(outcome.file.length().toInt() + 4096) { 0x55 }) }
         assertTrue(runBlocking { app.engine.exportTo(Uri.fromFile(saved)) })
+        assertArrayEquals(outcome.file.readBytes(), saved.readBytes())
         ZipFile(saved).use { zip ->
             val gcode = zip.getEntry("Metadata/plate_1.gcode")
             assertNotNull("the print file contains the G-code", gcode)
@@ -271,7 +273,7 @@ class JourneyTest : Journey() {
         idle()
         pressInDialog(R.string.action_ok)
         assertShown(text(R.string.settings_out_of_range))
-        assertShown(text(R.string.settings_range, Format.mm(option.min!!), Format.mm(option.max!!)))
+        assertShown(text(R.string.settings_range, Format.plain(option.min!!), Format.plain(option.max!!)))
         shot("setting-out-of-range")
         pressInDialog(R.string.action_cancel)
         assertFalse("nothing was changed", runBlocking { app.engine.describeSettings(EngineSession.SCOPE_PROCESS, listOf(option.key)) }.single().modified)

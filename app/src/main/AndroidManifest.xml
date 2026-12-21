@@ -16,7 +16,6 @@
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- to receive the announcements that printers broadcast in the Wi-Fi network -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- access to devices in the local network, a permission of its own from Android 17 on -->
@@ -45,6 +44,22 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="36">
 
+        <!--
+            The emoji library that comes with Compose would start with the app and ask the font
+            provider of the phone (Google Play services) for an emoji font, which that app may
+            download first. Slicy asks no other app and no server for anything: the library is not
+            started. Compose draws its texts without it.
+        -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
@@ -67,6 +82,7 @@
                 <data android:mimeType="model/x.stl-binary" />
                 <data android:mimeType="model/x.stl-ascii" />
                 <data android:mimeType="model/3mf" />
+                <data android:mimeType="model/obj" />
                 <data android:mimeType="model/step" />
                 <data android:mimeType="application/step" />
                 <data android:mimeType="application/x-step" />
@@ -190,6 +206,80 @@
                 <data android:pathPattern=".*\\..*\\..*\\.steP" />
                 <data android:pathPattern=".*\\..*\\..*\\.step" />
                 <data android:pathPattern=".*\\..*\\..*\\.stp" />
+                <!-- STL, 3MF and OBJ in every spelling and with further dots as well. Android knows no
+                     type for an OBJ file at all: its name is the only thing by which it can be offered. -->
+                <data android:pathSuffix=".3MF" />
+                <data android:pathSuffix=".3Mf" />
+                <data android:pathSuffix=".3mF" />
+                <data android:pathSuffix=".3mf" />
+                <data android:pathSuffix=".OBJ" />
+                <data android:pathSuffix=".OBj" />
+                <data android:pathSuffix=".ObJ" />
+                <data android:pathSuffix=".Obj" />
+                <data android:pathSuffix=".STL" />
+                <data android:pathSuffix=".STl" />
+                <data android:pathSuffix=".StL" />
+                <data android:pathSuffix=".Stl" />
+                <data android:pathSuffix=".oBJ" />
+                <data android:pathSuffix=".oBj" />
+                <data android:pathSuffix=".obJ" />
+                <data android:pathSuffix=".obj" />
+                <data android:pathSuffix=".sTL" />
+                <data android:pathSuffix=".sTl" />
+                <data android:pathSuffix=".stL" />
+                <data android:pathSuffix=".stl" />
+                <data android:pathPattern=".*\\.3Mf" />
+                <data android:pathPattern=".*\\.3mF" />
+                <data android:pathPattern=".*\\.OBJ" />
+                <data android:pathPattern=".*\\.OBj" />
+                <data android:pathPattern=".*\\.ObJ" />
+                <data android:pathPattern=".*\\.Obj" />
+                <data android:pathPattern=".*\\.STl" />
+                <data android:pathPattern=".*\\.StL" />
+                <data android:pathPattern=".*\\.Stl" />
+                <data android:pathPattern=".*\\.oBJ" />
+                <data android:pathPattern=".*\\.oBj" />
+                <data android:pathPattern=".*\\.obJ" />
+                <data android:pathPattern=".*\\.obj" />
+                <data android:pathPattern=".*\\.sTL" />
+                <data android:pathPattern=".*\\.sTl" />
+                <data android:pathPattern=".*\\.stL" />
+                <data android:pathPattern=".*\\..*\\.3Mf" />
+                <data android:pathPattern=".*\\..*\\.3mF" />
+                <data android:pathPattern=".*\\..*\\.OBJ" />
+                <data android:pathPattern=".*\\..*\\.OBj" />
+                <data android:pathPattern=".*\\..*\\.ObJ" />
+                <data android:pathPattern=".*\\..*\\.Obj" />
+                <data android:pathPattern=".*\\..*\\.STl" />
+                <data android:pathPattern=".*\\..*\\.StL" />
+                <data android:pathPattern=".*\\..*\\.Stl" />
+                <data android:pathPattern=".*\\..*\\.oBJ" />
+                <data android:pathPattern=".*\\..*\\.oBj" />
+                <data android:pathPattern=".*\\..*\\.obJ" />
+                <data android:pathPattern=".*\\..*\\.obj" />
+                <data android:pathPattern=".*\\..*\\.sTL" />
+                <data android:pathPattern=".*\\..*\\.sTl" />
+                <data android:pathPattern=".*\\..*\\.stL" />
+                <data android:pathPattern=".*\\..*\\..*\\.3MF" />
+                <data android:pathPattern=".*\\..*\\..*\\.3Mf" />
+                <data android:pathPattern=".*\\..*\\..*\\.3mF" />
+                <data android:pathPattern=".*\\..*\\..*\\.3mf" />
+                <data android:pathPattern=".*\\..*\\..*\\.OBJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.OBj" />
+                <data android:pathPattern=".*\\..*\\..*\\.ObJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.Obj" />
+                <data android:pathPattern=".*\\..*\\..*\\.STL" />
+                <data android:pathPattern=".*\\..*\\..*\\.STl" />
+                <data android:pathPattern=".*\\..*\\..*\\.StL" />
+                <data android:pathPattern=".*\\..*\\..*\\.Stl" />
+                <data android:pathPattern=".*\\..*\\..*\\.oBJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.oBj" />
+                <data android:pathPattern=".*\\..*\\..*\\.obJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.obj" />
+                <data android:pathPattern=".*\\..*\\..*\\.sTL" />
+                <data android:pathPattern=".*\\..*\\..*\\.sTl" />
+                <data android:pathPattern=".*\\..*\\..*\\.stL" />
+                <data android:pathPattern=".*\\..*\\..*\\.stl" />
             </intent-filter>
             <!-- A VIEW without a MIME type only matches a filter that has no type at all. -->
             <intent-filter android:label="@string/open_with_label">
@@ -295,6 +385,87 @@
                 <data android:pathPattern=".*\\..*\\..*\\.steP" />
                 <data android:pathPattern=".*\\..*\\..*\\.step" />
                 <data android:pathPattern=".*\\..*\\..*\\.stp" />
+                <!-- STL, 3MF and OBJ as in the filter above -->
+                <data android:pathSuffix=".3MF" />
+                <data android:pathSuffix=".3Mf" />
+                <data android:pathSuffix=".3mF" />
+                <data android:pathSuffix=".3mf" />
+                <data android:pathSuffix=".OBJ" />
+                <data android:pathSuffix=".OBj" />
+                <data android:pathSuffix=".ObJ" />
+                <data android:pathSuffix=".Obj" />
+                <data android:pathSuffix=".STL" />
+                <data android:pathSuffix=".STl" />
+                <data android:pathSuffix=".StL" />
+                <data android:pathSuffix=".Stl" />
+                <data android:pathSuffix=".oBJ" />
+                <data android:pathSuffix=".oBj" />
+                <data android:pathSuffix=".obJ" />
+                <data android:pathSuffix=".obj" />
+                <data android:pathSuffix=".sTL" />
+                <data android:pathSuffix=".sTl" />
+                <data android:pathSuffix=".stL" />
+                <data android:pathSuffix=".stl" />
+                <data android:pathPattern=".*\\.3MF" />
+                <data android:pathPattern=".*\\.3Mf" />
+                <data android:pathPattern=".*\\.3mF" />
+                <data android:pathPattern=".*\\.3mf" />
+                <data android:pathPattern=".*\\.OBJ" />
+                <data android:pathPattern=".*\\.OBj" />
+                <data android:pathPattern=".*\\.ObJ" />
+                <data android:pathPattern=".*\\.Obj" />
+                <data android:pathPattern=".*\\.STL" />
+                <data android:pathPattern=".*\\.STl" />
+                <data android:pathPattern=".*\\.StL" />
+                <data android:pathPattern=".*\\.Stl" />
+                <data android:pathPattern=".*\\.oBJ" />
+                <data android:pathPattern=".*\\.oBj" />
+                <data android:pathPattern=".*\\.obJ" />
+                <data android:pathPattern=".*\\.obj" />
+                <data android:pathPattern=".*\\.sTL" />
+                <data android:pathPattern=".*\\.sTl" />
+                <data android:pathPattern=".*\\.stL" />
+                <data android:pathPattern=".*\\.stl" />
+                <data android:pathPattern=".*\\..*\\.3MF" />
+                <data android:pathPattern=".*\\..*\\.3Mf" />
+                <data android:pathPattern=".*\\..*\\.3mF" />
+                <data android:pathPattern=".*\\..*\\.3mf" />
+                <data android:pathPattern=".*\\..*\\.OBJ" />
+                <data android:pathPattern=".*\\..*\\.OBj" />
+                <data android:pathPattern=".*\\..*\\.ObJ" />
+                <data android:pathPattern=".*\\..*\\.Obj" />
+                <data android:pathPattern=".*\\..*\\.STL" />
+                <data android:pathPattern=".*\\..*\\.STl" />
+                <data android:pathPattern=".*\\..*\\.StL" />
+                <data android:pathPattern=".*\\..*\\.Stl" />
+                <data android:pathPattern=".*\\..*\\.oBJ" />
+                <data android:pathPattern=".*\\..*\\.oBj" />
+                <data android:pathPattern=".*\\..*\\.obJ" />
+                <data android:pathPattern=".*\\..*\\.obj" />
+                <data android:pathPattern=".*\\..*\\.sTL" />
+                <data android:pathPattern=".*\\..*\\.sTl" />
+                <data android:pathPattern=".*\\..*\\.stL" />
+                <data android:pathPattern=".*\\..*\\.stl" />
+                <data android:pathPattern=".*\\..*\\..*\\.3MF" />
+                <data android:pathPattern=".*\\..*\\..*\\.3Mf" />
+                <data android:pathPattern=".*\\..*\\..*\\.3mF" />
+                <data android:pathPattern=".*\\..*\\..*\\.3mf" />
+                <data android:pathPattern=".*\\..*\\..*\\.OBJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.OBj" />
+                <data android:pathPattern=".*\\..*\\..*\\.ObJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.Obj" />
+                <data android:pathPattern=".*\\..*\\..*\\.STL" />
+                <data android:pathPattern=".*\\..*\\..*\\.STl" />
+                <data android:pathPattern=".*\\..*\\..*\\.StL" />
+                <data android:pathPattern=".*\\..*\\..*\\.Stl" />
+                <data android:pathPattern=".*\\..*\\..*\\.oBJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.oBj" />
+                <data android:pathPattern=".*\\..*\\..*\\.obJ" />
+                <data android:pathPattern=".*\\..*\\..*\\.obj" />
+                <data android:pathPattern=".*\\..*\\..*\\.sTL" />
+                <data android:pathPattern=".*\\..*\\..*\\.sTl" />
+                <data android:pathPattern=".*\\..*\\..*\\.stL" />
+                <data android:pathPattern=".*\\..*\\..*\\.stl" />
             </intent-filter>
             <!-- "Share" a model file to the app -->
             <intent-filter android:label="@string/open_with_label">

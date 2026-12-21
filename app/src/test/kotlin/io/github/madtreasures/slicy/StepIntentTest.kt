@@ -50,6 +50,41 @@ class StepIntentTest {
         }
     }
 
+    /** Every spelling of an ending: Android compares the names of files letter by letter. */
+    private fun spellings(word: String): List<String> =
+        word.fold(listOf("")) { prefixes, letter -> prefixes.flatMap { listOf(it + letter, it + letter.uppercaseChar()) } }.distinct()
+
+    @Test
+    fun viewOfTheOtherModelsByMimeTypeWithoutAFileName() {
+        val known = listOf(
+            "model/stl", "model/x.stl-binary", "model/x.stl-ascii", "model/3mf", "model/obj", "application/sla",
+            "application/vnd.ms-pki.stl", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+        )
+        for (source in sources) for (type in known) {
+            assertTrue("$source $type", opens(view(source + "42", type)))
+        }
+    }
+
+    /**
+     * STL, 3MF and OBJ files are offered as STEP files are: in every spelling of the ending, with
+     * further dots in the name, and whatever type the file manager gives, also none. Android knows
+     * no type for an OBJ file at all, so its name is all that there is.
+     */
+    @Test
+    fun viewOfTheOtherModelsByExtensionWithGenericOrMissingType() {
+        val endings = listOf("stl", "3mf", "obj").flatMap { spellings(it) }
+        assertTrue(endings.containsAll(listOf("stl", "STL", "Stl", "3mf", "3MF", "3Mf", "obj", "OBJ", "Obj")))
+        for (source in sources) for (ending in endings) {
+            for (type in listOf(null, "application/octet-stream")) {
+                val path = source + "cube.$ending"
+                assertTrue("$path $type", opens(view(path, type)))
+            }
+            assertTrue("$source v2.$ending", opens(view(source + "gear.v2.$ending", "text/plain")))
+            assertTrue("$source v2.3.$ending", opens(view(source + "gear.v2.3.$ending", null)))
+            assertTrue("$source v1.2.$ending", opens(view(source + "box.v1.2.$ending", "application/octet-stream")))
+        }
+    }
+
     @Test
     fun shareAnUnnamedFileOrSeveralModelsOfDifferentTypes() {
         val opaque = Uri.parse("content://models/42")
@@ -65,7 +100,8 @@ class StepIntentTest {
 
     @Test
     fun genericViewFiltersStayRestrictedToLocalModels() {
-        for (source in sources) for (name in listOf("42", "part.slicystep", "part.step.txt", "part.pdf")) {
+        val others = listOf("42", "part.slicystep", "part.step.txt", "part.pdf", "part.obj.txt", "part.stl.bak", "part.3mf.zip", "part.objs", "obj", "stl")
+        for (source in sources) for (name in others) {
             assertFalse("$source$name", opens(view(source + name, "application/octet-stream")))
             assertFalse("$source$name", opens(view(source + name, null)))
         }

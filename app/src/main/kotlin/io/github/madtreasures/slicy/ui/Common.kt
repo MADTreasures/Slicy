@@ -302,6 +302,8 @@ fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier =
         modifier
             .fillMaxWidth()
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)
+            // a row of one line is still large enough to be hit with a finger
+            .heightIn(min = 48.dp)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

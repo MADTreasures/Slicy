@@ -19,6 +19,7 @@
     <string name="action_more">More</string>
     <string name="action_ok">OK</string>
     <string name="action_open_file">Open file</string>
+    <string name="action_remove">Remove</string>
     <string name="action_reset">Reset</string>
     <string name="action_reset_view">Reset view</string>
     <string name="action_save_file">Save file</string>
@@ -55,6 +56,12 @@
     <string name="error_file_empty">The file contains no printable object.</string>
     <string name="error_file_sliced">This is a finished print file.</string>
     <string name="error_file_sliced_info">This file contains only the printer’s tool paths. To slice the model again, open the original STL, 3MF, OBJ or STEP file.</string>
+    <string name="error_file_too_large">This file is larger than 4 GB.</string>
+    <string name="error_file_too_large_info">Slicy does not open model files of this size. Save the model with fewer triangles, or as a binary STL or 3MF file, and open it again.</string>
+    <string name="error_file_storage">Not enough free storage space.</string>
+    <string name="error_file_storage_info">Slicy copies a file into its own storage to read it. Free up space on your phone and open the file again.</string>
+    <string name="error_file_access">Slicy is not allowed to read this file.</string>
+    <string name="error_file_access_info">The other app handed over the file without the permission to read it, or the permission has expired. Open the file in Slicy under “Files” with “Open file”, or choose “Share” in the other app.</string>
     <string name="error_memory">Not enough memory</string>
 
     <!-- start -->
@@ -105,14 +112,18 @@
     <!-- an object on the plate -->
     <string name="object_unnamed">Object</string>
     <string name="object_size">%1$s × %2$s × %3$s mm</string>
+    <string name="object_remove_title">Remove the object from the plate?</string>
+    <string name="object_remove_copies">%1$d copies</string>
+    <string name="object_remove_info">All copies of this object on this plate are removed. If the object has no copy on another plate, its marks go with it: colour, supports and seam. This cannot be undone. The file itself is not touched.</string>
     <string name="object_outside">This object is outside the printable area.</string>
     <string name="object_outside_info">This object does not lie completely on the build plate, or it is outside the area that its nozzle reaches.</string>
     <string name="object_copies">Number</string>
     <string name="object_copies_info">The copies are placed next to each other automatically.</string>
+    <string name="object_copies_type">Type the number</string>
     <string name="object_lay_flat">Auto-orient</string>
     <string name="object_rotate">%1$s +%2$d°</string>
     <string name="object_scale">Size</string>
-    <string name="object_scale_info">Size in percent of the original.</string>
+    <string name="object_scale_info">Size in percent of the original. A model that was converted from metres or inches when it was opened starts at 100000 percent or 2540 percent.</string>
     <string name="object_filament">Filament</string>
     <string name="object_multicolor">multi-coloured object</string>
 
@@ -165,9 +176,11 @@
     <string name="filament_settings">Filament settings</string>
     <string name="filament_add">Add filament</string>
     <string name="filament_remove_last">Remove the last</string>
+    <string name="filament_remove_title">Remove filament %1$d?</string>
+    <string name="filament_remove_info">This filament is in use. Objects and parts that are printed with it change to filament 1. Areas that are painted with it lose their colour and are printed with the filament of their object again. This cannot be undone.</string>
     <string name="filament_in_printer">Loaded in the printer</string>
     <string name="filament_sync_title">Use the filaments of the printer?</string>
-    <string name="filament_sync_info">The filament list is replaced by the spools that are loaded in the printer. Objects keep their filament number.</string>
+    <string name="filament_sync_info">The filament list is replaced by the spools that are loaded in the printer. Objects and painted areas keep their filament number. If the printer holds fewer spools than the list has filaments, the surplus filaments are removed: objects that are printed with them change to filament 1, and areas that are painted with them lose their colour.</string>
     <string name="filament_number">Filament %1$d</string>
     <string name="filament_material">Material</string>
     <string name="filament_color">Colour</string>

@@ -202,7 +202,7 @@ class PlateProjectJourneyTest : ModelJourney() {
         val paths = outcome.toolpaths!!
         assertEquals(height, paths.layerZ.last(), 0.001f)
         assertEquals(outcome.result.layers, paths.layerCount)
-        assertShown(text(R.string.preview_layer, paths.layerCount, paths.layerCount, Format.mm(height.toDouble())))
+        assertShown(text(R.string.preview_layer, paths.layerCount, paths.layerCount, Format.fineMm(height.toDouble())))
     }
 
     private fun removeSecondPlate() {
@@ -224,6 +224,13 @@ class PlateProjectJourneyTest : ModelJourney() {
         assertEquals(2, engine.pendingImport!!.info.plates.size)
         rule.onNode(clickable(text(R.string.import_all_plates))).assertIsSelected()
         assertShown(text(R.string.import_one_plate))
+        // each choice is large enough to be hit with a finger
+        val density = activity.resources.displayMetrics.density
+        for (choice in listOf(R.string.import_all_plates, R.string.import_one_plate, R.string.import_plate)) {
+            val label = if (choice == R.string.import_plate) text(choice, 2, 1) else text(choice)
+            val row = rule.onAllNodes(hasText(label, substring = true) and hasClickAction()).fetchSemanticsNodes().first()
+            assertTrue("$label: ${row.size.height / density} dp", row.size.height / density >= 48f)
+        }
     }
 
     private fun imported(objects: Int) = engine.busy == null && engine.pendingImport == null && engine.scene.objects.size == objects

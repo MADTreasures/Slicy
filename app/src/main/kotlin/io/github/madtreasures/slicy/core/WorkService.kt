@@ -55,6 +55,14 @@ class WorkService : Service() {
             return START_NOT_STICKY
         }
         instance = this
+        // Tasks end on other threads. One that ended since the first look found no service to tell:
+        // look again now that there is one, or nothing would ever end this service.
+        val now = latest()
+        if (now == null) {
+            finish()
+            return START_NOT_STICKY
+        }
+        if (now !== work) refresh()
         if (wakeLock == null) {
             try {
                 val power = getSystemService(PowerManager::class.java)

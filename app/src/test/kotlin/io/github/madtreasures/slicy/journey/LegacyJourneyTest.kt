@@ -138,6 +138,8 @@ class LegacyJourneyTest : ModelJourney() {
         waitFor("the arranged copies") { engine.busy == null && engine.scene.allInside }
         assertEquals(2, engine.scene.objects.single().instances.size)
         press(R.string.action_delete)
+        // two copies go at once: only after the question
+        pressInDialog(R.string.action_remove)
         waitFor("an empty plate") { engine.busy == null && engine.scene.isEmpty && engine.selectedObject == -1 }
         assertShown(text(R.string.empty_title))
 
@@ -178,7 +180,7 @@ class LegacySendJourneyTest : ConnectedModelJourney() {
         val paths = checkNotNull(engine.slice!!.toolpaths)
         rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
             .performSemanticsAction(SemanticsActions.SetProgress) { it(3f) }
-        assertShown(text(R.string.preview_layer, 3, paths.layerCount, Format.mm(paths.layerZ[2].toDouble())))
+        assertShown(text(R.string.preview_layer, 3, paths.layerCount, Format.fineMm(paths.layerZ[2].toDouble())))
         val role = engine.slice!!.result.roles.first { it.id != SliceResult.ROLE_CUSTOM }.name
         press(role)
         rule.onNode(clickable(role)).assertIsOff()
