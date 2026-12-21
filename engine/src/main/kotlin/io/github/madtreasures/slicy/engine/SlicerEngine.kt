@@ -298,10 +298,13 @@ class EngineSession internal constructor() {
      * Once the slice is done, writing the file cannot be canceled (as in version 1.0.0). If the file cannot be written
      * ([EngineException.EXPORT]), the slice stays with the plate all the same ([ScenePlate.sliced], no
      * [ScenePlate.sliceError]): [exportPlates] can write it.
+     *
+     * Without [output] no file is written (the result then has no [SliceResult.output] and the size 0): for a project
+     * with several plates, whose print file [exportPlates] writes anyway.
      */
-    fun slice(output: File, progress: ProgressListener? = null): SliceResult {
-        output.parentFile?.mkdirs()
-        return SliceResult.parse(NativeEngine.nativeSlice(output.absolutePath, progress?.guarded()))
+    fun slice(output: File?, progress: ProgressListener? = null): SliceResult {
+        output?.parentFile?.mkdirs()
+        return SliceResult.parse(NativeEngine.nativeSlice(output?.absolutePath.orEmpty(), progress?.guarded()))
     }
 
     /**

@@ -1017,8 +1017,9 @@ class EngineRepository internal constructor(
                             problem = EngineException(it.code, it.message)
                         }
                     } else {
-                        // slice() always writes plate 1. Its file is only usable as-is for a single plate.
-                        slice(stagingFile, run.listener)
+                        // slice() always writes plate 1. Its file is only usable as-is for a single plate:
+                        // with several plates the print file is written afterwards, once, for all of them.
+                        slice(stagingFile.takeIf { scene().plates.size == 1 }, run.listener)
                     }
                 }
                 problem?.let { report(it) }
