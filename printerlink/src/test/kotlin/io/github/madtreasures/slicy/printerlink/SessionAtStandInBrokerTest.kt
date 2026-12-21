@@ -106,4 +106,41 @@ class SessionAtStandInBrokerTest {
         val pings = broker.count(StandInBroker.PINGREQ)
         assertTrue("$pings pings in 82 s", pings in 4..6)
     }
+
+    private fun startCommand(sequenceId: String, jobId: String) = PrintJob.startCommand(
+        sequenceId = sequenceId,
+        fileName = "job.gcode.3mf",
+        plateIndex = 1,
+        filamentCount = 1,
+        sources = mapOf(0 to FilamentSource(1, 0)),
+        options = PrintOptions(),
+        dualNozzle = true,
+        jobId = jobId,
+    )
+
+    @Test
+    fun answerToTheStartCommandIsSeenAfterAnyNumberOfOtherAnswers() {
+        val session = session()
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        // A session that has been open for a while: the printer's answers to the commands of
+        // this app and of every other program that talks to it, more than the session keeps.
+        for (i in 1..40) {
+            broker.publish(REPORT, """{"print":{"command":"gcode_line","sequence_id":"$i","result":"success"}}""")
+        }
+        waitFor("the 40 answers") { recorder.replies.size == 40 }
+        // The printer refuses the job and says why.
+        broker.onPublish = { _, text ->
+            val print = TestData.parse(text).obj("print")
+            if (print?.str("command") == "project_file") {
+                val id = print.str("sequence_id")
+                broker.publish(REPORT, """{"print":{"command":"project_file","sequence_id":"$id","result":"fail","reason":"x"}}""")
+            }
+        }
+        val started = System.nanoTime()
+        val result = session.startPrint("7", timeoutMs = 8_000) { sequenceId -> startCommand(sequenceId, "7") }
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertEquals(StartResult.Refused("x", null), result)
+        assertTrue("the answer was seen after $took ms", took < 4_000)
+    }
 }

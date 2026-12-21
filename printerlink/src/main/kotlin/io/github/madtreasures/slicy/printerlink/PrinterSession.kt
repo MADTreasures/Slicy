@@ -365,7 +365,8 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         newStatus?.let { s -> for (listener in listeners) runCatching { listener.onStatus(s) } }
         reply?.let { r ->
             synchronized(lock) {
-                replies.add(r)
+                replyArrivals++
+                replies.add(Pair(replyArrivals, r))
                 if (replies.size > 32) replies.removeAt(0)
                 lock.notifyAll()
             }
@@ -373,7 +374,11 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         }
     }
 
-    private val replies = ArrayList<CommandReply>()
+    // The last answers to commands, for [startPrint], each with its number in the order of
+    // arrival: the list only keeps the newest, so a place in it says nothing about when an
+    // answer came.
+    private val replies = ArrayList<Pair<Long, CommandReply>>()
+    private var replyArrivals = 0L
 
     // The last answers to "get_auto_nozzle_mapping" requests ("print" objects), for
     // [requestNozzleMapping], each with its number in the order of arrival: an answer only
@@ -657,10 +662,10 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         val file = command.obj("print")?.str("file")?.takeIf { name -> name.isNotBlank() && name.none { it.isISOControl() } }
         val uploaded = file?.let { PrintJob.uploadPath(it.substringAfterLast('/'), capabilities.model) }
         val before: PrinterStatus
-        val replyMark: Int
+        val replyMark: Long
         synchronized(lock) {
             before = status
-            replyMark = replies.size
+            replyMark = replyArrivals
             if (uploaded != null && jobId.isNotEmpty()) startedJobs[jobId] = uploaded
         }
         if (!publish(command, qos = 1) && client == null) return StartResult.Disconnected
@@ -669,8 +674,9 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         synchronized(lock) {
             while (true) {
                 // 1. an explicit answer to our command
-                val answer = replies.drop(minOf(replyMark, replies.size))
-                    .firstOrNull { it.command == "project_file" && (it.sequenceId == sequenceId || it.sequenceId.isEmpty()) }
+                val answer = replies.firstOrNull { (arrival, reply) ->
+                    arrival > replyMark && reply.command == "project_file" && (reply.sequenceId == sequenceId || reply.sequenceId.isEmpty())
+                }?.second
                 if (answer != null) {
                     if (answer.notSigned) return StartResult.NotSigned
                     if (answer.result.isNotEmpty() && !answer.success) {
