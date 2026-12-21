@@ -5,12 +5,14 @@
 #
 # 1. No object file may refer to a function that reaches the network, or that starts a
 #    program that could: sockets, name and address lookup, the resolver, network interfaces,
-#    the name and id of the host, remote execution, RPC, new processes. Names are compared
-#    without the decorations the C libraries add: leading underscores, the "_chk" of fortified
-#    functions and symbol versions, so __recv_chk counts as recv and __res_init as res_init.
+#    the name and id of the host, remote execution, RPC, new processes (native/scripts/
+#    network-names.sh). Names are compared without the decorations the C libraries add: leading
+#    underscores, the "_chk" of fortified functions and symbol versions, so __recv_chk counts as
+#    recv and __res_init as res_init.
 # 2. With an imports list: every C name the libraries need from outside (referred to, defined
 #    in none of them) has to be on that list of reviewed names. Mangled C++ names (_Z...) must
-#    demangle to C++ runtime names. Check the runtime's own imports after the final link.
+#    demangle to C++ runtime names. native/scripts/check-imports.sh checks the imports of the
+#    library after the final link.
 #
 # Writes <report>.undefined.txt (every reference, as "library:object: U name") and
 # <report>.imports.txt (the names needed from outside). With an imports list, also writes
@@ -27,19 +29,8 @@ IMPORTS="$3"
 shift 3
 export LC_ALL=C
 
-# Whole names, extended regular expression
-NETWORK='socket|socketpair|connect|bind|listen|accept4?|shutdown|sockatmark|isfdtype'
-NETWORK="$NETWORK|send(to|msg|mmsg)?|recv(from|msg|mmsg)?|[gs]etsockopt|getsockname|getpeername"
-NETWORK="$NETWORK|getaddrinfo(_a)?|freeaddrinfo|gai_[a-z_]+|getnameinfo|herror|hstrerror|h_errno_location"
-NETWORK="$NETWORK|gethost[a-z0-9_]*|sethost[a-z]*|endhostent|getdomainname|setdomainname"
-NETWORK="$NETWORK|getnet[a-z0-9_]*|setnet[a-z]*|endnet[a-z]*|innetgr"
-NETWORK="$NETWORK|getserv[a-z0-9_]*|setservent|endservent|getproto[a-z0-9_]*|setprotoent|endprotoent"
-NETWORK="$NETWORK|getrpc[a-z0-9_]*|setrpcent|endrpcent"
-NETWORK="$NETWORK|res_[a-z0-9_]+|dn_[a-z_]+|ns_[a-z_]+|inet6?_[a-z_]+"
-NETWORK="$NETWORK|getifaddrs|freeifaddrs|if_[a-z_]+|ether_[a-z_]+"
-NETWORK="$NETWORK|rcmd(_af)?|rexec(_af)?|rresvport(_af)?|i?ruserok(_af)?|ruserpass"
-NETWORK="$NETWORK|clnt[a-z_]*|svc[a-z_]*|pmap_[a-z_]+|callrpc|registerrpc|bindresvport[a-z0-9_]*|get_myaddress|getrpcport"
-NETWORK="$NETWORK|system|popen|fork|vfork|posix_spawnp?|execl[ep]?|execv[ep]?|execvpe|fexecve"
+# the names of the functions (NETWORK)
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/network-names.sh"
 
 # Only the lines of symbols ("<file>:<object>: <value> <type> <name>"): GNU nm puts a line with
 # the name of each archive in between.

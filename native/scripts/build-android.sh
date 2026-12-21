@@ -52,6 +52,24 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
 
 cmake --build "$BUILD" -j "$JOBS" --target slicy slicy_cli
 
+# What the app loads must not import a function that reaches the network or starts a program.
+# Some of the static libraries it is linked from refer to such functions, so the linked library
+# is checked before it is installed (stripping leaves its imports as they are). The check is
+# tried on planted libraries first.
+TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+case "$ABI" in
+    arm64-v8a) TRIPLE="aarch64-linux-android" ;;
+    x86_64) TRIPLE="x86_64-linux-android" ;;
+    *) echo "Unsupported ABI: $ABI (supported: arm64-v8a, x86_64)" >&2; exit 1 ;;
+esac
+if ! "$ROOT/scripts/test-check-imports.sh" "$TOOLCHAIN/bin/llvm-nm" "$TOOLCHAIN/bin/clang" "--target=$TRIPLE$API" \
+    > "$BUILD/check-imports-test.log" 2>&1; then
+    cat "$BUILD/check-imports-test.log" >&2
+    echo "error: the check of the library's imports does not work with this toolchain" >&2
+    exit 1
+fi
+"$ROOT/scripts/check-imports.sh" "$BUILD/libslicy.so" "$TOOLCHAIN/bin/llvm-nm"
+
 mkdir -p "$OUT"
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded -o "$OUT/libslicy.so" "$BUILD/libslicy.so"
 echo "Installed $OUT/libslicy.so ($(stat -c %s "$OUT/libslicy.so") bytes)"
