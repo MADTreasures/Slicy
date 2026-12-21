@@ -87,7 +87,10 @@ object ImportFiles {
         if (!directory.mkdirs()) throw IOException("Cannot create ${directory.path}")
         try {
             val raw = File(directory, "model.bin")
-            val known = EXTENSIONS.firstOrNull { name.endsWith(it, ignoreCase = true) }
+            val fromName = EXTENSIONS.firstOrNull { name.endsWith(it, ignoreCase = true) }
+            // OBJ has no signature in its content: without the extension in the name, only the type says what it is.
+            val typed = if (fromName == null) typedExtension(context, uri) else null
+            val known = fromName ?: typed
             val input = open(context, uri)
             var head = ByteArray(0)
             var total = 0L
@@ -120,9 +123,9 @@ object ImportFiles {
                 detected == PRIVATE_STEP -> throw UnsupportedFileException(name)
                 known == null && detected == null && hasStepType(context, uri) -> throw InvalidStepFileException()
                 total == 0L -> throw IOException("The file is empty")
-                else -> known ?: detected ?: throw UnsupportedFileException(name)
+                else -> fromName ?: detected ?: typed ?: throw UnsupportedFileException(name)
             }
-            val finalName = if (extension == known) name else name + extension
+            val finalName = if (extension == fromName) name else name + extension
             val file = File(directory, finalName)
             if (!raw.renameTo(file)) throw IOException("Cannot rename the imported file")
             return ImportedFile(file, finalName)
@@ -217,6 +220,13 @@ object ImportFiles {
             start -= Character.charCount(sign)
         }
         return name.substring(start)
+    }
+
+    /** The extension that the type of a content source names, for a format that its content cannot be recognised by. */
+    private fun typedExtension(context: Context, uri: Uri): String? {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return if (type?.substringBefore(';')?.trim()?.lowercase() == "model/obj") ".obj" else null
     }
 
     /** MIME is only a hint for the error message. It cannot make arbitrary bytes a STEP file. */

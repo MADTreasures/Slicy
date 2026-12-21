@@ -105,4 +105,26 @@ class StepImportFilesTest {
             part.delete()
         }
     }
+
+    @Test
+    fun anObjFileWhoseNameLacksTheExtensionIsTakenByItsType() {
+        val obj = "# a triangle\nv 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n"
+        for (type in listOf("model/obj", "Model/OBJ; charset=utf-8")) {
+            val part = copy("Teil", type, obj)
+            assertFalse(part.isStep)
+            assertEquals("Teil.obj", part.displayName)
+            assertEquals(obj, part.file.readText())
+            part.delete()
+        }
+        // the name keeps its say, and without either the file stays unknown, as before
+        val named = copy("Teil.obj", "application/octet-stream", obj)
+        assertEquals("Teil.obj", named.displayName)
+        named.delete()
+        assertThrows(UnsupportedFileException::class.java) { copy("Teil", "application/octet-stream", obj) }
+        // the type does not turn a STEP file into an OBJ file
+        val step = copy("Teil", "model/obj", this.step)
+        assertTrue(step.isStep)
+        assertEquals("Teil.step", step.displayName)
+        step.delete()
+    }
 }
