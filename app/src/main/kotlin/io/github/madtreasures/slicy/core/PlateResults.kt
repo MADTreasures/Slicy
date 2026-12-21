@@ -21,17 +21,26 @@ internal fun Scene.plateAfterSliceAll(): Int {
     return plates.firstOrNull { it.sliced }?.index ?: currentPlate
 }
 
-/** Only for selection and cancellation, which never edit the model stored in the file. */
-internal fun Scene.matchesArchive(previous: Map<Int, SliceOutcome>, bytes: Long): Boolean {
+/**
+ * Whether the file of [bytes] bytes holds the G-code of exactly the plates that are valid now. It
+ * says nothing about the model stored in the file: selection and cancellation never edit that, and
+ * after an edit the caller has to note that the model in the file is the older one.
+ * @param sized false while the results of [previous] do not carry the size of the file, because the
+ * model in it is the older one
+ */
+internal fun Scene.matchesArchive(previous: Map<Int, SliceOutcome>, bytes: Long, sized: Boolean = true): Boolean {
     if (bytes <= 0) return false
     val printable = previous.filterValues { it.result.printable }
     val valid = plates.filter { it.sliced && it.summary?.printable == true }
     if (valid.isEmpty() || valid.size != printable.size) return false
     return valid.all { plate ->
         val archived = printable[plate.index]?.result
-        archived != null && archived.size == bytes && archived.copy(output = "", size = 0) == plate.summary
+        archived != null && (!sized || archived.size == bytes) && archived.copy(output = "", size = 0) == plate.summary
     }
 }
+
+/** Whether the plate on the screen has a result. Only from such a plate the print file is saved or sent. */
+internal fun Scene.showsResult(): Boolean = plates.getOrNull(currentPlate)?.let { it.sliced && it.summary != null } == true
 
 /**
  * A cancel stopped the writing of the file, so that it is still the one of [previous]: whether all

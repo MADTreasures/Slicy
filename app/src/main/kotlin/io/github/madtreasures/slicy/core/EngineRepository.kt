@@ -56,6 +56,7 @@ class ObjectMesh(val id: Long, val data: MeshData, val marks: PaintSurface? = nu
 
 /** A sliced plate: the print file and what the engine says about it. */
 class SliceOutcome(
+    /** Its size is 0 as long as the plate is in no file that may be saved or sent. */
     val result: SliceResult,
     /** null if the tool paths did not fit into memory; the print file is fine nevertheless */
     val toolpaths: ToolpathData?,
@@ -138,6 +139,9 @@ class EngineRepository internal constructor(
     private var started = false
     // Accessed only on the engine thread, like the nozzle inventory itself.
     private var hotends = HotendSettings()
+    // The print file holds the G-code of all valid plates, but the model of before the last edits
+    // (see change()). Accessed only on the engine thread.
+    private var staleModel = false
 
     private val outputFile: File get() = File(File(app.filesDir, "output"), "plate.gcode.3mf")
     private val stagingFile: File get() = File(outputFile.parentFile, "pending.gcode.3mf")
@@ -320,13 +324,31 @@ class EngineRepository internal constructor(
             else takeSnapshot(old, reload, persist, failure)
             val scene = snapshot.scene
             val output = outputFile
+            val stale = staleModel
             fun cancelled() = slicing != null && isCancelling()
-            fun reusable() = (selectOnly || cancelled()) && scene.matchesArchive(before.slices, output.length())
+            fun reusable() = !stale && (selectOnly || cancelled()) && scene.matchesArchive(before.slices, output.length())
+            // The file also holds the model of every plate, and writing it takes seconds for large
+            // plates. But it is saved or sent only from a plate with a result. While another plate is
+            // on the screen, an edit of the plates that leaves every slice valid therefore keeps the
+            // file as it is: from then on the results count as not in a file (size 0), so that
+            // nothing saves or sends the older model, until the file is written. That happens as soon
+            // as a plate with a result is on the screen again, and with every slice. A change of the
+            // profile (persist) does not wait: it can be made with the send screen still open.
+            fun postponable() = slicing == null && !persist && !scene.showsResult() &&
+                scene.matchesArchive(before.slices, output.length(), sized = !stale)
+            var postponed = false
             // A cancel does not take away what was sliced before it: that is written like the result
             // of a whole run. Only where the file cannot be written it stays behind what is sliced.
             var behind = false
             val size = try {
-                if (reusable()) output.length() else updateArchive(scene, slicing, failure)
+                when {
+                    reusable() -> output.length()
+                    postponable() -> {
+                        postponed = true
+                        0L
+                    }
+                    else -> updateArchive(scene, slicing, failure)
+                }
             } catch (e: Throwable) {
                 archiveError = e
                 when {
@@ -336,7 +358,7 @@ class EngineRepository internal constructor(
                     // not be written. The file of before stays if all that it holds is still valid.
                     cancelled() -> {
                         behind = true
-                        if (scene.keepsArchive(before.slices, output.length())) {
+                        if (!stale && scene.keepsArchive(before.slices, output.length())) {
                             output.length()
                         } else {
                             output.delete()
@@ -351,6 +373,7 @@ class EngineRepository internal constructor(
             } finally {
                 stagingFile.delete()
             }
+            staleModel = postponed
             val name = before.projectName.ifBlank { app.getString(R.string.app_name) }
             val dropped = if (scene.plates.size < before.scene.plates.size) removedPlate else -1
             val previous = when {
@@ -1082,9 +1105,9 @@ class EngineRepository internal constructor(
     }
 
     /** Replace the shared file only once it is complete. It also contains the unsliced model of
-     * every plate, so even an edit to an unsliced plate can require a new export. A run that was
-     * cancelled is no exception: the plates that it finished, and those that were valid before, are
-     * written as after a failure. */
+     * every plate, so even an edit to an unsliced plate requires a new export before the file is
+     * used again (see change()). A run that was cancelled is no exception: the plates that it
+     * finished, and those that were valid before, are written as after a failure. */
     private fun EngineSession.updateArchive(scene: Scene, run: Slicing?, failure: Throwable?): Long {
         val output = outputFile
         val pending = stagingFile

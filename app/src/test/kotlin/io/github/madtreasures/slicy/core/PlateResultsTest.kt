@@ -102,6 +102,57 @@ class PlateResultsTest {
     }
 
     @Test
+    fun aFileWithAnOlderModelIsKnownByItsPlatesAndNoPlateWithAResultIsOnTheScreenMeanwhile() {
+        fun scene(current: Int = 1, first: Boolean = true, second: Boolean = false, height: Int = 7) = Scene.parse(
+            """{"current_plate":$current,"plates":[
+                {"index":0,"instances":1,"sliced":$first,"summary":{"height":$height,"printable":true}},
+                {"index":1,"instances":1,"sliced":$second,"summary":{"height":7,"printable":false}},
+                {"index":2,"instances":0}
+            ]}""",
+        )
+        val written = scene().sliceOutcomes(emptyMap(), -1, output, 500, "Plate", 1) { paths(7f) }
+        // After an edit beside the results these are shown as before, but as results in no file.
+        val waiting = scene().sliceOutcomes(written, -1, output, 0, "Plate", 1) { error("nothing new is read") }
+        assertEquals(setOf(0), waiting.keys)
+        assertEquals(0L, waiting.getValue(0).result.size)
+        assertEquals("", waiting.getValue(0).result.output)
+        assertSame(written.getValue(0).layerHeights, waiting.getValue(0).layerHeights)
+        // A selection or a cancel cannot take the file for the one of these results ...
+        assertFalse(scene().matchesArchive(waiting, 500))
+        // ... the next edit can, as long as the file is there and holds the same plates with the same results.
+        assertTrue(scene().matchesArchive(waiting, 500, sized = false))
+        assertTrue(scene(current = 2).matchesArchive(waiting, 500, sized = false))
+        assertFalse(scene().matchesArchive(waiting, 0, sized = false))
+        assertFalse(scene(first = false).matchesArchive(waiting, 500, sized = false))
+        assertFalse(scene(height = 8).matchesArchive(waiting, 500, sized = false))
+        assertFalse(scene().matchesArchive(emptyMap(), 500, sized = false))
+        val third = Scene.parse(
+            """{"current_plate":1,"plates":[
+                {"index":0,"instances":1,"sliced":true,"summary":{"height":7,"printable":true}},
+                {"index":1,"instances":1},
+                {"index":2,"instances":1,"sliced":true,"summary":{"height":7,"printable":true}}
+            ]}""",
+        )
+        assertFalse(third.matchesArchive(waiting, 500, sized = false))
+        // A plate that has come to another number is not the plate of the file, even with the same result.
+        val renumbered = Scene.parse(
+            """{"current_plate":0,"plates":[
+                {"index":0,"instances":1},
+                {"index":1,"instances":1,"sliced":true,"summary":{"height":7,"printable":true}}
+            ]}""",
+        )
+        assertFalse(renumbered.matchesArchive(waiting, 500, sized = false))
+
+        // The plate on the screen has a result, which may be one that cannot be printed, or it has none.
+        assertFalse(scene().showsResult())
+        assertTrue(scene(current = 0).showsResult())
+        assertTrue(scene(second = true).showsResult())
+        assertFalse(scene(current = 0, first = false).showsResult())
+        assertFalse(scene(current = 2).showsResult())
+        assertFalse(Scene.EMPTY.showsResult())
+    }
+
+    @Test
     fun aFileThatACancelLeftBehindStaysOnlyWhileAllThatItHoldsIsValid() {
         fun scene(first: Boolean = true, second: Boolean = true, third: Boolean = false, height: Int = 7) = Scene.parse(
             """{"plates":[

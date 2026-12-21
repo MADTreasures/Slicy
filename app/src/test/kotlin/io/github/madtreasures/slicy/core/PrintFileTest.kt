@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.engine.EngineSession
+import io.github.madtreasures.slicy.engine.SlicerEngine
 import io.github.madtreasures.slicy.journey.TestModels
 import io.github.madtreasures.slicy.ui.SendJob
 import java.io.Closeable
@@ -100,6 +102,21 @@ abstract class PrintFileCase {
         zip.getInputStream(zip.getEntry("Metadata/plate_${plate + 1}.gcode")).use { it.readBytes() }
     }
 
+    /** All that a print file holds, by the names of its parts. */
+    protected fun partsOf(file: File): Map<String, ByteArray> = ZipFile(file).use { zip ->
+        zip.entries().asSequence().associate { entry -> entry.name to zip.getInputStream(entry).use { it.readBytes() } }
+    }
+
+    /**
+     * What the engine writes for the project as it is at this moment: the G-code of every plate with a
+     * valid slice, and the model. For a project with several plates.
+     */
+    protected fun partsOfNow(): Map<String, ByteArray> {
+        val file = File(folder.root, "now.gcode.3mf")
+        runBlocking { SlicerEngine.run { exportPlates(file, withModel = true) } }
+        return partsOf(file).also { file.delete() }
+    }
+
     /**
      * The results on the screen are those of [plates] and no others, and each of them is in the
      * print file: it can be saved, and it can be sent if the plate may be printed.
@@ -114,6 +131,51 @@ abstract class PrintFileCase {
         }
         for (plate in scene.plates) assertEquals("plate ${plate.index + 1} can be sent", plate.index in plates, SendJob.selectable(this, plate.index))
         assertEquals(scene.currentPlate in plates, slice != null)
+        assertFalse("nothing is left of the writing", File(output, "pending.gcode.3mf").exists())
+    }
+
+    /**
+     * The print file is the one that the engine writes for the project as it is now, the model as
+     * well as the G-code. What the send screen hands to the printer for a plate is that file and the
+     * number of the plate in it.
+     */
+    protected fun EngineState.assertFileOfNow() {
+        val now = partsOfNow()
+        val held = partsOf(printFile)
+        assertEquals(now.keys, held.keys)
+        val others = now.keys.filterNot { now.getValue(it).contentEquals(held.getValue(it)) }
+        assertEquals("the parts of the file that are not as the project is now", emptyList<String>(), others)
+        for (plate in scene.plates) {
+            val job = SendJob.of(this, plate.index) ?: continue
+            assertTrue(job.printable)
+            assertEquals(printFile, job.file)
+            assertEquals(plate.index + 1, job.plate)
+            assertTrue("Metadata/plate_${job.plate}.gcode" in held)
+        }
+    }
+
+    /**
+     * The model in the print file is older than the project. The results of [plates] are still
+     * listed, but none of them counts as being in a file: nothing can be saved or sent. The file
+     * itself still holds the G-code of exactly these plates, as their slices are now.
+     */
+    protected fun EngineState.assertWaiting(repo: EngineRepository, vararg plates: Int) {
+        assertEquals("the plates with a result", plates.toSet(), slices.keys)
+        assertNull("the plate on the screen has no result", slice)
+        for (outcome in slices.values) {
+            assertEquals(0L, outcome.result.size)
+            assertEquals("", outcome.result.output)
+        }
+        for (plate in scene.plates) {
+            assertFalse("plate ${plate.index + 1} can be sent", SendJob.selectable(this, plate.index))
+            assertNull(SendJob.of(this, plate.index))
+        }
+        val target = File(folder.root, "not-saved.gcode.3mf")
+        assertFalse("the file can be saved", runBlocking { repo.exportTo(Uri.fromFile(target)) })
+        assertFalse(target.exists())
+        assertEquals("the plates in the print file", plates.toSet(), platesInFile())
+        val now = partsOfNow()
+        for (plate in plates) assertArrayEquals(now.getValue("Metadata/plate_${plate + 1}.gcode"), gcodeInFile(plate))
         assertFalse("nothing is left of the writing", File(output, "pending.gcode.3mf").exists())
     }
 
@@ -358,5 +420,174 @@ class PrintFileLateCancelTest : PrintFileCase() {
         all.assertInFile(0, 1, 2)
         assertNotNull("the plate on the screen has its preview", all.slice!!.toolpaths)
         assertEquals(listOf(R.string.notice_cancelled), repo.told())
+    }
+}
+
+/** Edits of the plates while the plate on the screen has no result: the print file waits until it is used. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class PrintFileEditsTest : PrintFileCase() {
+    @Test
+    fun editsBesideTheResultsWriteNoFileAndWhatIsSavedOrSentIsTheProjectAsItIs() {
+        val repo = project(plates = 3)
+        fun copyOn(plate: Int) = repo.state.value.scene.objects[0].instances.first { it.plate == plate }.index
+        // The engine writes the file beside its place and the repository moves it there.
+        val once = mapOf("pending.gcode.3mf" to 1, "plate.gcode.3mf" to 1)
+        val nothing = emptyMap<String, Int>()
+        val model = "3D/3dmodel.model"
+        Appearances(output).use { files ->
+            repo.slice()
+            val first = repo.await()
+            first.assertInFile(0)
+            first.assertFileOfNow()
+            val job = gcodeInFile(0)
+            val before = partsOf(printFile)
+            files.counted()
+
+            // A plate without a result comes onto the screen. Its object is moved twice: no move writes
+            // the file, which keeps the model of before the moves, and so nothing of it can be used.
+            repo.selectPlate(1)
+            repo.await().assertInFile(0)
+            assertEquals(nothing, files.counted())
+            val kept = printFile.readBytes()
+            repeat(2) {
+                repo.moveInstance(0, copyOn(1), 4.0, 0.0)
+                val moved = repo.await()
+                assertEquals("a move writes no file", nothing, files.counted())
+                assertArrayEquals(kept, printFile.readBytes())
+                moved.assertWaiting(repo, 0)
+                val now = partsOfNow()
+                val older = now.keys.filterNot { now.getValue(it).contentEquals(before.getValue(it)) }
+                assertEquals("the parts of the file that are older than the project", listOf(model), older)
+            }
+            // Another plate without a result changes nothing about that.
+            repo.selectPlate(2)
+            repo.await().assertWaiting(repo, 0)
+            assertEquals(nothing, files.counted())
+
+            // The plate with the result is on the screen again, from where the file can be saved and
+            // sent: it has been written, once, with the model as it is now and the same job.
+            repo.selectPlate(0)
+            val back = repo.await()
+            assertEquals(once, files.counted().filterKeys { it in once })
+            back.assertInFile(0)
+            back.assertFileOfNow()
+            assertArrayEquals("the same job", job, gcodeInFile(0))
+            assertFalse("the moves are in the file", before.getValue(model).contentEquals(partsOf(printFile).getValue(model)))
+            assertNotNull("the plate on the screen has its preview", back.slice!!.toolpaths)
+            assertEquals("no new run", first.slice!!.serial, back.slice!!.serial)
+            val saved = folder.newFile("saved.gcode.3mf")
+            assertTrue(runBlocking { repo.exportTo(Uri.fromFile(saved)) })
+            assertArrayEquals(printFile.readBytes(), saved.readBytes())
+
+            // The file waits again, and the next slice writes it: once, with both jobs and the model of now.
+            repo.selectPlate(2)
+            repo.await().assertInFile(0)
+            repo.moveInstance(0, copyOn(2), 0.0, 4.0)
+            repo.await().assertWaiting(repo, 0)
+            assertEquals(nothing, files.counted())
+            repo.slice()
+            val both = repo.await()
+            assertEquals(once, files.counted().filterKeys { it in once })
+            both.assertInFile(0, 2)
+            both.assertFileOfNow()
+            assertArrayEquals("the same job", job, gcodeInFile(0))
+
+            // While the file waits, an edit takes the slice of the first plate away: the second plate gives
+            // it its object. The job of the first plate is out of the file at once.
+            repo.selectPlate(1)
+            repo.await().assertInFile(0, 2)
+            repo.renamePlate(0, "Left")
+            repo.await().assertWaiting(repo, 0, 2)
+            assertEquals(nothing, files.counted())
+            repo.moveToPlate(0, copyOn(1), 0)
+            val fewer = repo.await()
+            assertEquals(listOf(false, false, true), fewer.scene.plates.map { it.sliced })
+            assertEquals(once, files.counted().filterKeys { it in once })
+            fewer.assertInFile(2)
+            fewer.assertFileOfNow()
+
+            // While the file waits, the empty second plate is removed: the plate with the result is the
+            // second one now, and at once its job is in the file under that number.
+            repo.addPlate()
+            repo.await().assertWaiting(repo, 2)
+            assertEquals(nothing, files.counted())
+            repo.removePlate(1)
+            val renumbered = repo.await()
+            assertEquals(listOf(false, true, false), renumbered.scene.plates.map { it.sliced })
+            assertEquals(once, files.counted().filterKeys { it in once })
+            renumbered.assertInFile(1)
+            renumbered.assertFileOfNow()
+
+            // A change of the profile does not wait, also if it leaves the slices as they are.
+            repo.renamePlate(0, "First")
+            repo.await().assertWaiting(repo, 1)
+            assertEquals(nothing, files.counted())
+            val height = runBlocking { repo.describeSettings(EngineSession.SCOPE_PROCESS, listOf("layer_height")) }.single().value
+            assertNull(runBlocking { repo.setSetting(EngineSession.SCOPE_PROCESS, "layer_height", height) })
+            val same = repo.await()
+            assertEquals(once, files.counted().filterKeys { it in once })
+            same.assertInFile(1)
+            same.assertFileOfNow()
+
+            // While the file waits, a setting takes every slice away: no job stays in a file.
+            repo.renamePlate(0, "Left")
+            repo.await().assertWaiting(repo, 1)
+            assertNull(runBlocking { repo.setSetting(EngineSession.SCOPE_PROCESS, "layer_height", "0.16") })
+            val none = repo.await()
+            assertEquals(listOf(false, false, false), none.scene.plates.map { it.sliced })
+            assertEquals(emptySet<Int>(), none.slices.keys)
+            assertFalse(printFile.exists())
+            assertEquals(nothing, files.counted())
+        }
+    }
+}
+
+/** A run that was cancelled while the print file held the model of before some edits. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class PrintFileCancelledAfterEditsTest : PrintFileCase() {
+    @Test
+    fun afterACancelNoFileWithAnOlderModelIsTakenForTheFileOfTheProject() {
+        val repo = project(plates = 3)
+        fun copyOn(plate: Int) = repo.state.value.scene.objects[0].instances.first { it.plate == plate }.index
+        val third = app.getString(R.string.slicing_plate_progress, 3, 3)
+        repo.slice()
+        repo.await().assertInFile(0)
+        repo.selectPlate(1)
+        repo.await()
+        repo.moveInstance(0, copyOn(1), 4.0, 0.0)
+        repo.await().assertWaiting(repo, 0)
+        repo.told()
+
+        // The cancel comes while the third plate is about to be sliced: what is valid is written, with the model of now.
+        repo.sliceAll()
+        val sliced = repo.cancelAt { it.message.startsWith(third) }
+        assertEquals(listOf(true, true, false), sliced.scene.plates.map { it.sliced })
+        sliced.assertInFile(0, 1)
+        sliced.assertFileOfNow()
+        assertEquals(listOf(R.string.notice_cancelled), repo.told())
+
+        // The file waits again, and this time the cancel comes while the file is written. The file of before
+        // has the older model: it does not stay, and no result is shown that can be neither saved nor sent.
+        repo.selectPlate(2)
+        repo.await().assertInFile(0, 1)
+        repo.moveInstance(0, copyOn(2), 0.0, 4.0)
+        repo.await().assertWaiting(repo, 0, 1)
+        repo.sliceAll()
+        val stopped = repo.cancelAt { it.percent in 86..99 }
+        assertEquals(listOf(true, true, true), stopped.scene.plates.map { it.sliced })
+        assertEquals(emptySet<Int>(), stopped.slices.keys)
+        assertNull(stopped.slice)
+        assertFalse(printFile.exists())
+        assertFalse("nothing is left of the writing", File(output, "pending.gcode.3mf").exists())
+        assertEquals(listOf(R.string.notice_cancelled), repo.told())
+
+        // The engine has kept what it sliced: the next run only writes the file.
+        repo.sliceAll()
+        val all = repo.await()
+        all.assertInFile(0, 1, 2)
+        all.assertFileOfNow()
+        assertEquals(emptyList<Int>(), repo.told())
     }
 }
