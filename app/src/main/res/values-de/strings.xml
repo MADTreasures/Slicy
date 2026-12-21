@@ -119,7 +119,7 @@
     <string name="object_lay_flat">Ausrichten</string>
     <string name="object_rotate">%1$s +%2$d°</string>
     <string name="object_scale">Größe</string>
-    <string name="object_scale_info">Größe in Prozent des Originals. Ein Modell, das beim Öffnen aus Metern oder Zoll umgerechnet wurde, beginnt bei 100000 % oder 2540 %.</string>
+    <string name="object_scale_info">Größe in Prozent des Originals. Ein Modell, das beim Öffnen aus Metern oder Zoll umgerechnet wurde, beginnt bei 100000 Prozent oder 2540 Prozent.</string>
     <string name="object_filament">Filament</string>
     <string name="object_multicolor">mehrfarbiges Objekt</string>
 

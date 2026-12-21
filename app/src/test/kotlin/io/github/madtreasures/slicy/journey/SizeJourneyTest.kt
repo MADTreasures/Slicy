@@ -59,7 +59,7 @@ class SizeJourneyTest : Journey() {
         // the dialog takes the size that it opens with; why that number is so large waits behind its ⓘ
         openSize()
         assertEquals("100000", typed())
-        readInfo(text(R.string.object_scale), "100000 %")
+        readInfo(text(R.string.object_scale), "100000 Prozent")
         pressInDialog(R.string.action_ok)
         waitFor("the dialog to close", 15) { closed() && engine.busy == null }
         assertEquals(40.0, width(), 0.01)
