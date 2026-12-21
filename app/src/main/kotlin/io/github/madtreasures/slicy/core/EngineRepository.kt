@@ -454,6 +454,8 @@ class EngineRepository internal constructor(
             stepFailure()
         } else if (e is UnsupportedFileException) {
             notify(Notice.Failure(R.string.error_file_type, e.displayName))
+        } else if (e is ImportFailure) {
+            notify(Notice.Failure(R.string.error_file, app.getString(e.textRes), e.infoRes))
         } else if (e is OutOfMemoryError) {
             notify(Notice.Failure(R.string.error_memory, ""))
         } else if (e is IOException) {
@@ -485,7 +487,13 @@ class EngineRepository internal constructor(
     }
 
     private suspend fun openOne(uri: Uri) {
-        val imported = withContext(Dispatchers.IO) { ImportFiles.copyToCache(app, uri) }
+        val imported = withContext(Dispatchers.IO) {
+            ImportFiles.copyToCache(app, uri) { if (isCancelling()) throw EngineException(EngineException.CANCELED, "") }
+        }
+        if (isCancelling()) {
+            imported.clearCache()
+            throw EngineException(EngineException.CANCELED, "")
+        }
         if (imported.isStep) {
             // Never give raw STEP to the scene engine, including on hosts that could open it.
             mutableState.update { it.copy(pendingStep = imported) }
@@ -493,6 +501,8 @@ class EngineRepository internal constructor(
         }
         try {
             val info = SlicerEngine.run { openFile(imported.file) { percent, message -> progress(percent, message) } }
+            // The engine reads a file to its end. A cancel that came meanwhile counts from here on.
+            if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
             if (info.objects == 0) {
                 SlicerEngine.run { discardPending() }
                 throw EngineException(EngineException.FILE, app.getString(R.string.error_file_empty))
@@ -510,8 +520,11 @@ class EngineRepository internal constructor(
                 import(imported, ImportOptions())
             }
         } catch (e: Throwable) {
+            val cancelled = e is EngineException && e.code == EngineException.CANCELED
+            // What the engine has read of a file that was given up must not wait for a later import.
+            if (cancelled) withContext(NonCancellable) { runCatching { SlicerEngine.run { discardPending() } } }
             val printFile = withContext(NonCancellable + Dispatchers.IO) {
-                val sliced = e is EngineException && ImportFiles.isPrintFile(imported.file)
+                val sliced = e is EngineException && !cancelled && ImportFiles.isPrintFile(imported.file)
                 imported.delete()
                 sliced
             }
@@ -1139,15 +1152,22 @@ class EngineRepository internal constructor(
         releaseToolpaths()
     }
 
-    /** Stops slicing in the scene engine or a STEP conversion in its isolated process. */
+    /**
+     * Stops slicing in the scene engine or a STEP conversion in its isolated process. A file that is
+     * being opened is given up at the next block of its copy, or when the engine has read it.
+     */
     fun cancel() {
         val busy = mutableState.value.busy ?: return
-        if (busy.kind != BusyKind.SLICING && busy.kind != BusyKind.STEP) return
+        if (busy.kind != BusyKind.SLICING && busy.kind != BusyKind.STEP && busy.kind != BusyKind.OPENING) return
         mutableState.update { state ->
             val active = state.busy ?: return@update state
             if (active.kind == busy.kind) state.copy(busy = active.copy(cancelling = true)) else state
         }
-        if (busy.kind == BusyKind.STEP) stepClient?.cancel() else SlicerEngine.cancel()
+        when (busy.kind) {
+            BusyKind.STEP -> stepClient?.cancel()
+            BusyKind.SLICING -> SlicerEngine.cancel()
+            else -> {} // openOne() asks for it
+        }
     }
 
     /** Writes the print file to a place that the user picked. */

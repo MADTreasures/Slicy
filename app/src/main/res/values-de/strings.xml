@@ -52,6 +52,10 @@
     <string name="error_file_empty">Die Datei enthält kein druckbares Objekt.</string>
     <string name="error_file_sliced">Das ist eine fertige Druckdatei.</string>
     <string name="error_file_sliced_info">Diese Datei enthält nur die Bahnen für den Drucker. Um das Modell erneut zu slicen, öffne die ursprüngliche STL-, 3MF-, OBJ- oder STEP-Datei.</string>
+    <string name="error_file_too_large">Diese Datei ist größer als 4 GB.</string>
+    <string name="error_file_too_large_info">So große Modelldateien öffnet Slicy nicht. Speichere das Modell mit weniger Dreiecken oder als binäre STL- oder 3MF-Datei und öffne es erneut.</string>
+    <string name="error_file_storage">Zu wenig freier Speicherplatz.</string>
+    <string name="error_file_storage_info">Slicy kopiert eine Datei zum Lesen in den eigenen Speicher. Schaffe Platz auf deinem Telefon und öffne die Datei erneut.</string>
     <string name="error_memory">Nicht genug Arbeitsspeicher</string>
 
     <!-- start -->

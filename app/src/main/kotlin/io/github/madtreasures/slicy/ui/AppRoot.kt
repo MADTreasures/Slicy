@@ -506,10 +506,12 @@ fun EngineNotReady(state: EngineState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
+internal fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
     // Show Cancel immediately. Other tasks may be over before a dialog would be readable.
-    val cancellable = busy.kind == BusyKind.SLICING || busy.kind == BusyKind.STEP
-    var visible by remember(busy.kind) { mutableStateOf(cancellable) }
+    val lengthy = busy.kind == BusyKind.SLICING || busy.kind == BusyKind.STEP
+    // Most files are read before the dialog would be readable, but one can also be huge, or not a model at all.
+    val cancellable = lengthy || busy.kind == BusyKind.OPENING
+    var visible by remember(busy.kind) { mutableStateOf(lengthy) }
     LaunchedEffect(busy.kind) {
         if (!visible && busy.kind != BusyKind.WORKING) {
             delay(400)
