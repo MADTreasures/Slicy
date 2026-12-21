@@ -1,7 +1,6 @@
 package io.github.madtreasures.slicy.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -487,7 +490,7 @@ private fun FieldLabel(text: String, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalog, onDismiss: () -> Unit, onConfirm: (FilamentChoice) -> Unit) {
+internal fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalog, onDismiss: () -> Unit, onConfirm: (FilamentChoice) -> Unit) {
     var preset by remember { mutableStateOf(current.preset) }
     var color by remember { mutableStateOf(current.color.uppercase()) }
     var hex by remember { mutableStateOf(current.color.uppercase().removePrefix("#")) }
@@ -520,13 +523,16 @@ private fun FilamentDialog(number: Int, current: FilamentChoice, catalog: Catalo
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (candidate in FILAMENT_COLORS) {
+                    // a screen reader names each colour by its code, as the field below it, and says which one is
+                    // chosen. The dots keep their size and places: a touch beside one goes to the nearest.
                     Box(
                         Modifier
                             .clip(CircleShape)
-                            .clickable {
+                            .selectable(selected = candidate == color, role = Role.RadioButton) {
                                 color = candidate
                                 hex = candidate.removePrefix("#")
-                            },
+                            }
+                            .semantics { contentDescription = candidate },
                     ) {
                         ColorDot(Format.parseColor(candidate), size = 34.dp, selected = candidate == color)
                     }

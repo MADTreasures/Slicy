@@ -1,6 +1,11 @@
 package io.github.madtreasures.slicy.journey
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import io.github.madtreasures.slicy.R
@@ -118,6 +123,15 @@ class LossObjectJourneyTest : PaintJourney() {
         selectCube()
         press("+")
         waitFor("a second copy", 60) { engine.busy == null && engine.scene.objects.single().instances.size == 2 }
+        // the number between − and + is a button too: a screen reader says what a tap on it does
+        val number = rule.onAllNodes(hasText("2") and hasClickAction()).fetchSemanticsNodes()
+        assertTrue(
+            "the number of copies as a button",
+            number.any { node ->
+                node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                    node.config.getOrNull(SemanticsActions.OnClick)?.label == text(R.string.object_copies_type)
+            },
+        )
         press(R.string.action_delete)
         waitFor("the question before two copies go", 15) { exists(question(title)) }
         assertShown(engine.scene.objects.single().name + " · " + text(R.string.object_remove_copies, 2))

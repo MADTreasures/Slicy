@@ -118,6 +118,7 @@
     <string name="object_outside_info">This object does not lie completely on the build plate, or it is outside the area that its nozzle reaches.</string>
     <string name="object_copies">Number</string>
     <string name="object_copies_info">The copies are placed next to each other automatically.</string>
+    <string name="object_copies_type">Type the number</string>
     <string name="object_lay_flat">Auto-orient</string>
     <string name="object_rotate">%1$s +%2$d°</string>
     <string name="object_scale">Size</string>

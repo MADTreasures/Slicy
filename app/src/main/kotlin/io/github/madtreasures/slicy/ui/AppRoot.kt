@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -723,6 +724,8 @@ private fun ImportDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .selectable(selected = plate == index, role = Role.RadioButton, onClick = { plate = index })
+                                // large enough to be hit with a finger, as a CheckRow
+                                .heightIn(min = 48.dp)
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

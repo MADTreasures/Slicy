@@ -623,7 +623,8 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
                 modifier = Modifier
                     .widthIn(min = 56.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = enabled) { askCopies = true }
+                    // a screen reader says what a tap on the number does
+                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = stringResource(R.string.object_copies_type)) { askCopies = true }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = TABULAR_NUMBERS),
                 color = SlicyColors.Text,
