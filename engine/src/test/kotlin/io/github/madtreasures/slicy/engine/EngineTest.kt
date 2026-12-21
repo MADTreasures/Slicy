@@ -444,6 +444,37 @@ class EngineTest {
         }
     }
 
+    /**
+     * What the engine says itself comes in the language of the app, like what the slicer says: the app shows it below
+     * a title of its own. These sentences were English in every language.
+     */
+    @Test
+    fun theEnginesOwnMessagesComeInTheSelectedLanguage() {
+        fun message(block: EngineSession.() -> Unit): String {
+            try {
+                engine { block() }
+            } catch (e: EngineException) {
+                return e.message!!
+            }
+            throw AssertionError("expected an error")
+        }
+        val out = File(work, "out/none.gcode.3mf")
+        assertEquals("Die Druckplatte ist leer.", message { slice(out) })
+        assertEquals("Ungültiger Wert „abc“ für die Einstellung wall_loops", message { setSetting(EngineSession.SCOPE_PROCESS, "wall_loops", "abc") })
+        assertEquals("Die letzte Platte kann nicht entfernt werden.", message { removePlate(0) })
+        assertEquals("Es wurde noch keine Platte gesliced.", message { exportPlates(out) })
+        assertEquals("Platte 1: nicht gesliced.", message { exportPlates(out, plates = listOf(0)) })
+        val full = message { repeat(EngineSession.MAX_PLATES) { addPlate() } }
+        assertEquals("Ein Projekt kann höchstens ${EngineSession.MAX_PLATES} Platten haben.", full)
+        // English is as it was
+        engine { setLanguage("en") }
+        assertEquals("The plate is empty.", message { slice(out) })
+        assertEquals("Invalid value \"abc\" for setting wall_loops", message { setSetting(EngineSession.SCOPE_PROCESS, "wall_loops", "abc") })
+        assertEquals("No plate has been sliced.", message { exportPlates(out) })
+        assertEquals("Plate 1: not sliced.", message { exportPlates(out, plates = listOf(0)) })
+        assertEquals("A project can have at most ${EngineSession.MAX_PLATES} plates.", message { addPlate() })
+    }
+
     @Test
     fun slicingCanBeCancelled() {
         val calls = AtomicInteger()

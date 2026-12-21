@@ -1,5 +1,6 @@
 // Engine: the plates of the project (which copy lies on which plate, adding, removing and filling plates).
 #include "engine_impl.hpp"
+#include "translations.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,7 @@ json tower_json(const BedInfo &b, const WipeTowerBox &tower)
 void require_room_for_plate(int plate_count)
 {
     if (plate_count >= MAX_PLATES)
-        throw Error((boost::format("A project can have at most %1% plates.") % MAX_PLATES).str(), "too_many_plates");
+        throw Error((boost::format(translate("A project can have at most %1% plates.")) % MAX_PLATES).str(), "too_many_plates");
 }
 
 // Puts copies beside the plate, where they are visibly not part of the print (as arrange_instances() does with what
@@ -376,7 +377,7 @@ void Engine::remove_plate(int plate)
     p->refuse_while_painting();
     p->require_plate(plate);
     if (p->plate_count() <= 1)
-        throw Error("The last plate cannot be removed.", "last_plate");
+        throw Error(translate("The last plate cannot be removed."), "last_plate");
     Model &model = p->model;
     for (size_t o = model.objects.size(); o-- > 0;) {
         ModelObject *obj = model.objects[o];

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "libslic3r/I18N.hpp"
@@ -80,6 +81,21 @@ std::shared_ptr<Catalog> parse_mo(std::vector<char> &&bytes)
     return cat;
 }
 
+// The engine's own messages, which Bambu Studio's catalogue does not have. They are few, and the app that shows
+// them has German and English: the German ones are added to the German catalogue.
+const std::pair<const char *, const char *> kOwnGerman[] = {
+    {"Plate %d", "Platte %d"},
+    {"The plate is empty.", "Die Druckplatte ist leer."},
+    {"Out of memory", "Nicht genug Arbeitsspeicher"},
+    {"The print file could not be written", "Die Druckdatei konnte nicht geschrieben werden"},
+    {"not sliced.", "nicht gesliced."},
+    {"The G-code of the slice is gone.", "Der G-Code ist nicht mehr vorhanden."},
+    {"No plate has been sliced.", "Es wurde noch keine Platte gesliced."},
+    {"A project can have at most %1% plates.", "Ein Projekt kann höchstens %1% Platten haben."},
+    {"The last plate cannot be removed.", "Die letzte Platte kann nicht entfernt werden."},
+    {"Invalid value \"%1%\" for setting %2%", "Ungültiger Wert „%1%“ für die Einstellung %2%"},
+};
+
 std::string translate_cstr(const char *message)
 {
     if (message == nullptr)
@@ -105,12 +121,20 @@ bool load_translations(const std::string &resources_dir, const std::string &lang
             cat = parse_mo(std::move(bytes));
         }
     }
+    const bool found = cat != nullptr;
+    if (language == "de") {
+        if (!cat)
+            cat = std::make_shared<Catalog>();
+        // (emplace keeps an entry that is there: Bambu Studio's wording wins where it has one)
+        for (const auto &[english, german] : kOwnGerman)
+            cat->messages.emplace(english, german);
+    }
     {
         std::lock_guard<std::mutex> lock(s_mutex);
         s_catalog = cat;
     }
     Slic3r::I18N::set_translate_callback(&translate_cstr);
-    return cat != nullptr;
+    return found;
 }
 
 std::string translate(const std::string &message) { return translate_cstr(message.c_str()); }

@@ -493,7 +493,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
     }
     d.plates[size_t(plate)].slice.reset();
     if (d.instances_on(plate).empty())
-        throw Error("The plate is empty.", "empty_plate");
+        throw Error(translate("The plate is empty."), "empty_plate");
 
     d.clamp_object_filaments();
     d.update_volume_state();
@@ -533,7 +533,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
         if (!outside.empty())
             throw Error(translate("An object is layed over the boundary of plate.") + " (" + outside + ")", "outside_plate");
         if (printable == 0)
-            throw Error("The plate is empty.", "empty_plate");
+            throw Error(translate("The plate is empty."), "empty_plate");
         d.check_filament_nozzles(plate);
     } catch (const Error &e) {
         failed(e);
@@ -642,7 +642,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
             print.set_BBL_Printer(d.bundle->printers.get_edited_preset().is_bbl_vendor_preset(d.bundle.get()));
 
             if (print.empty())
-                throw Error("The plate is empty.", "empty_plate");
+                throw Error(translate("The plate is empty."), "empty_plate");
 
             std::vector<StringObjectException>     validation_warnings;
             Polygons                               collision_polygons;
@@ -663,7 +663,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
         } catch (const CanceledException &) {
             throw Error("Slicing was canceled.", "canceled");
         } catch (const std::bad_alloc &) {
-            throw Error("Out of memory", "memory");
+            throw Error(translate("Out of memory"), "memory");
         } catch (const std::exception &e) {
             if (print.canceled() || d.cancel_requested.load())
                 throw Error("Slicing was canceled.", "canceled");
@@ -772,7 +772,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
         } catch (const Error &) {
             throw;
         } catch (const std::exception &e) {
-            throw Error(std::string("Writing the print file failed: ") + e.what(), "export");
+            throw Error(translate("The print file could not be written") + ": " + e.what(), "export");
         }
         boost::system::error_code ec;
         const auto                size = fs::file_size(output_path, ec);
@@ -803,7 +803,7 @@ std::string Engine::slice_all(const ProgressFn &progress)
         if (!d.instances_on(i).empty())
             todo.push_back(i);
     if (todo.empty())
-        throw Error("The plate is empty.", "empty_plate");
+        throw Error(translate("The plate is empty."), "empty_plate");
 
     const int n       = int(todo.size());
     json      entries = json::array();

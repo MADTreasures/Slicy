@@ -11,7 +11,8 @@ namespace slicy {
 // catalogue again. Returns false if no catalogue exists for the language (English is used then).
 bool load_translations(const std::string &resources_dir, const std::string &language);
 
-// Translates a single message with the active catalogue.
+// Translates a single message with the active catalogue. Besides Bambu Studio's messages the German catalogue has the
+// engine's own that a user gets to read (see translations.cpp): an own message is passed through here where it is made.
 std::string translate(const std::string &message);
 
 } // namespace slicy

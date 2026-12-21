@@ -1531,7 +1531,7 @@ std::string Engine::import_pending(const std::string &options_json)
     const bool as_plates       = keep_plates && plate <= 0 && file_plates > 0 && has_grid;
     const int  first_plate     = as_plates ? (scene_was_empty ? 0 : p->plate_count()) : p->current_plate;
     if (as_plates && first_plate + file_plates > MAX_PLATES)
-        throw Error((boost::format("A project can have at most %1% plates.") % MAX_PLATES).str(), "too_many_plates");
+        throw Error((boost::format(translate("A project can have at most %1% plates.")) % MAX_PLATES).str(), "too_many_plates");
 
     std::unique_ptr<PendingImport> imp = std::move(p->pending);
     const int                      plate_count = int(imp->plates.size());

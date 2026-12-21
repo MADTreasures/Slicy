@@ -130,10 +130,10 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
     for (const auto &[plate, slice] : slices) {
         require_plate(plate);
         if (!slice || !slice->sliced() || !slice->record)
-            throw Error(plate_text(translate("Plate %d") , plate + 1) + ": not sliced.", "not_sliced");
+            throw Error(plate_text(translate("Plate %d") , plate + 1) + ": " + translate("not sliced."), "not_sliced");
         boost::system::error_code ec;
         if (!fs::exists(slice->gcode_path, ec))
-            throw Error(plate_text(translate("Plate %d"), plate + 1) + ": the G-code of the slice is gone.", "export");
+            throw Error(plate_text(translate("Plate %d"), plate + 1) + ": " + translate("The G-code of the slice is gone."), "export");
     }
 
     // --- configuration that is stored in the file ---
@@ -328,21 +328,21 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
         stored = store_bbs_3mf(params);
     } catch (const std::exception &e) {
         fs::remove(tmp_path, ec);
-        throw Error(std::string("Writing the print file failed: ") + e.what(), "export");
+        throw Error(translate("The print file could not be written") + ": " + e.what(), "export");
     }
     // (the plate list belongs to `list`, which releases it)
     params.plate_data_list.clear();
     if (!stored) {
         fs::remove(tmp_path, ec);
         check_canceled();
-        throw Error("Writing the print file failed.", "export");
+        throw Error(translate("The print file could not be written") + ".", "export");
     }
     boost::system::error_code rename_ec;
     fs::rename(tmp_path, output_path, rename_ec);
     if (rename_ec) {
         // (the reason is that of the rename, not that of removing what is left)
         fs::remove(tmp_path, ec);
-        throw Error("Writing the print file failed: " + rename_ec.message(), "export");
+        throw Error(translate("The print file could not be written") + ": " + rename_ec.message(), "export");
     }
     if (progress)
         progress(100, stage);
@@ -387,7 +387,7 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
             if (slice && !slice->error_code.empty())
                 throw Error(plate_message(plate, slice->error_message), slice->error_code);
             if (!slice || !slice->sliced())
-                throw Error(plate_text(translate("Plate %d"), plate + 1) + ": not sliced.", "not_sliced");
+                throw Error(plate_text(translate("Plate %d"), plate + 1) + ": " + translate("not sliced."), "not_sliced");
             if (!slice->printable()) {
                 std::string why;
                 if (const auto errors = slice->summary.find("errors"); errors != slice->summary.end() && errors->is_array() && !errors->empty())
@@ -404,7 +404,7 @@ std::string Engine::export_plates(const std::string &output_path, const std::str
                 slices[plate] = slice;
             }
         if (plates.empty())
-            throw Error("No plate has been sliced.", "not_sliced");
+            throw Error(translate("No plate has been sliced."), "not_sliced");
     }
     const bool with_model = options.value("with_model", false);
 

@@ -414,7 +414,11 @@ class EngineRepository internal constructor(
                 EngineException.MEMORY -> R.string.error_memory
                 else -> R.string.error_generic
             }
-            notify(Notice.Failure(title, describe(e)))
+            // For an empty plate and for memory the engine's sentence says what the title says, and so does a text
+            // that is the title itself (a print file that could not be written, without a reason).
+            val text = describe(e)
+            val repeats = e.code == EngineException.EMPTY_PLATE || e.code == EngineException.MEMORY || text.removeSuffix(".") == app.getString(title)
+            notify(Notice.Failure(title, if (repeats) "" else text))
         } else if (e is PrintFileException) {
             notify(Notice.Failure(R.string.error_file, app.getString(R.string.error_file_sliced), R.string.error_file_sliced_info))
         } else if (e is InvalidStepFileException) {

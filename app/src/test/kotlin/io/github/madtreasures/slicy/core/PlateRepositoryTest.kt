@@ -4,13 +4,17 @@ import android.app.Application
 import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.engine.SlicerEngine
 import io.github.madtreasures.slicy.journey.TestModels
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -148,5 +152,23 @@ class PlateRepositoryTest {
         last.assertPlates(0)
         assertEquals(0, last.scene.currentPlate)
         assertEquals(10f, last.slice!!.layerHeights!!.last(), 0.001f)
+    }
+
+    /** The title says all there is to say about an empty plate; the engine's sentence below it was English only. */
+    @Test
+    fun anEmptyPlateIsReportedByItsTitleAlone() {
+        assumeTrue("needs -PslicyHostLib", !System.getProperty("slicy.hostLib").isNullOrBlank())
+        val app: Application = ApplicationProvider.getApplicationContext()
+        val repo = EngineRepository(app, Prefs(app))
+        repo.start()
+        repo.await()
+        // (the engine outlives a test: whatever an earlier one left on the plate goes)
+        repo.clearPlate()
+        repo.await()
+        repo.slice()
+        repo.await()
+        val failure = runBlocking { withTimeout(5_000) { repo.notices.first { it is Notice.Failure } } } as Notice.Failure
+        assertEquals(R.string.error_empty_plate, failure.titleRes)
+        assertEquals("", failure.detail)
     }
 }

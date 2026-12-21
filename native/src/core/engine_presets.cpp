@@ -139,7 +139,7 @@ std::unique_ptr<ConfigOption> parse_single(const ConfigOption &like, const std::
         ok = false;
     }
     if (!ok)
-        throw Error("Invalid value \"" + value + "\" for setting " + key);
+        throw Error((boost::format(translate("Invalid value \"%1%\" for setting %2%")) % value % key).str());
     if (!tmp->is_scalar() && static_cast<const ConfigOptionVectorBase *>(tmp.get())->size() != 1)
         throw Error("Setting " + key + " expects a single value");
     return tmp;
