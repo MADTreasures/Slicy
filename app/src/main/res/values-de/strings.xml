@@ -121,6 +121,7 @@
     <string name="preview_no_paths">Zu wenig Speicher für die Vorschau</string>
     <string name="preview_no_paths_info">Die Druckdatei ist trotzdem vollständig.</string>
     <string name="preview_filament_changes">Filamentwechsel: %1$d</string>
+    <string name="preview_pauses">Pausen: %1$d</string>
     <string name="preview_color_by_filament">Filamentfarben</string>
 
     <!-- settings -->

@@ -834,6 +834,13 @@ internal fun PreviewPanel(
                     color = SlicyColors.TextSecondary,
                 )
             }
+            if (result.pauses > 0) {
+                Text(
+                    stringResource(R.string.preview_pauses, result.pauses),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlicyColors.TextSecondary,
+                )
+            }
 
             if (paths != null) {
                 Spacer(Modifier.height(4.dp))

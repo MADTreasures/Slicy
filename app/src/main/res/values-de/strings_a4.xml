@@ -2,6 +2,8 @@
     <string name="import_one_plate">Alles auf eine Platte</string>
     <string name="import_plate_settings_warning">Plattenoptionen entfallen.</string>
     <string name="import_plate_settings_info">Slicy verwendet ein Druckprofil für das ganze Projekt. Diese Einstellungen aus der Datei gelten nur für einzelne Platten. Prüfe sie vor dem Slicen.</string>
+    <string name="import_layer_changes_warning">Aktionen an einer Schicht entfallen: %1$d</string>
+    <string name="import_layer_changes_info">Dieses Projekt sieht an bestimmten Schichten Pausen, Filamentwechsel oder G-Code vor. Pausen und Filamentwechsel werden übernommen, wenn die Platten erhalten bleiben oder eine einzelne Platte auf eine leere Platte kommt. Sie entfallen, wenn mehrere Platten auf eine Platte kommen oder dort schon Objekte liegen, weil sie dann nicht mehr zum Druck passen. G-Code, den das Projekt an einer Schicht einfügt, wird nie übernommen.</string>
 
     <string name="plate_add">Platte hinzufügen</string>
     <string name="plate_menu">Plattenaktionen</string>

@@ -55,6 +55,21 @@ object TestProjects {
         val options: Map<String, String> = emptyMap(),
     )
 
+    /**
+     * What a project plans at a layer of a plate, as Bambu Studio's layer slider stores it in
+     * Metadata/custom_gcode_per_layer.xml: at the layer whose top is at [z] mm a pause ([PAUSE]), a change to
+     * [filament] (1-based, [FILAMENT_CHANGE]) or the G-code [text] ([GCODE]); [COLOR_CHANGE] is what other slicers
+     * write for a change of the filament by hand.
+     */
+    data class LayerChange(val z: Double, val type: Int, val filament: Int = 1, val text: String = "") {
+        companion object {
+            const val COLOR_CHANGE = 0
+            const val PAUSE = 1
+            const val FILAMENT_CHANGE = 2
+            const val GCODE = 4
+        }
+    }
+
     /** A filament of a project file. */
     data class Filament(val preset: String, val type: String, val color: String, val extruder: Int = 1)
 
@@ -151,6 +166,9 @@ object TestProjects {
      * A project made for [printer] with the plates [plateNames] (in Bambu Studio's grid, see [threePlates]) and [cubes]
      * on them. [settings] are process settings that the author changed; [towers] are the places of the prime tower of
      * the plates (lower left corner on the plate), as Bambu Studio keeps them (none: the file does not say).
+     * [layerChanges] is what the plates (1-based) plan at their layers, [layerChangeMode] what Bambu Studio notes with
+     * it: "SingleExtruder" for a project with one filament, "MultiAsSingle" where the objects of the plate print with
+     * one filament of several (only then it changes the filament at a layer), "MultiExtruder" otherwise.
      */
     fun project(
         target: File,
@@ -160,6 +178,8 @@ object TestProjects {
         plateNames: List<String> = listOf(""),
         settings: Map<String, String> = emptyMap(),
         towers: List<Pair<Double, Double>> = emptyList(),
+        layerChanges: Map<Int, List<LayerChange>> = emptyMap(),
+        layerChangeMode: String = "MultiAsSingle",
     ) {
         fun list(values: List<String>) = values.joinToString(", ", "[", "]") { "\"$it\"" }
         val w = printer.width.toInt()
@@ -188,6 +208,18 @@ object TestProjects {
 $changed$placed    "different_settings_to_system": ["${settings.keys.joinToString(";")}", "", "", ""]
 }
 """,
+            layerChanges = layerChanges.entries.joinToString("") { (plate, changes) ->
+                val layers = changes.joinToString("") {
+                    val gcode = when (it.type) {
+                        LayerChange.PAUSE -> "M400 U1"
+                        LayerChange.FILAMENT_CHANGE -> "tool_change"
+                        else -> it.text
+                    }
+                    val extra = if (it.type == LayerChange.GCODE || it.type == LayerChange.COLOR_CHANGE) it.text else ""
+                    "<layer top_z=\"${it.z}\" type=\"${it.type}\" extruder=\"${it.filament}\" color=\"\" extra=\"$extra\" gcode=\"$gcode\"/>\n"
+                }
+                "<plate>\n<plate_info id=\"$plate\"/>\n$layers<mode value=\"$layerChangeMode\"/>\n</plate>\n"
+            },
         )
     }
 
@@ -197,6 +229,7 @@ $changed$placed    "different_settings_to_system": ["${settings.keys.joinToStrin
         plateNames: List<String>,
         projectSettings: String,
         plateSettings: List<Map<String, String>> = emptyList(),
+        layerChanges: String = "",
     ) {
         val objects = StringBuilder()
         val build = StringBuilder()
@@ -362,6 +395,11 @@ $build </build>
             entry("Metadata/project_settings.config", projectSettings)
             if (ranges.isNotEmpty())
                 entry("Metadata/layer_config_ranges.xml", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n$ranges</objects>\n")
+            if (layerChanges.isNotEmpty())
+                entry(
+                    "Metadata/custom_gcode_per_layer.xml",
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<custom_gcodes_per_layer>\n$layerChanges</custom_gcodes_per_layer>\n",
+                )
         }
     }
 

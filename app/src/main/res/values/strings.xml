@@ -124,6 +124,7 @@
     <string name="preview_no_paths">Not enough memory for preview</string>
     <string name="preview_no_paths_info">The print file is complete nevertheless.</string>
     <string name="preview_filament_changes">Filament changes: %1$d</string>
+    <string name="preview_pauses">Pauses: %1$d</string>
     <string name="preview_color_by_filament">Filament colours</string>
 
     <!-- settings -->

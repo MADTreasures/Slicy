@@ -227,12 +227,17 @@ public:
     // --- scene ---------------------------------------------------------------------------
     // Reads STL / 3MF / OBJ or a converted .slicystep file and keeps it as the pending import.
     // Direct .step / .stp is for trusted host test fixtures only. Returns a description:
-    // {"project": bool, "objects": 5, "plates": [{"index": 1, "name": "", "objects": 3, "settings": [...]}],
+    // {"project": bool, "objects": 5, "plates": [{"index": 1, "name": "", "objects": 3, "settings": [...],
+    //  "layer_changes": 2, "layer_skipped": 0}], "keeps_plates": bool,
     //  "filaments": [{"color": "#RRGGBB", "type": "PLA", "preset": "..."}],
     //  "settings": [{"key": "...", "label": "...", "value": "..."}], "unit_hint": "" | "m" | "in"}
     // The plates of a project count from 1. Their "settings" are the settings that the plate of the file has for
     // itself (bed type, print sequence, ...), in the form of "settings": the engine has them for the whole project
-    // only and does not take them over.
+    // only and does not take them over. "layer_changes" counts the pauses and changes of the filament that the file
+    // plans at layers of the plate (Bambu Studio's layer slider); import_pending() says when they go along.
+    // "layer_skipped" counts what it never takes over of that kind: G-code that the file inserts at a layer (like
+    // every G-code text of a project file) and changes without a usable filament. "keeps_plates" says whether
+    // "keep_plates" can keep the plates of the file (it knows their size).
     std::string open_file(const std::string &path, const ProgressFn &progress = nullptr);
     // Adds the pending import to the current plate and returns the scene. Options (JSON object, all optional):
     //   "plate":         0 = all objects, n > 0 = only the objects of that plate of a multi plate project
@@ -251,6 +256,13 @@ public:
     // (wipe_tower_x / wipe_tower_y of the file); otherwise, and without "keep_plates", the tower stands where the
     // printer puts it. A file without plates of its own (plain geometry, a 3MF of another program) goes onto the
     // current plate as without the option.
+    // The pauses and filament changes at layers of a plate of the file ("layer_changes" of open_file()) go along
+    // where it is clear what they belong to: with "keep_plates" each plate keeps its own; otherwise those of the
+    // only plate that is imported (the only one of the file, or the one named by "plate") go to the current plate if
+    // that is empty. They are left out when several plates go onto one plate or the plate holds objects already.
+    // The filaments that the changes name are filaments of the import like those of its objects. A plate keeps them
+    // while it has copies; slice() applies them as the slicer does (a change of the filament only where the copies
+    // of the plate print with one filament of several), and the print file lists them.
     std::string import_pending(const std::string &options_json = "{}");
     void        discard_pending();
     // open_file() + import_pending()
@@ -346,7 +358,8 @@ public:
     // --- slicing -------------------------------------------------------------------------
     // Slices the current plate and writes a printer-ready .gcode.3mf to output_path: the plate is plate 1 of that
     // file (Metadata/plate_1.gcode), whichever plate of the project it is. An empty output_path writes no file.
-    // Returns a JSON summary (time, filament usage, warnings, errors ...). "printable" is false
+    // Returns a JSON summary (time, filament usage, warnings, errors ...; "pauses": pauses at a layer that the
+    // G-code holds, "filament_changes": changes of the filament). "printable" is false
     // if the result must not be sent to the printer ("errors" says why). "warning_details" holds the
     // warnings again as {"text", "key", "code"} with the slicer's key and the error code of the print
     // file where there is one. "nozzle_grouping" (null where the slicer makes none) is what Bambu Studio asks a

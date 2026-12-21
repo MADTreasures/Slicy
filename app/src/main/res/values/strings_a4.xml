@@ -2,6 +2,8 @@
     <string name="import_one_plate">Combine on one plate</string>
     <string name="import_plate_settings_warning">Plate overrides skipped.</string>
     <string name="import_plate_settings_info">Slicy uses one print profile for the entire project. These settings from the file only apply to individual plates. Check them before slicing.</string>
+    <string name="import_layer_changes_warning">Actions at a layer skipped: %1$d</string>
+    <string name="import_layer_changes_info">This project plans pauses, filament changes or G-code at certain layers. Pauses and filament changes are taken over when the plates are kept, or when a single plate goes onto an empty plate. They are left out when several plates are combined on one plate or the plate already holds objects, because they would no longer fit the print. G-code that the project inserts at a layer is never taken over.</string>
 
     <!-- Build plates in Files -->
     <string name="plate_add">Add plate</string>

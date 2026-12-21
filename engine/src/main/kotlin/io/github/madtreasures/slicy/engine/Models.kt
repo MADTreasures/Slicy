@@ -639,8 +639,19 @@ class PlateThumbnail(val width: Int, val height: Int, val rgba: ByteArray)
  * A plate of a project file (plates of a file count from 1).
  * @param settings what the plate has set for itself (bed type, print sequence ...). The engine has these settings for
  * the whole project only and does not take them over.
+ * @param layerChanges pauses and changes of the filament that the file plans at layers of the plate (Bambu Studio's
+ * layer slider). [ImportInfo.lostLayerChanges] says when the import takes them over.
+ * @param layerSkipped what the import never takes over of that kind: G-code that the file inserts at a layer, and
+ * changes without a usable filament
  */
-data class ImportPlate(val index: Int, val name: String, val objects: Int, val settings: List<ImportSetting> = emptyList())
+data class ImportPlate(
+    val index: Int,
+    val name: String,
+    val objects: Int,
+    val settings: List<ImportSetting> = emptyList(),
+    val layerChanges: Int = 0,
+    val layerSkipped: Int = 0,
+)
 
 data class ImportFilament(val color: String, val type: String, val preset: String)
 
@@ -675,7 +686,26 @@ data class ImportInfo(
     val printer: String,
     val process: String,
     val layerHeight: Double?,
+    /** [ImportOptions.keepPlates] can keep the plates of the file (it says how large they are) */
+    val keepsPlates: Boolean = false,
 ) {
+    /** The file plans something at layers of its plates: pauses, changes of the filament or G-code. */
+    val hasLayerChanges: Boolean get() = plates.any { it.layerChanges > 0 || it.layerSkipped > 0 }
+
+    /**
+     * How many of the pauses, filament changes and G-codes that the file plans at layers the import with [options]
+     * leaves out. Pauses and filament changes go along where it is clear what they belong to: each plate keeps its
+     * own when the plates are kept, and those of the only plate of the import go to the current plate if that is
+     * empty ([targetEmpty]). They are left out when several plates go onto one plate or the plate holds objects
+     * already. G-code at a layer is never taken over. (The engine decides; this says the same beforehand.)
+     */
+    fun lostLayerChanges(options: ImportOptions, targetEmpty: Boolean): Int {
+        val asPlates = options.keepPlates && options.plate <= 0 && keepsPlates
+        val imported = if (options.plate > 0 && plates.size > 1) plates.filter { it.index == options.plate } else plates
+        val kept = asPlates || (targetEmpty && (plates.size <= 1 || options.plate > 0))
+        return imported.sumOf { it.layerSkipped + if (kept) 0 else it.layerChanges }
+    }
+
     companion object {
         fun parse(text: String): ImportInfo {
             val o = parseObject(text)
@@ -684,13 +714,19 @@ data class ImportInfo(
                 name = o.str("name"),
                 objects = o.int("objects"),
                 triangles = o.long("triangles"),
-                plates = o.objects("plates").map { ImportPlate(it.int("index"), it.str("name"), it.int("objects"), parseSettings(it.objects("settings"))) },
+                plates = o.objects("plates").map {
+                    ImportPlate(
+                        it.int("index"), it.str("name"), it.int("objects"), parseSettings(it.objects("settings")),
+                        layerChanges = it.int("layer_changes"), layerSkipped = it.int("layer_skipped"),
+                    )
+                },
                 filaments = o.objects("filaments").map { ImportFilament(it.str("color", "#FFFFFF"), it.str("type"), it.str("preset")) },
                 settings = parseSettings(o.objects("settings")),
                 unitHint = o.str("unit_hint"),
                 printer = o.str("printer"),
                 process = o.str("process"),
                 layerHeight = o.doubleOrNull("layer_height"),
+                keepsPlates = o.bool("keeps_plates"),
             )
         }
 
@@ -778,6 +814,8 @@ data class SliceResult(
     val warningDetails: List<SliceWarning> = warnings.map { SliceWarning(it) },
     /** how the slice spreads the filaments over the hotends; null where the slicer makes no such grouping */
     val nozzleGrouping: NozzleGrouping? = null,
+    /** pauses at a layer that the G-code holds (planned in the project that was imported) */
+    val pauses: Int = 0,
 ) {
     fun roleName(id: Int): String = roles.firstOrNull { it.id == id }?.name ?: ""
 
@@ -829,6 +867,7 @@ data class SliceResult(
                     .map { SliceWarning(it.str("text"), it.str("key"), it.str("code")) }
                     .ifEmpty { o.strings("warnings").map { SliceWarning(it) } },
                 nozzleGrouping = o.obj("nozzle_grouping")?.let(NozzleGrouping::parse),
+                pauses = o.int("pauses"),
             )
         }
     }

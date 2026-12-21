@@ -169,6 +169,10 @@ class EngineSession internal constructor() {
      * [MAX_PLATES]). The first of them becomes the current plate. On a plate of the same size as in the file every
      * plate keeps the place of its prime tower. A file without plates of its own (plain geometry, a 3MF of another
      * program) goes onto the current plate as without the option.
+     *
+     * Pauses and filament changes that the file plans at layers of a plate go along where it is clear what they belong
+     * to, G-code at a layer never: [ImportInfo.lostLayerChanges] says what an import leaves out. A plate keeps them
+     * while it has copies; [slice] applies them as the slicer does ([SliceResult.pauses], [SliceResult.filamentChanges]).
      */
     fun importPending(options: ImportOptions = ImportOptions()): Scene = Scene.parse(NativeEngine.nativeImportPending(options.toJson()))
 

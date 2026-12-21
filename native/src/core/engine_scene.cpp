@@ -281,6 +281,50 @@ int max_filament_of(const ModelObject &object)
     return out;
 }
 
+// What a project plans at the layers of a plate (Metadata/custom_gcode_per_layer.xml), as far as the engine takes it
+// over: pauses and changes of the filament. G-code that the file inserts at a layer stays out, like every other
+// G-code text of a project file (the printer's G-codes come from its own profile), and so does a change that names
+// no filament or one beyond those a project can have (the slicer would index its tables with it). A colour change
+// (written by other slicers; this one makes nothing of it but a mark and its text) goes along without a text.
+// `changes` counts the pauses and filament changes that are kept, `skipped` what is left out.
+CustomGCode::Info kept_layer_changes(const CustomGCode::Info &planned, int &changes, int &skipped)
+{
+    CustomGCode::Info kept;
+    kept.mode = planned.mode;
+    const int max_filaments = int(EnforcerBlockerType::ExtruderMax);
+    for (const CustomGCode::Item &item : planned.gcodes) {
+        const bool filament_ok = item.extruder >= 1 && item.extruder <= max_filaments;
+        if (!std::isfinite(item.print_z)) {
+            ++skipped;
+        } else if (item.type == CustomGCode::PausePrint || (item.type == CustomGCode::ToolChange && filament_ok)) {
+            kept.gcodes.push_back(item);
+            ++changes;
+        } else if (item.type == CustomGCode::ColorChange && item.extra.empty()) {
+            if (filament_ok)
+                kept.gcodes.push_back(item);
+        } else {
+            ++skipped;
+        }
+    }
+    // (the slicer expects them in the order of their heights, as Bambu Studio writes them)
+    std::stable_sort(kept.gcodes.begin(), kept.gcodes.end(),
+                     [](const CustomGCode::Item &a, const CustomGCode::Item &b) { return a.print_z < b.print_z; });
+    return kept;
+}
+
+// The plates of a project file can become plates of the scene if the file says how large they are (see
+// Engine::import_pending()).
+bool has_plate_layout(const PendingImport &imp)
+{
+    if (!imp.is_project || imp.plates.empty())
+        return false;
+    const auto *area = imp.config.option<ConfigOptionPoints>("printable_area");
+    if (area == nullptr || area->values.size() < 3)
+        return false;
+    const Vec2d size = BoundingBoxf(area->values).size();
+    return size.x() > 1. && size.y() > 1.;
+}
+
 // The filaments (1-based) that height ranges of an object have for themselves: in its range they print the parts of
 // the object. Bambu Studio counts them among the filaments of a plate.
 std::vector<int> range_filaments(const ModelObject &object)
@@ -437,8 +481,31 @@ ModelObject *Engine::Impl::object_at(int index) const
 
 std::set<int> Engine::Impl::used_filaments(int plate) const
 {
-    const std::vector<ModelInstance *> copies = instances_on(plate_or_current(plate));
-    return used_filaments_of(std::vector<const ModelInstance *>(copies.begin(), copies.end()));
+    if (plate == ALL_PLATES) {
+        // (what is planned at the layers of a plate counts with its own copies)
+        std::set<int> used;
+        for (int i = 0; i < plate_count(); ++i) {
+            const std::set<int> own = used_filaments(i);
+            used.insert(own.begin(), own.end());
+        }
+        return used;
+    }
+    plate = plate_or_current(plate);
+    const std::vector<ModelInstance *> copies = instances_on(plate);
+    std::set<int>                      used   = used_filaments_of(std::vector<const ModelInstance *>(copies.begin(), copies.end()));
+    add_layer_change_filaments(plate, used);
+    return used;
+}
+
+void Engine::Impl::add_layer_change_filaments(int plate, std::set<int> &used) const
+{
+    const auto it = model.plates_custom_gcodes.find(plate);
+    const int  n  = int(filament_count());
+    if (it == model.plates_custom_gcodes.end() || used.empty() || n < 2)
+        return;
+    for (const CustomGCode::Item &item : it->second.gcodes)
+        if (item.type == CustomGCode::ToolChange && item.extruder >= 1 && item.extruder <= n)
+            used.insert(item.extruder);
 }
 
 std::set<int> Engine::Impl::used_filaments_of(const std::vector<const ModelInstance *> &copies) const
@@ -538,8 +605,10 @@ std::optional<WipeTowerBox> Engine::Impl::tower_for(const std::vector<const Mode
     bool smooth_timelapse = false;
     if (const auto *opt = process.option<ConfigOptionEnum<TimelapseType>>("timelapse_type"))
         smooth_timelapse = opt->value == TimelapseType::tlSmooth;
-    const std::set<int> used  = used_filaments_of(copies);
-    const int           count = int(used.size());
+    std::set<int> used = used_filaments_of(copies);
+    // (a change of the filament at a layer needs the tower as well)
+    add_layer_change_filaments(plate, used);
+    const int count = int(used.size());
     if (count == 0 || (count < 2 && !smooth_timelapse && !clumping_tower))
         return std::nullopt;
 
@@ -1363,9 +1432,15 @@ std::string Engine::open_file(const std::string &path, const ProgressFn &progres
                 if (const ConfigOption *opt = imp->plates[i]->config.option(key))
                     own.push_back(setting_entry(key, opt->serialize()));
             plate["settings"] = std::move(own);
+            int changes = 0, skipped = 0;
+            if (const auto it = imp->model.plates_custom_gcodes.find(int(i)); it != imp->model.plates_custom_gcodes.end())
+                kept_layer_changes(it->second, changes, skipped);
+            plate["layer_changes"] = changes;
+            plate["layer_skipped"] = skipped;
             plates.push_back(std::move(plate));
         }
-    out["plates"] = std::move(plates);
+    out["plates"]       = std::move(plates);
+    out["keeps_plates"] = has_plate_layout(*imp);
 
     json filaments = json::array();
     json settings  = json::array();
@@ -1500,6 +1575,30 @@ std::string Engine::import_pending(const std::string &options_json)
     for (const ModelObject *obj : src->objects)
         max_filament = std::max(max_filament, max_filament_of(*obj));
 
+    // What the file plans at the layers of its plates goes with them where it is clear what it belongs to: with the
+    // plates themselves, or with the only plate of the import onto an empty plate. Together with other plates or
+    // with what lies on the plate already, a pause at a height would hit other objects than it was planned for, so
+    // it stays out (open_file() counts it for the notice). The filaments of the changes are filaments of the import.
+    std::map<int, CustomGCode::Info> layer_changes; // plate of the scene -> what it gets
+    if (imp->is_project) {
+        const std::map<int, CustomGCode::Info> &planned = imp->model.plates_custom_gcodes; // by 0-based plate of the file
+        int                                     changes = 0, skipped = 0;
+        if (as_plates) {
+            for (const auto &[k, info] : planned)
+                if (k >= 0 && k < file_plates)
+                    layer_changes[first_plate + k] = kept_layer_changes(info, changes, skipped);
+        } else if (plate_was_empty && (plate_count <= 1 || plate > 0)) {
+            if (const auto it = planned.find(plate_count <= 1 ? 0 : plate - 1); it != planned.end())
+                layer_changes[p->current_plate] = kept_layer_changes(it->second, changes, skipped);
+        }
+        for (auto it = layer_changes.begin(); it != layer_changes.end();)
+            it = it->second.gcodes.empty() ? layer_changes.erase(it) : std::next(it);
+        for (const auto &entry : layer_changes)
+            for (const CustomGCode::Item &item : entry.second.gcodes)
+                if (item.type == CustomGCode::ToolChange)
+                    max_filament = std::max(max_filament, item.extruder);
+    }
+
     if (imp->is_project && scene_was_empty && use_filaments && !imp->filament_colors.empty()) {
         const size_t n = std::min(max_filaments, std::max(imp->filament_colors.size(), size_t(max_filament)));
         // which nozzle prints which filament, if the project was made for a printer with the same number of nozzles
@@ -1601,6 +1700,7 @@ std::string Engine::import_pending(const std::string &options_json)
             p->plates.clear();
             p->instance_plates.clear();
             p->toolpaths_of.reset();
+            p->model.plates_custom_gcodes.clear();
         }
         // On a plate of the same size the copies keep their places, and so does the prime tower (Bambu Studio keeps
         // its place per plate in wipe_tower_x / wipe_tower_y, padded with the first one); else the layout of each
@@ -1645,6 +1745,9 @@ std::string Engine::import_pending(const std::string &options_json)
         if (project_nozzle > 0. && std::abs(project_nozzle - nozzle) > 1e-3)
             p->drop_nozzle_bound_object_settings(added_objects);
     }
+
+    for (auto &[target, info] : layer_changes)
+        p->model.plates_custom_gcodes[target] = std::move(info);
 
     p->clamp_object_filaments();
     p->update_volume_state();
@@ -1706,6 +1809,7 @@ void Engine::clear_scene()
     p->require_init();
     p->refuse_while_painting();
     p->model.clear_objects();
+    p->model.plates_custom_gcodes.clear();
     // a new project: one plate without a name
     p->plates.assign(1, PlateInfo());
     p->current_plate = 0;
@@ -1787,6 +1891,7 @@ void Engine::remove_object(int object_index)
                 obj->delete_instance(*it);
             }
             obj->invalidate_bounding_box();
+            p->drop_layer_changes_of_empty_plates();
             p->update_volume_state();
             p->place_wipe_tower();
             return;
@@ -1795,6 +1900,7 @@ void Engine::remove_object(int object_index)
     for (const ModelInstance *inst : obj->instances)
         p->instance_plates.erase(inst->id().id);
     p->model.delete_object(size_t(object_index));
+    p->drop_layer_changes_of_empty_plates();
     p->update_volume_state();
     p->place_wipe_tower();
 }

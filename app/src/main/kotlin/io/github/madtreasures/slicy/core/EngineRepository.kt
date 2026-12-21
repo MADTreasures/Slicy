@@ -68,8 +68,14 @@ class SliceOutcome(
     val layerHeights: FloatArray? = toolpaths?.layerZ,
 )
 
-/** A file that was read and waits for the user's decision how to put it onto the plate. */
-class PendingImport(val info: ImportInfo, val file: ImportedFile, val plateIsEmpty: Boolean)
+/**
+ * A file that was read and waits for the user's decision how to put it onto the plate. [plateIsEmpty]: there are no
+ * objects yet; [targetIsEmpty]: none on the plate that the import goes to.
+ */
+class PendingImport(val info: ImportInfo, val file: ImportedFile, val plateIsEmpty: Boolean, val targetIsEmpty: Boolean = plateIsEmpty) {
+    /** How many pauses, filament changes and G-codes that the file plans at layers the import with [options] leaves out. */
+    fun lostLayerChanges(options: ImportOptions): Int = info.lostLayerChanges(options, targetIsEmpty)
+}
 
 sealed interface Notice {
     /** A short remark. */
@@ -458,15 +464,18 @@ class EngineRepository internal constructor(
                 SlicerEngine.run { discardPending() }
                 throw EngineException(EngineException.FILE, app.getString(R.string.error_file_empty))
             }
-            val plateIsEmpty = mutableState.value.scene.isEmpty
+            val scene = mutableState.value.scene
+            val plateIsEmpty = scene.isEmpty
+            val pending = PendingImport(info, imported, plateIsEmpty, scene.plates.getOrNull(scene.currentPlate)?.isEmpty ?: plateIsEmpty)
             val hasChoices = if (info.isProject) {
-                info.plates.size > 1 || info.plates.any { it.settings.isNotEmpty() } ||
+                // (a pause or filament change that the project plans must not go without a word)
+                info.plates.size > 1 || info.plates.any { it.settings.isNotEmpty() } || pending.lostLayerChanges(ImportOptions()) > 0 ||
                     (plateIsEmpty && (info.filaments.isNotEmpty() || info.settings.isNotEmpty()))
             } else {
                 info.unitHint.isNotEmpty()
             }
             if (hasChoices) {
-                mutableState.update { it.copy(pendingImport = PendingImport(info, imported, plateIsEmpty)) }
+                mutableState.update { it.copy(pendingImport = pending) }
             } else {
                 import(imported, ImportOptions())
             }

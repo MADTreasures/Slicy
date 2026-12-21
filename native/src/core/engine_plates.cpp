@@ -159,6 +159,19 @@ void Engine::Impl::erase_plate(int plate)
             plates[i].slice.reset();
 }
 
+void Engine::Impl::drop_layer_changes_of_empty_plates()
+{
+    auto &changes = model.plates_custom_gcodes;
+    if (changes.empty())
+        return;
+    std::set<int> with_copies;
+    for (const ModelObject *obj : model.objects)
+        for (const ModelInstance *inst : obj->instances)
+            with_copies.insert(plate_of(inst));
+    for (auto it = changes.begin(); it != changes.end();)
+        it = with_copies.count(it->first) == 0 ? changes.erase(it) : std::next(it);
+}
+
 // ---------------------------------------------------------------------------------------
 // description
 // ---------------------------------------------------------------------------------------
@@ -303,6 +316,17 @@ std::uint64_t Engine::Impl::slice_fingerprint(int plate, std::uint64_t config_pa
             add(int(inst->print_volume_state));
         }
     }
+    // what is planned at the layers of the plate: pauses, changes of the filament
+    if (const auto it = model.plates_custom_gcodes.find(plate_or_current(plate)); it != model.plates_custom_gcodes.end() && !it->second.gcodes.empty()) {
+        add(int(it->second.mode));
+        for (const CustomGCode::Item &item : it->second.gcodes) {
+            add(item.print_z);
+            add(int(item.type));
+            add(item.extruder);
+            fp.add_text(item.color);
+            fp.add_text(item.extra);
+        }
+    }
     return fp.hash;
 }
 
@@ -411,6 +435,7 @@ int Engine::move_to_plate(int object_index, int instance_index, int plate)
         }
     if (!added.empty())
         p->place_new_instances(added, obj, plate);
+    p->drop_layer_changes_of_empty_plates();
     p->update_volume_state();
     p->place_wipe_tower();
     return plate;
@@ -456,6 +481,7 @@ bool Engine::arrange_all()
     for (int plate = p->plate_count() - 1; plate > 0; --plate)
         if (p->instances_on(plate).empty())
             p->erase_plate(plate);
+    p->drop_layer_changes_of_empty_plates();
     p->update_volume_state();
     p->place_wipe_tower();
     return all_fit;
@@ -488,6 +514,7 @@ int Engine::move_outside_to_new_plates()
     for (size_t i = 0; i < outside.size(); ++i)
         if (bins[i] >= 0)
             p->put_on_plate(outside[i], plate_of_bin[bins[i]]);
+    p->drop_layer_changes_of_empty_plates();
     p->update_volume_state();
     p->place_wipe_tower();
     return int(plate_of_bin.size());

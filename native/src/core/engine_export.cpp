@@ -320,6 +320,11 @@ void Engine::Impl::write_print_file(const std::string &output_path, const std::m
 
     bool stored = false;
     try {
+        // The file of one plate lists it as plate 1, and what is planned at its layers with it. The other layouts
+        // list every plate by its number.
+        std::optional<OnePlateLayerChanges> only;
+        if (one_plate)
+            only.emplace(model, slices.begin()->first);
         stored = store_bbs_3mf(params);
     } catch (const std::exception &e) {
         fs::remove(tmp_path, ec);

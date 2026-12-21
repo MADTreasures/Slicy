@@ -115,6 +115,34 @@ constexpr int CURRENT_PLATE = -1;
 constexpr int ALL_PLATES    = -2;
 
 // A file that has been read but not yet added to the plate.
+// While it lives, the model shows what is planned at the layers of one plate (Model::plates_custom_gcodes) as that
+// of its first and current plate, and nothing of the other plates. Bambu Studio has a Print for every plate; here one
+// Print slices all plates, one after the other, and compares what is planned for "the current plate" with what it
+// had at its last run (Print::apply()). Shown like this, another plate is a change that the Print sees. The same
+// serves the print file of one plate, which lists it as plate 1.
+struct OnePlateLayerChanges
+{
+    OnePlateLayerChanges(Slic3r::Model &model, int plate) : m_model(model), m_current(model.curr_plate_index)
+    {
+        m_all.swap(model.plates_custom_gcodes);
+        if (const auto it = m_all.find(plate); it != m_all.end() && !it->second.gcodes.empty())
+            model.plates_custom_gcodes.emplace(0, it->second);
+        model.curr_plate_index = 0;
+    }
+    ~OnePlateLayerChanges()
+    {
+        m_model.plates_custom_gcodes.swap(m_all);
+        m_model.curr_plate_index = m_current;
+    }
+    OnePlateLayerChanges(const OnePlateLayerChanges &)            = delete;
+    OnePlateLayerChanges &operator=(const OnePlateLayerChanges &) = delete;
+
+private:
+    Slic3r::Model                           &m_model;
+    std::map<int, Slic3r::CustomGCode::Info> m_all;
+    int                                      m_current;
+};
+
 struct PendingImport
 {
     std::string                path;
@@ -307,8 +335,12 @@ struct Engine::Impl
     // Objects must not refer to filaments that do not exist (anymore).
     void                        clamp_object_filaments();
     int                         main_extruder() const; // 1-based
-    // 1-based, by the printable objects with a copy on the plate (or on any plate with ALL_PLATES)
+    // 1-based, by the printable objects with a copy on the plate (or on any plate with ALL_PLATES) and by the changes
+    // of the filament that are planned at its layers
     std::set<int>               used_filaments(int plate = CURRENT_PLATE) const;
+    // Adds the filaments that the changes of the filament at the layers of the plate bring into its print, as the
+    // slicer counts them (Print::extruders()). `used` are those of its copies: without any there is no print.
+    void                        add_layer_change_filaments(int plate, std::set<int> &used) const;
     // 1-based, by the printable objects of the copies
     std::set<int>               used_filaments_of(const std::vector<const Slic3r::ModelInstance *> &copies) const;
     std::optional<WipeTowerBox> wipe_tower_box(int plate = CURRENT_PLATE) const;
@@ -342,6 +374,9 @@ struct Engine::Impl
     std::vector<Slic3r::ModelInstance *> instances_on(int plate) const;
     // Removes a plate whose copies are gone already; the plates after it move up.
     void erase_plate(int plate);
+    // What a project planned at the layers of a plate (pauses, changes of the filament) was planned for the objects
+    // that came with it: a plate without copies loses it, so that it cannot hit what is put there later.
+    void drop_layer_changes_of_empty_plates();
     // Distributes copies over bins of the size of a plate like Bambu Studio's arrangement of all plates: the first
     // bin is filled first, what does not fit there goes on to the next one. Bin k stands for plate first_plate + k:
     // it keeps the places free that the printer needs and, if the copies together need a prime tower, the place of

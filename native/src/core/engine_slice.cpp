@@ -630,7 +630,11 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
             // (the copies stand on their plate at its own coordinates, so its origin is that of the bed)
             print.set_plate_index(plate);
             print.set_plate_origin(Vec3d::Zero());
-            print.apply(d.model, config);
+            {
+                // what is planned at the layers of this plate, and of no other
+                const OnePlateLayerChanges only(d.model, plate);
+                print.apply(d.model, config);
+            }
             // The G-code is always written anew, so that statistics and preview belong to this run.
             print.set_gcode_file_invalidated();
             Model::setExtruderParams(flat, int(d.filament_count()));
@@ -705,6 +709,7 @@ json Engine::Impl::slice_plate(int plate, const std::string &output_path, const 
     out["length_m"]           = ps.total_used_filament / 1000.;
     out["cost"]               = ps.total_cost;
     out["filament_changes"]   = estimate.total_filament_changes;
+    out["pauses"]             = d.gcode_result.pause_printing.size();
     out["filaments"]          = filaments_json(*result->record, d.bundle->filament_presets, d.filament_map());
 
     // Kinds of extrusions that occur, for the legend of the layer preview.

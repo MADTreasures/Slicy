@@ -594,6 +594,18 @@ private fun PlateOverrides(plates: List<ImportPlate>, selected: Int) {
     )
 }
 
+/** Pauses, filament changes and G-code that the project plans at its layers and this import leaves out. */
+@Composable
+private fun LayerChangesNotice(lost: Int) {
+    if (lost == 0) return
+    Spacer(Modifier.height(8.dp))
+    StatusLine(
+        stringResource(R.string.import_layer_changes_warning, lost),
+        kind = StatusKind.WARNING,
+        info = stringResource(R.string.import_layer_changes_info),
+    )
+}
+
 /** Asks how a file with more than plain geometry is put onto the plate. */
 @Composable
 private fun ImportDialog(
@@ -668,6 +680,7 @@ private fun ImportDialog(
                     }
                 }
                 PlateOverrides(info.plates, plate)
+                LayerChangesNotice(pending.lostLayerChanges(importPlateOptions(plate, 1.0, useFilaments, useSettings)))
                 if (pending.plateIsEmpty && info.filaments.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     CheckRow(useFilaments, { useFilaments = it }) {
