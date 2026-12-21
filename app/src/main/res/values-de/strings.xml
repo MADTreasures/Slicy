@@ -282,6 +282,8 @@
     <string name="form_serial_info">liest die App normalerweise selbst vom Drucker</string>
     <string name="form_serial_missing">Seriennummer fehlt.</string>
     <string name="form_serial_missing_info">Sie steht in den Einstellungen des Druckers bei den Geräteinformationen.</string>
+    <string name="form_serial_no_report">Unter der Seriennummer %1$s meldet sich der Drucker nicht.</string>
+    <string name="form_serial_no_report_info">Der Drucker hat den Zugangscode angenommen, meldet sich aber unter dieser Seriennummer nicht. Bitte die Seriennummer prüfen: Sie steht in den Einstellungen des Druckers bei den Geräteinformationen. Stimmt sie, ist der Drucker vielleicht gerade beschäftigt: dann gleich noch einmal versuchen.</string>
     <string name="form_name">Name (optional)</string>
     <string name="form_save">Prüfen und speichern</string>
     <string name="form_checking">Drucker wird gefragt …</string>

@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.Format
+import io.github.madtreasures.slicy.core.LoginResult
 import io.github.madtreasures.slicy.core.Prefs
 import io.github.madtreasures.slicy.core.PrinterRepository
 import io.github.madtreasures.slicy.core.PrinterSync
@@ -492,9 +493,14 @@ fun PrinterFormScreen(existing: SavedPrinter?, printerState: PrintersState, prin
     /** Logs in once with what was entered; only a printer that answers is saved. */
     suspend fun login(address: String, serialNumber: String, pinned: String?) {
         when (val result = printers.test(PrinterEndpoint(address, serialNumber, accessCode(), pinned, model = modelCode(serialNumber)))) {
-            is LinkState.Online -> store(address, serialNumber, pinned)
-            is LinkState.Offline -> error = linkProblemText(resources, result.problem, result.detail, address)
-            else -> error = Issue(resources.getString(R.string.link_failed))
+            LoginResult.Works -> store(address, serialNumber, pinned)
+            is LoginResult.Failed -> error = linkProblemText(resources, result.problem, result.detail, address)
+            // The access code fits, but the printer says nothing under this number: saved like
+            // this, the printer's page would stay empty without a word about the reason.
+            LoginResult.NoReport -> error = Issue(
+                resources.getString(R.string.form_serial_no_report, serialNumber),
+                resources.getString(R.string.form_serial_no_report_info),
+            )
         }
     }
 

@@ -288,6 +288,8 @@
     <string name="form_serial_info">normally the app reads it from the printer</string>
     <string name="form_serial_missing">Missing serial number.</string>
     <string name="form_serial_missing_info">It is shown in the printer\'s settings under device information.</string>
+    <string name="form_serial_no_report">The printer reports nothing under the serial number %1$s.</string>
+    <string name="form_serial_no_report_info">The printer accepted the access code, but reports nothing under this serial number. Please check the serial number: it is shown in the printer\'s settings under device information. If it is right, the printer may be busy: try again in a moment.</string>
     <string name="form_name">Name (optional)</string>
     <string name="form_save">Check and save</string>
     <string name="form_checking">Asking the printer…</string>

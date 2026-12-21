@@ -8,6 +8,7 @@ import io.github.madtreasures.slicy.core.history.JobDetails
 import io.github.madtreasures.slicy.core.history.JobHistory
 import io.github.madtreasures.slicy.core.history.JobPrinter
 import io.github.madtreasures.slicy.printerlink.CertificateInfo
+import io.github.madtreasures.slicy.printerlink.CommandReply
 import io.github.madtreasures.slicy.printerlink.DiscoveredPrinter
 import io.github.madtreasures.slicy.printerlink.FilamentSource
 import io.github.madtreasures.slicy.printerlink.FtpException
@@ -91,6 +92,20 @@ sealed interface ProbeResult {
     class Found(val certificate: CertificateInfo, val trusted: Boolean) : ProbeResult
 
     class Failed(val problem: LinkProblem, val detail: String) : ProbeResult
+}
+
+/** What logging in once with the data of a printer brought ([PrinterRepository.test]). */
+sealed interface LoginResult {
+    /** The printer took the login, and it is the printer with this serial number. */
+    object Works : LoginResult
+
+    class Failed(val problem: LinkProblem, val detail: String) : LoginResult
+
+    /**
+     * The printer took the login, but nothing came from it under the serial number: most
+     * likely the number is not the printer's.
+     */
+    object NoReport : LoginResult
 }
 
 data class PrintersState(
@@ -365,22 +380,54 @@ class PrinterRepository(
         }
     }
 
-    /** Logs in once to see whether address, serial number and access code fit together. */
-    suspend fun test(endpoint: PrinterEndpoint, timeoutMs: Long = 25_000): LinkState = withContext(Dispatchers.IO) {
-        val result = CompletableDeferred<LinkState>()
-        val probe = PrinterSession(endpoint)
-        probe.addListener(object : SessionListener {
-            override fun onLinkState(state: LinkState) {
-                if (state is LinkState.Online || state is LinkState.Offline) result.complete(state)
+    /**
+     * Logs in once to see whether address, serial number and access code fit together.
+     *
+     * A certificate that Bambu Lab signed names the printer's serial number, and the login
+     * checks it. A certificate that the user accepted says nothing about the number, and a
+     * printer takes the login under any number; it only never reports under a wrong one. With
+     * such a certificate the login therefore counts once the printer's first message has come:
+     * its answer to what a session asks right after the login. The wait ends with that message.
+     *
+     * @param timeoutMs how long the login may take
+     * @param reportTimeoutMs how long the first message may take after the login
+     */
+    suspend fun test(endpoint: PrinterEndpoint, timeoutMs: Long = 25_000, reportTimeoutMs: Long = 15_000): LoginResult =
+        withContext(Dispatchers.IO) {
+            val login = CompletableDeferred<LinkState>()
+            val report = CompletableDeferred<LoginResult>()
+            val probe = PrinterSession(endpoint)
+            probe.addListener(object : SessionListener {
+                override fun onLinkState(state: LinkState) {
+                    when (state) {
+                        is LinkState.Online -> login.complete(state)
+                        // the answer to the login, or after it: the connection ended before the printer said anything
+                        is LinkState.Offline -> if (!login.complete(state)) report.complete(LoginResult.Failed(state.problem, state.detail))
+                        else -> {}
+                    }
+                }
+
+                override fun onStatus(status: PrinterStatus) {
+                    report.complete(LoginResult.Works)
+                }
+
+                override fun onReply(reply: CommandReply) {
+                    report.complete(LoginResult.Works)
+                }
+            })
+            probe.start()
+            try {
+                when (val state = withTimeoutOrNull(timeoutMs) { login.await() }) {
+                    null -> LoginResult.Failed(LinkProblem.UNREACHABLE, "")
+                    is LinkState.Offline -> LoginResult.Failed(state.problem, state.detail)
+                    else ->
+                        if (endpoint.pinnedCertificate == null) LoginResult.Works
+                        else withTimeoutOrNull(reportTimeoutMs) { report.await() } ?: LoginResult.NoReport
+                }
+            } finally {
+                runCatching { probe.close() }
             }
-        })
-        probe.start()
-        try {
-            withTimeoutOrNull(timeoutMs) { result.await() } ?: LinkState.Offline(LinkProblem.UNREACHABLE, "", null, retrying = true)
-        } finally {
-            runCatching { probe.close() }
         }
-    }
 
     fun newPrinterId(): String = UUID.randomUUID().toString()
 
