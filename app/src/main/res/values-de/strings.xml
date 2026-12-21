@@ -16,6 +16,7 @@
     <string name="action_more">Mehr</string>
     <string name="action_ok">OK</string>
     <string name="action_open_file">Datei öffnen</string>
+    <string name="action_remove">Entfernen</string>
     <string name="action_reset">Zurücksetzen</string>
     <string name="action_reset_view">Ansicht zurücksetzen</string>
     <string name="action_save_file">Datei speichern</string>
@@ -165,9 +166,11 @@
     <string name="filament_settings">Filament-Einstellungen</string>
     <string name="filament_add">Filament hinzufügen</string>
     <string name="filament_remove_last">Letztes entfernen</string>
+    <string name="filament_remove_title">Filament %1$d entfernen?</string>
+    <string name="filament_remove_info">Dieses Filament wird verwendet. Objekte und Teile, die damit gedruckt werden, wechseln zu Filament 1. Flächen, die damit bemalt sind, verlieren ihre Farbe und werden wieder mit dem Filament ihres Objekts gedruckt. Das lässt sich nicht rückgängig machen.</string>
     <string name="filament_in_printer">Im Drucker eingelegt</string>
     <string name="filament_sync_title">Filamente des Druckers übernehmen?</string>
-    <string name="filament_sync_info">Die Filamentliste wird durch die im Drucker eingelegten Spulen ersetzt. Objekte behalten ihre Filamentnummer.</string>
+    <string name="filament_sync_info">Die Filamentliste wird durch die im Drucker eingelegten Spulen ersetzt. Objekte und bemalte Flächen behalten ihre Filamentnummer. Sind im Drucker weniger Spulen eingelegt, als die Liste Filamente hat, entfallen die überzähligen Filamente: Objekte, die damit gedruckt werden, wechseln zu Filament 1, und Flächen, die damit bemalt sind, verlieren ihre Farbe.</string>
     <string name="filament_number">Filament %1$d</string>
     <string name="filament_material">Material</string>
     <string name="filament_color">Farbe</string>

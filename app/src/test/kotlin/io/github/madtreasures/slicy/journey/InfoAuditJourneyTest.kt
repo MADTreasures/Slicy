@@ -269,11 +269,18 @@ abstract class InfoAudit : Journey() {
             val position = describe("seam_position").displayValue()
             assertShown(text(R.string.paint_seam_setting, position))
         },
-        AuditScreen("copies") {
+        AuditScreen("filament-remove-question") {
             removeDot(R.string.paint_seam, PaintKind.SEAM)
+            // the cube is printed with the second filament: removing that one asks first
+            press(text(R.string.filament_number, 2))
+            waitFor("the cube in the second filament") { engine.busy == null && engine.scene.objects.single().filament == 2 }
             press(R.string.action_deselect)
             press(R.string.filaments_title)
             press(R.string.filament_remove_last)
+            waitFor("the question", 15) { exists(hasText(text(R.string.filament_remove_title, 2)) and hasAnyAncestor(isDialog())) }
+        },
+        AuditScreen("copies") {
+            pressInDialog(R.string.action_remove)
             waitFor("the original filament") { engine.busy == null && engine.catalog.projectFilaments.size == 1 }
             press(R.string.action_back)
             tapPlate(0.5f, 0.5f)

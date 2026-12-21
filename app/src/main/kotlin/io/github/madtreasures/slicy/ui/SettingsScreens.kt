@@ -61,6 +61,7 @@ import io.github.madtreasures.slicy.engine.EngineSession
 import io.github.madtreasures.slicy.engine.FilamentChoice
 import io.github.madtreasures.slicy.engine.FilamentPreset
 import io.github.madtreasures.slicy.engine.PrinterModel
+import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.SettingsGroup
 import io.github.madtreasures.slicy.engine.SettingsLayout
 import io.github.madtreasures.slicy.engine.SettingsPage
@@ -362,6 +363,14 @@ private val FILAMENT_COLORS = listOf(
     "#9D432C", "#E4BD68", "#A6A9AA", "#8E9089", "#545454", "#000000",
 )
 
+/**
+ * Whether anything on the plates is printed with this filament (1-based): an object, one of its parts or height
+ * ranges, or an area that is painted with it. Removing such a filament changes what is printed; one that nothing
+ * uses takes nothing with it.
+ */
+internal fun Scene.usesFilament(filament: Int): Boolean =
+    objects.any { obj -> obj.filament == filament || filament in obj.filaments || obj.parts.any { it.filament == filament } }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: EngineRepository, onBack: () -> Unit, onOpen: (Screen) -> Unit) {
@@ -370,6 +379,7 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
     val choices = filaments.map { FilamentChoice(it.preset, it.color, it.extruder) }
     var editing by remember { mutableIntStateOf(-1) }
     var confirmSync by remember { mutableStateOf<List<FilamentChoice>?>(null) }
+    var confirmRemove by remember { mutableStateOf(false) }
     val dual = catalog.extruders.size > 1
 
     SubScreen(title = stringResource(R.string.filaments_title), onBack = onBack, info = stringResource(R.string.filaments_info)) {
@@ -407,7 +417,13 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
                 icon = SlicyIcons.Add,
             )
             if (filaments.size > 1) {
-                TextButton(onClick = { engine.removeFilament(choices.size) }) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
+                TextButton(
+                    onClick = {
+                        // The engine takes the paint of the filament with it and moves its objects to filament 1,
+                        // and nothing brings that back: ask first. An unused filament goes without a question.
+                        if (state.scene.usesFilament(choices.size)) confirmRemove = true else engine.removeFilament(choices.size)
+                    },
+                ) { Text(stringResource(R.string.filament_remove_last), maxLines = 1) }
             }
         }
 
@@ -449,6 +465,16 @@ fun FilamentsScreen(state: EngineState, printerState: PrintersState, engine: Eng
             confirmLabel = stringResource(R.string.action_take_over),
             onDismiss = { confirmSync = null },
             onConfirm = { engine.setFilaments(list) },
+        )
+    }
+    if (confirmRemove && filaments.size > 1) {
+        ConfirmDialog(
+            title = stringResource(R.string.filament_remove_title, filaments.size),
+            info = stringResource(R.string.filament_remove_info),
+            subject = filaments.last().label,
+            confirmLabel = stringResource(R.string.action_remove),
+            onDismiss = { confirmRemove = false },
+            onConfirm = { engine.removeFilament(choices.size) },
         )
     }
 }

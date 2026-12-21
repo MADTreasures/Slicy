@@ -18,6 +18,7 @@
     <string name="action_more">More</string>
     <string name="action_ok">OK</string>
     <string name="action_open_file">Open file</string>
+    <string name="action_remove">Remove</string>
     <string name="action_reset">Reset</string>
     <string name="action_reset_view">Reset view</string>
     <string name="action_save_file">Save file</string>
@@ -169,9 +170,11 @@
     <string name="filament_settings">Filament settings</string>
     <string name="filament_add">Add filament</string>
     <string name="filament_remove_last">Remove the last</string>
+    <string name="filament_remove_title">Remove filament %1$d?</string>
+    <string name="filament_remove_info">This filament is in use. Objects and parts that are printed with it change to filament 1. Areas that are painted with it lose their colour and are printed with the filament of their object again. This cannot be undone.</string>
     <string name="filament_in_printer">Loaded in the printer</string>
     <string name="filament_sync_title">Use the filaments of the printer?</string>
-    <string name="filament_sync_info">The filament list is replaced by the spools that are loaded in the printer. Objects keep their filament number.</string>
+    <string name="filament_sync_info">The filament list is replaced by the spools that are loaded in the printer. Objects and painted areas keep their filament number. If the printer holds fewer spools than the list has filaments, the surplus filaments are removed: objects that are printed with them change to filament 1, and areas that are painted with them lose their colour.</string>
     <string name="filament_number">Filament %1$d</string>
     <string name="filament_material">Material</string>
     <string name="filament_color">Colour</string>
