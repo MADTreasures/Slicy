@@ -106,5 +106,12 @@ class PauseWaitTest {
         state = online(report("PAUSE"), connection = 2)
         button(R.string.print_resume).assertIsEnabled()
         assertEquals(1, paused)
+
+        // a command that did not reach the printer can be tried again at once
+        button(R.string.print_resume).performClick()
+        assertEquals(3, resumed)
+        button(R.string.print_resume).assertIsNotEnabled()
+        state = state.copy(failedCommands = 1)
+        button(R.string.print_resume).assertIsEnabled()
     }
 }

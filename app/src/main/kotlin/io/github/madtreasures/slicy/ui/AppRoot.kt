@@ -300,6 +300,14 @@ private fun SlicyPages(
             }
         }
     }
+    // a pause, resume, stop or switch of the lamp that did not reach the printer; one from before this screen was built is not told again
+    var toldFailedCommands by remember { mutableIntStateOf(printerState.failedCommands) }
+    LaunchedEffect(printerState.failedCommands) {
+        if (printerState.failedCommands > toldFailedCommands) {
+            toldFailedCommands = printerState.failedCommands
+            snackbar.showSnackbar(resources.getString(R.string.notice_command_failed))
+        }
+    }
     // a finished slicing run leads to its preview, once
     LaunchedEffect(state.slice?.serial) {
         val serial = state.slice?.serial ?: return@LaunchedEffect

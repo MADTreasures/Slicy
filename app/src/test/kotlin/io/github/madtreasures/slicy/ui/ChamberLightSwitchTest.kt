@@ -65,9 +65,16 @@ class ChamberLightSwitchTest {
         rule.mainClock.autoAdvance = true
         rule.onNode(lamp).assertIsOff()
 
+        // a command that did not reach the printer: the switch shows what the printer reports at once
+        rule.onNode(lamp).performClick()
+        rule.onNode(lamp).assertIsOn()
+        state = state.copy(failedCommands = 1)
+        rule.onNode(lamp).assertIsOff()
+        assertEquals(listOf(false, true, true), switched)
+
         // without a connection there is nothing to switch
         state = state.copy(link = LinkState.Connecting)
         rule.onAllNodes(lamp).assertCountEquals(0)
-        assertEquals(listOf(false, true), switched)
+        assertEquals(listOf(false, true, true), switched)
     }
 }

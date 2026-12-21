@@ -43,6 +43,7 @@
     <string name="notice_arrange_no_room">Nicht alle Objekte passen auf die Druckplatte</string>
     <string name="notice_file_saved">Datei gespeichert</string>
     <string name="notice_file_not_saved">Die Datei konnte nicht gespeichert werden</string>
+    <string name="notice_command_failed">Der Befehl hat den Drucker nicht erreicht</string>
     <string name="error_generic">Etwas ist schiefgegangen</string>
     <string name="error_empty_plate">Die Druckplatte ist leer</string>
     <string name="error_outside_plate">Ein Objekt liegt nicht vollständig auf der Druckplatte</string>

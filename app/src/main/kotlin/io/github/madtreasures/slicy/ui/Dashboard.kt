@@ -165,7 +165,7 @@ fun Dashboard(
     // most, the button waits: a second tap would send the command again or, once the report has turned the
     // button over, the opposite one.
     var waiting by remember(
-        state.activeId, state.connectionId, model.canPause, model.canResume, state.status.jobId,
+        state.activeId, state.connectionId, model.canPause, model.canResume, state.status.jobId, state.failedCommands,
     ) { mutableStateOf(false) }
     if (waiting) {
         LaunchedEffect(Unit) {
@@ -383,7 +383,7 @@ private fun DashboardBar(state: PrintersState, model: DashboardModel, actions: D
                 }
             }
             LinkDot(state.link)
-            if (state.link is LinkState.Online) ChamberLightSwitch(state.status.chamberLight, active.id, actions.onChamberLight)
+            if (state.link is LinkState.Online) ChamberLightSwitch(state.status.chamberLight, active.id, state.failedCommands, actions.onChamberLight)
         }
         IconAction(SlicyIcons.Gear, stringResource(R.string.printer_settings), actions.onOpenSettings, Modifier.size(52.dp))
     }
@@ -394,8 +394,9 @@ private fun DashboardBar(state: PrintersState, model: DashboardModel, actions: D
  * shows the new state at once, until the printer reports it, or for 8 s if the printer does not.
  */
 @Composable
-private fun ChamberLightSwitch(reported: Boolean?, printerId: String, onSwitch: (Boolean) -> Unit) {
-    var wanted by remember(printerId) { mutableStateOf<Boolean?>(null) }
+private fun ChamberLightSwitch(reported: Boolean?, printerId: String, failedCommands: Int, onSwitch: (Boolean) -> Unit) {
+    // a command that did not reach the printer shows the state that the printer reported at once
+    var wanted by remember(printerId, failedCommands) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(wanted, reported) {
         val target = wanted ?: return@LaunchedEffect
         if (reported != target) delay(8_000)

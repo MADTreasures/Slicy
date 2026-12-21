@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume
@@ -308,5 +309,21 @@ class SessionAtStandInBrokerTest {
         // The printer reports the new state.
         broker.publish(REPORT, """{"print":{"command":"push_status","lights_report":[{"node":"chamber_light","mode":"on"}]}}""")
         waitFor("the state of the light") { session.status.chamberLight == true }
+    }
+
+    @Test
+    fun pauseResumeAndStopSayWhetherTheyReachedThePrinter() {
+        val session = session()
+        assertNull("no connection yet", session.pausePrint())
+        assertNull("no connection yet", session.resumePrint())
+        assertNull("no connection yet", session.stopPrint())
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        val ids = listOf(session.pausePrint(), session.resumePrint(), session.stopPrint())
+        assertTrue("taken by the printer's broker: $ids", ids.all { it != null })
+        fun commands() = broker.published.mapNotNull { TestData.parse(it.second).obj("print") }
+            .filter { it.str("command") in setOf("pause", "resume", "stop") }
+        waitFor("three commands") { commands().size == 3 }
+        assertEquals(ids, commands().map { it.str("sequence_id") })
     }
 }

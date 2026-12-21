@@ -477,7 +477,8 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         }
     }
 
-    private fun sendCommand(group: String, command: String, qos: Int, extra: Map<String, String> = emptyMap()): String {
+    /** @return the sequence id of the command, or null if it did not reach the printer (see [publish]) */
+    private fun sendCommand(group: String, command: String, qos: Int, extra: Map<String, String> = emptyMap()): String? {
         val id = nextSequenceId()
         val message = buildJsonObject {
             put(
@@ -489,8 +490,7 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
                 },
             )
         }
-        publish(message, qos)
-        return id
+        return if (publish(message, qos)) id else null
     }
 
     /** Asks the printer for a complete status report (it normally only sends changes). */
@@ -515,11 +515,14 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         publish(message, qos = 0)
     }
 
-    fun pausePrint(): String = sendCommand("print", "pause", qos = 1, extra = mapOf("param" to ""))
+    /** @return the sequence id of the command, or null if it did not reach the printer */
+    fun pausePrint(): String? = sendCommand("print", "pause", qos = 1, extra = mapOf("param" to ""))
 
-    fun resumePrint(): String = sendCommand("print", "resume", qos = 1, extra = mapOf("param" to ""))
+    /** @return the sequence id of the command, or null if it did not reach the printer */
+    fun resumePrint(): String? = sendCommand("print", "resume", qos = 1, extra = mapOf("param" to ""))
 
-    fun stopPrint(): String = sendCommand("print", "stop", qos = 1, extra = mapOf("param" to ""))
+    /** @return the sequence id of the command, or null if it did not reach the printer */
+    fun stopPrint(): String? = sendCommand("print", "stop", qos = 1, extra = mapOf("param" to ""))
 
     /**
      * Switches the chamber light on or off as Bambu Studio does (DevLamp::CtrlSetChamberLight):

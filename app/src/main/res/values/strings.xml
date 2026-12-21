@@ -45,6 +45,7 @@
     <string name="notice_arrange_no_room">Not all objects fit onto the build plate</string>
     <string name="notice_file_saved">File saved</string>
     <string name="notice_file_not_saved">The file could not be saved</string>
+    <string name="notice_command_failed">The command did not reach the printer</string>
     <string name="error_generic">Something went wrong</string>
     <string name="error_empty_plate">The build plate is empty</string>
     <string name="error_outside_plate">An object does not lie completely on the build plate</string>

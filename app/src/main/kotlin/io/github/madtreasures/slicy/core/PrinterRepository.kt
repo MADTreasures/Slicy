@@ -122,6 +122,8 @@ data class PrintersState(
     val send: SendState? = null,
     /** Changes on each connection, including a reconnect within the same session. */
     val connectionId: Long = 0,
+    /** How many pauses, resumes, stops and switches of the lamp have not reached the printer; the screen tells each new one. */
+    val failedCommands: Int = 0,
 ) {
     val active: SavedPrinter? get() = printers.firstOrNull { it.id == activeId }
     val isOnline: Boolean get() = link is LinkState.Online
@@ -440,24 +442,27 @@ class PrinterRepository(
 
     // --- commands -------------------------------------------------------------------------------
 
-    private fun command(block: (PrinterSession) -> Unit) {
-        val current = session ?: return
-        io.launch { runCatching { block(current) } }
+    /** Sends a command; [block] says whether it reached the printer, and one that did not is counted in [PrintersState.failedCommands]. */
+    private fun command(block: (PrinterSession) -> Boolean) {
+        val current = session ?: return commandFailed()
+        io.launch { if (runCatching { block(current) }.getOrDefault(false) != true) commandFailed() }
     }
 
-    fun pausePrint() = command { it.pausePrint() }
+    private fun commandFailed() = mutableState.update { it.copy(failedCommands = it.failedCommands + 1) }
 
-    fun resumePrint() = command { it.resumePrint() }
+    fun pausePrint() = command { it.pausePrint() != null }
+
+    fun resumePrint() = command { it.resumePrint() != null }
 
     /** Switches the lamp of the printer in use on or off; its status reports the new state. */
     fun setChamberLight(on: Boolean) = command { it.setChamberLight(on) }
 
     fun stopPrint() {
-        val current = session ?: return
+        val current = session ?: return commandFailed()
         // the end that the printer reports next is that of a job that was cancelled, not one that
         // failed: told before the command goes out, as the printer answers at once
         history?.onStopRequested(current.endpoint.serial, current.status, online = current.linkState is LinkState.Online)
-        io.launch { runCatching { current.stopPrint() } }
+        io.launch { if (runCatching { current.stopPrint() }.getOrNull() == null) commandFailed() }
     }
 
     // --- sending a job --------------------------------------------------------------------------
