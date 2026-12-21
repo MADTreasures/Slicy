@@ -22,8 +22,6 @@ private fun JsonObject.primitive(key: String): JsonPrimitive? = (this[key] as? J
 
 internal fun JsonObject.str(key: String, default: String = ""): String = primitive(key)?.content ?: default
 
-internal fun JsonObject.strOrNull(key: String): String? = primitive(key)?.content
-
 internal fun JsonObject.int(key: String, default: Int = 0): Int =
     primitive(key)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() } ?: default
 

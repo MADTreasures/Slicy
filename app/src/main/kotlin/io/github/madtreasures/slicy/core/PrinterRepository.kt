@@ -457,8 +457,6 @@ class PrinterRepository(
         io.launch { runCatching { current.stopPrint() } }
     }
 
-    fun refreshStatus() = command { it.requestFullStatus() }
-
     // --- sending a job --------------------------------------------------------------------------
 
     /** Cancel an obsolete request promptly, including on reconnect to the same printer. */
