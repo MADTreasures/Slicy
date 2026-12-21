@@ -217,10 +217,11 @@ Absturzberichte. Profile und Übersetzungen sind in der APK enthalten.
   Beim Entfernen des letzten Druckers mit einer Seriennummer vergisst Slicy auch
   die Bestätigung für dessen Kamera. Die privaten App-Daten einschließlich des
   Verlaufs sind vom Android-Backup und von der Geräteübertragung ausgenommen.
-- Android verlangt die Berechtigung „Internet“ auch für das Heimnetz. Die App
-  nutzt Netzwerk- und WLAN-Status sowie Multicast für die Druckerverbindung
-  und die Suche. Ab Android 17 kann sie zusätzlich nach dem Zugriff auf das lokale
-  Netzwerk fragen. Vordergrunddienst, Benachrichtigung und Wachhaltesperre dienen
+- Android verlangt die Berechtigung „Internet“ auch für das Heimnetz. Mit dem
+  Netzwerkstatus führt die App die Verbindung zum Drucker über das WLAN, auch
+  wenn mobile Daten eingeschaltet sind und das WLAN kein Internet hat. WLAN-Status
+  und Multicast braucht sie für die Suche. Ab Android 17 kann sie zusätzlich nach dem Zugriff
+  auf das lokale Netzwerk fragen. Vordergrunddienst, Benachrichtigung und Wachhaltesperre dienen
   dem Slicen und Senden, wenn die App im Hintergrund ist.
 - Die Slicing-Engine bindet keine Socket-Funktionen ein. Die Adressen eines
   Simulationsdienstes aus dem Quellcode von Bambu Studio stehen als ungenutzter
