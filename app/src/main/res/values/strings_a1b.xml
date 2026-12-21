@@ -8,6 +8,7 @@
     <string name="history_clear_info">All jobs disappear from the history, with their pictures, print files and 3D data. Nothing changes on the printer or in the files on it.</string>
     <string name="history_today">Today</string>
     <string name="history_yesterday">Yesterday</string>
+    <string name="history_not_saved">The job was started but could not be saved in the history. Is the phone\'s storage full?</string>
 
     <string name="job_outcome_sent">Sent</string>
     <string name="job_outcome_printing">Printing</string>

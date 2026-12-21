@@ -16,9 +16,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -169,6 +172,14 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     private val mutableState = MutableStateFlow(HistoryState())
     val state: StateFlow<HistoryState> get() = mutableState
 
+    private val unsavedJobs = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * A job was started on a printer, but the history could not keep it (the phone's storage is
+     * full, say): told once, to whoever listens then.
+     */
+    val unsaved: Flow<Unit> = unsavedJobs.receiveAsFlow()
+
     // only touched on the history's thread:
     /** What each printer reported last (by serial number), on the connection it is on. */
     private val lastStatus = HashMap<String, PrinterStatus>()
@@ -265,7 +276,10 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     fun recordSent(pending: PendingJob, details: JobDetails, printer: JobPrinter, fileName: String, jobId: String) {
         val now = clock()
         scope.launch {
-            val staged = pending.staged ?: return@launch
+            val staged = pending.staged ?: run {
+                unsavedJobs.trySend(Unit)
+                return@launch
+            }
             val record = JobRecord(
                 id = pending.id,
                 name = details.name,
@@ -284,7 +298,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
             busy.remove(printer.serial)
             reconnectUntil.remove(printer.serial)
             val snapshot = details.snapshot?.let { source -> { file: File -> JobSnapshot.write(file, source) } }
-            runCatching { publish(store.complete(staged, record, snapshot, details.otherSnapshots)) }
+            runCatching { publish(store.complete(staged, record, snapshot, details.otherSnapshots)) }.onFailure { unsavedJobs.trySend(Unit) }
             // the printer may have reported the new job before it was in the history
             lastStatus[printer.serial]?.let { follow(printer.serial, it, now) }
         }

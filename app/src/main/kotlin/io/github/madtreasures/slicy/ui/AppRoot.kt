@@ -285,6 +285,9 @@ private fun SlicyPages(
         })
     }
 
+    LaunchedEffect(history) {
+        history.unsaved.collectOnMain { launch { snackbar.showSnackbar(resources.getString(R.string.history_not_saved)) } }
+    }
     LaunchedEffect(engine) {
         engine.notices.collectOnMain { notice ->
             when (notice) {

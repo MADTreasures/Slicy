@@ -8,6 +8,7 @@
     <string name="history_clear_info">Alle Aufträge verschwinden aus dem Verlauf, mit ihren Bildern, Druckdateien und 3D-Daten. Am Drucker und an den Dateien darauf ändert sich nichts.</string>
     <string name="history_today">Heute</string>
     <string name="history_yesterday">Gestern</string>
+    <string name="history_not_saved">Der Auftrag wurde gestartet, konnte aber nicht im Verlauf gespeichert werden. Ist der Speicher des Telefons voll?</string>
 
     <string name="job_outcome_sent">Gesendet</string>
     <string name="job_outcome_printing">Druckt</string>
