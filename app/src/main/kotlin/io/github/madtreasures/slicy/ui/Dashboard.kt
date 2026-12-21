@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +65,7 @@ import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.StorageState
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** What the printer's page can ask for. */
 class DashboardActions(
@@ -156,6 +158,18 @@ fun Dashboard(
         state.activeId, state.connectionId, model.canStop,
         state.status.jobId, model.jobName, state.status.gcodeFile, state.status.plateIndex,
     ) { mutableStateOf(false) }
+    // A pause or a resume takes the printer a moment before it reports it. Until then, and for some seconds at
+    // most, the button waits: a second tap would send the command again or, once the report has turned the
+    // button over, the opposite one.
+    var waiting by remember(
+        state.activeId, state.connectionId, model.canPause, model.canResume, state.status.jobId,
+    ) { mutableStateOf(false) }
+    if (waiting) {
+        LaunchedEffect(Unit) {
+            delay(COMMAND_WAIT_MS)
+            waiting = false
+        }
+    }
 
     Column(
         modifier
@@ -190,7 +204,10 @@ fun Dashboard(
                 }
                 val body: @Composable () -> Unit = {
                     if (model.online) {
-                        PrintState(state, model, actions, onStop = { confirmStop = true }, controlsFirst = sideBySide)
+                        PrintState(
+                            state, model, actions, onStop = { confirmStop = true }, controlsFirst = sideBySide,
+                            waiting = waiting, onCommand = { waiting = true },
+                        )
                     } else {
                         val active = state.active
                         if (active != null) {
@@ -256,6 +273,9 @@ fun Dashboard(
 }
 
 private val MIN_HERO = 220.dp
+
+/** How long the button of a pause or a resume waits for the printer to report the new state. */
+private const val COMMAND_WAIT_MS = 10_000L
 
 /**
  * Lays [hero] and [body] out below each other so that both together are as high as [viewport], if
@@ -452,9 +472,21 @@ internal fun DashboardModel.phaseDescription(other: String = ""): Pair<Color, St
     else -> SlicyColors.Amber to stringResource(R.string.state_unknown)
 }
 
-/** @param controlsFirst the buttons come right after the progress, where a short screen still shows them */
+/**
+ * @param controlsFirst the buttons come right after the progress, where a short screen still shows them
+ * @param waiting a pause or a resume was asked for, and the printer has not reported it yet
+ * @param onCommand a pause or a resume is asked for
+ */
 @Composable
-private fun PrintState(state: PrintersState, model: DashboardModel, actions: DashboardActions, onStop: () -> Unit, controlsFirst: Boolean = false) {
+private fun PrintState(
+    state: PrintersState,
+    model: DashboardModel,
+    actions: DashboardActions,
+    onStop: () -> Unit,
+    controlsFirst: Boolean = false,
+    waiting: Boolean = false,
+    onCommand: () -> Unit = {},
+) {
     val (color, stateText) = model.phaseDescription(state.status.gcodeState)
     val hasJob = model.busy || model.phase == DashboardPhase.FINISHED || model.phase == DashboardPhase.FAILED
     val title = when {
@@ -496,7 +528,7 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
             Spacer(Modifier.height(if (controlsFirst) 4.dp else 10.dp))
             SegmentedProgress(model.progress, Modifier.padding(horizontal = 20.dp))
         }
-        if (controlsFirst) Controls(model, actions, onStop, top = 8.dp)
+        if (controlsFirst) Controls(model, actions, onStop, top = 8.dp, waiting = waiting, onCommand = onCommand)
 
         val tray = model.activeTray
         val layer = model.layerText()
@@ -538,7 +570,7 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
         Hairline(Modifier.padding(start = 20.dp, end = 20.dp, top = 13.dp, bottom = 14.dp))
         Temperatures(model)
 
-        if (!controlsFirst) Controls(model, actions, onStop)
+        if (!controlsFirst) Controls(model, actions, onStop, waiting = waiting, onCommand = onCommand)
 
         // what the user should not overlook, each in one line
         val line = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
@@ -575,14 +607,46 @@ private fun PrintState(state: PrintersState, model: DashboardModel, actions: Das
     }
 }
 
-/** Pause or go on, and stop: side by side where they fit, else below each other. */
+/**
+ * Pause or go on, and stop: side by side where they fit, else below each other.
+ * @param waiting the printer has not reported the pause or resume that was asked for: that button waits
+ */
 @Composable
-private fun Controls(model: DashboardModel, actions: DashboardActions, onStop: () -> Unit, top: Dp = 22.dp) {
+private fun Controls(
+    model: DashboardModel,
+    actions: DashboardActions,
+    onStop: () -> Unit,
+    top: Dp = 22.dp,
+    waiting: Boolean = false,
+    onCommand: () -> Unit = {},
+) {
     if (!model.canStop) return
     val main: @Composable () -> Unit = if (model.canResume) {
-        { PillButton(stringResource(R.string.print_resume), actions.onResume, icon = SlicyIcons.Play, large = true) }
+        {
+            PillButton(
+                stringResource(R.string.print_resume),
+                {
+                    onCommand()
+                    actions.onResume()
+                },
+                icon = SlicyIcons.Play,
+                large = true,
+                enabled = !waiting,
+            )
+        }
     } else {
-        { PillButton(stringResource(R.string.print_pause), actions.onPause, icon = SlicyIcons.Pause, large = true) }
+        {
+            PillButton(
+                stringResource(R.string.print_pause),
+                {
+                    onCommand()
+                    actions.onPause()
+                },
+                icon = SlicyIcons.Pause,
+                large = true,
+                enabled = !waiting,
+            )
+        }
     }
     val stop: @Composable () -> Unit = {
         PillButton(
