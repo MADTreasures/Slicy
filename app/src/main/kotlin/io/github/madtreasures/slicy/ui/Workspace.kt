@@ -727,6 +727,26 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
 // --- the sliced plate ---------------------------------------------------------------------------
 
 /**
+ * The slicer's warnings about a timelapse. It gives the first to every plate of a printer with a moving bed that
+ * has no prime tower, and the second where the smooth timelapse has no prime tower, whether the print is filmed or
+ * not. As in Bambu Studio, they are shown where a print is started with a timelapse, not with the result.
+ */
+private val TIMELAPSE_WARNINGS = setOf("not_support_traditional_timelapse", "smooth_timelapse_without_prime_tower")
+
+/** The warnings of the slice that concern only a print that is filmed. */
+internal fun SliceResult.timelapseWarnings(): List<String> = warningDetails.filter { it.key in TIMELAPSE_WARNINGS }.map { it.text }
+
+/** The warnings of the slice that concern the plate itself; a warning that the slicer gave without its key stays. */
+internal fun SliceResult.plateWarnings(): List<String> {
+    val later = timelapseWarnings().toSet()
+    return warnings.filter { it !in later }
+}
+
+/** The warnings about a timelapse of the plate (counted from 0) as it was sliced last. */
+internal fun EngineState.timelapseWarnings(plateIndex: Int): List<String> =
+    (slices[plateIndex] ?: slice?.takeIf { it.plateIndex == plateIndex })?.result?.timelapseWarnings().orEmpty()
+
+/**
  * What a sliced plate comes to, below the picture of its tool paths or [beside] it, with the ways on
  * to the printer. The layers and the buttons stay in view; what lies between them scrolls, or, where
  * the room is too short for that, the whole panel (see [ScrollingPanel]).
@@ -825,7 +845,7 @@ internal fun PreviewPanel(
             if (!result.printable && result.errors.isEmpty()) {
                 StatusLine(stringResource(R.string.preview_not_printable), line, StatusKind.ERROR)
             }
-            for (warning in result.warnings) MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), line)
+            for (warning in result.plateWarnings()) MessageLine(warning, StatusKind.WARNING, stringResource(R.string.message_warning), line)
             if (paths == null) {
                 StatusLine(stringResource(R.string.preview_no_paths), line, info = stringResource(R.string.preview_no_paths_info))
             }
