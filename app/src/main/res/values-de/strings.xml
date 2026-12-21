@@ -72,6 +72,7 @@
     <string name="busy_opening">Datei wird gelesen</string>
     <string name="busy_importing">Objekte werden platziert</string>
     <string name="busy_arranging">Anordnen</string>
+    <string name="busy_writing">Druckdatei wird geschrieben</string>
     <string name="busy_working">Einen Moment …</string>
     <string name="busy_cancelling">Wird abgebrochen …</string>
 

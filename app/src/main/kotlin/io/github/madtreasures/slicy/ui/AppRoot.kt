@@ -597,6 +597,7 @@ internal fun BusyDialog(busy: Busy, onCancel: () -> Unit) {
         BusyKind.OPENING -> R.string.busy_opening
         BusyKind.IMPORTING -> R.string.busy_importing
         BusyKind.ARRANGING -> R.string.busy_arranging
+        BusyKind.WRITING -> R.string.busy_writing
         else -> R.string.busy_working
     }
     SlicyDialog(

@@ -138,7 +138,11 @@ class BusyDialogTest {
         }
         assertTrue(exists(text(R.string.busy_step)))
         // what cannot be given up has no Cancel, however long it takes
-        for ((kind, title) in listOf(BusyKind.IMPORTING to R.string.busy_importing, BusyKind.ARRANGING to R.string.busy_arranging)) {
+        for ((kind, title) in listOf(
+            BusyKind.IMPORTING to R.string.busy_importing,
+            BusyKind.ARRANGING to R.string.busy_arranging,
+            BusyKind.WRITING to R.string.busy_writing,
+        )) {
             show(Busy(kind), after = 200)
             assertFalse(kind.name, exists(text(title)))
             show(Busy(kind), after = 600)

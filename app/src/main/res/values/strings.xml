@@ -74,6 +74,7 @@
     <string name="busy_opening">Reading the file</string>
     <string name="busy_importing">Placing the objects</string>
     <string name="busy_arranging">Arranging</string>
+    <string name="busy_writing">Writing the print file</string>
     <string name="busy_working">One moment…</string>
     <string name="busy_cancelling">Cancelling…</string>
 

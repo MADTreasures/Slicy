@@ -47,7 +47,7 @@ import kotlinx.coroutines.withContext
 
 enum class EngineStatus { STARTING, READY, FAILED }
 
-enum class BusyKind { STARTING, OPENING, IMPORTING, ARRANGING, SLICING, WORKING, STEP }
+enum class BusyKind { STARTING, OPENING, IMPORTING, ARRANGING, SLICING, WORKING, STEP, WRITING }
 
 /** A running task of the engine. [percent] is -1 while unknown. */
 data class Busy(val kind: BusyKind, val percent: Int = -1, val message: String = "", val cancelling: Boolean = false)
@@ -147,7 +147,8 @@ class EngineRepository internal constructor(
     // Accessed only on the engine thread, like the nozzle inventory itself.
     private var hotends = HotendSettings()
     // The print file holds the G-code of all valid plates, but the model of before the last edits
-    // (see change()). Accessed only on the engine thread.
+    // (see change()). Written only on the engine thread; read on the main thread to name the task that writes it.
+    @Volatile
     private var staleModel = false
 
     private val outputFile: File get() = File(File(app.filesDir, "output"), "plate.gcode.3mf")
@@ -670,7 +671,9 @@ class EngineRepository internal constructor(
 
     fun selectPlate(index: Int) {
         if (index == mutableState.value.scene.currentPlate) return
-        task(BusyKind.WORKING) { change(selectOnly = true) { selectPlate(index) } }
+        // A plate with a result needs the file: if it waits for the model of the last edits, it is written now.
+        val writes = staleModel && mutableState.value.slices.containsKey(index)
+        task(if (writes) BusyKind.WRITING else BusyKind.WORKING) { change(selectOnly = true) { selectPlate(index) } }
     }
 
     fun renamePlate(index: Int, name: String) {
