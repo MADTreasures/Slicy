@@ -932,6 +932,49 @@ class PrinterModelsTest {
     }
 
     @Test
+    fun aSettingSetBackToItsDefaultGivesEveryKindOfHotendItsOwnValueAgain() {
+        /** What the G-code says it was made with, one value per nozzle. */
+        fun speeds(file: File): String = ZipFile(file).use { zip ->
+            zip.getInputStream(zip.getEntry("Metadata/plate_1.gcode")).bufferedReader().useLines { lines ->
+                lines.first { it.startsWith("; outer_wall_speed = ") }.substringAfter(" = ")
+            }
+        }
+        val scope = EngineSession.SCOPE_PROCESS
+        val key = listOf("outer_wall_speed")
+        engine {
+            try {
+                // A standard hotend on the left, a high flow one on the right, which prints the first filament: the
+                // profile has a speed for each kind, and the settings show that of the right one.
+                setNozzleVolumeType(2, "High Flow")
+                addCube()
+                val untouched = File(work, "out/speeds-profile.gcode.3mf")
+                slice(untouched)
+                val profile = speeds(untouched)
+                val (standard, highFlow) = profile.split(",")
+                assertTrue("the profile has a speed for each kind of hotend: $profile", standard != highFlow)
+                val shown = describeSettings(scope, key).single()
+                assertEquals(highFlow, shown.default)
+                assertFalse(shown.modified)
+
+                // a value of the user applies to both kinds
+                setSetting(scope, key.single(), "150")
+                assertTrue(describeSettings(scope, key).single().modified)
+                assertTrue(catalog().processModified)
+                // A single setting is reset by setting the default that was shown. That is the value of one kind
+                // only: the other one must get its own back, not this one.
+                setSetting(scope, key.single(), shown.default)
+                assertFalse(describeSettings(scope, key).single().modified)
+                assertFalse(catalog().processModified)
+                val reset = File(work, "out/speeds-reset.gcode.3mf")
+                slice(reset)
+                assertEquals(profile, speeds(reset))
+            } finally {
+                setNozzleVolumeType(2, "Standard")
+            }
+        }
+    }
+
+    @Test
     fun theHotendsOfARackFollowTheNozzleSize() {
         engine {
             selectPrinter("Bambu Lab H2C 0.4 nozzle")

@@ -1587,6 +1587,38 @@ int variant_index(const DynamicPrintConfig &holder, const std::string &id_key, c
     return holder.get_index_for_extruder(extruder_or_zero, id_key, extruder_type, volume_type, variant_key);
 }
 
+// Index of the value that the settings show of an option of `holder`: for an option with a value per nozzle variant
+// the one of the nozzle `extruder` (1-based) with its kind of hotend.
+int shown_index(Scope::Kind kind, const DynamicPrintConfig &holder, const std::string &key, const ConfigOption &opt, int extruder,
+                ExtruderType extruder_type, NozzleVolumeType volume_type, int extruder_count)
+{
+    if (opt.is_scalar())
+        return 0;
+    const size_t size = static_cast<const ConfigOptionVectorBase &>(opt).size();
+    if (size <= 1)
+        return 0;
+    int idx = -1;
+    switch (kind) {
+    case Scope::Process:
+        if (print_options_with_variant.count(key))
+            idx = variant_index(holder, "print_extruder_id", "print_extruder_variant", extruder, extruder_type, volume_type);
+        break;
+    case Scope::Printer:
+        if (printer_options_with_variant_1.count(key))
+            idx = variant_index(holder, "printer_extruder_id", "printer_extruder_variant", extruder, extruder_type, volume_type);
+        else if (printer_options_with_variant_2.count(key))
+            idx = variant_index(holder, "printer_extruder_id", "printer_extruder_variant", extruder, extruder_type, volume_type) * 2;
+        else if (size == size_t(std::max(1, extruder_count)))
+            idx = extruder - 1;
+        break;
+    case Scope::Filament:
+        if (filament_options_with_variant.count(key))
+            idx = variant_index(holder, "", "filament_extruder_variant", 0, extruder_type, volume_type);
+        break;
+    }
+    return (idx >= 0 && size_t(idx) < size) ? idx : 0;
+}
+
 } // namespace
 
 std::string Engine::describe_settings(const std::string &scope_name, const std::vector<std::string> &keys) const
@@ -1628,31 +1660,7 @@ std::string Engine::describe_settings(const std::string &scope_name, const std::
     const NozzleVolumeType volume_type   = nozzle_volume_type_of(p->project_config(), extruder);
 
     auto index_for = [&](const DynamicPrintConfig &holder, const std::string &key, const ConfigOption &opt) -> int {
-        if (opt.is_scalar())
-            return 0;
-        const size_t size = static_cast<const ConfigOptionVectorBase &>(opt).size();
-        if (size <= 1)
-            return 0;
-        int idx = -1;
-        switch (scope.kind) {
-        case Scope::Process:
-            if (print_options_with_variant.count(key))
-                idx = variant_index(holder, "print_extruder_id", "print_extruder_variant", extruder, extruder_type, volume_type);
-            break;
-        case Scope::Printer:
-            if (printer_options_with_variant_1.count(key))
-                idx = variant_index(holder, "printer_extruder_id", "printer_extruder_variant", extruder, extruder_type, volume_type);
-            else if (printer_options_with_variant_2.count(key))
-                idx = variant_index(holder, "printer_extruder_id", "printer_extruder_variant", extruder, extruder_type, volume_type) * 2;
-            else if (size == size_t(std::max(1, p->extruder_count())))
-                idx = extruder - 1;
-            break;
-        case Scope::Filament:
-            if (filament_options_with_variant.count(key))
-                idx = variant_index(holder, "", "filament_extruder_variant", 0, extruder_type, volume_type);
-            break;
-        }
-        return (idx >= 0 && size_t(idx) < size) ? idx : 0;
+        return shown_index(scope.kind, holder, key, opt, extruder, extruder_type, volume_type, p->extruder_count());
     };
 
     json out = json::array();
@@ -1728,10 +1736,27 @@ void Engine::Impl::set_setting(const std::string &scope_name, const std::string 
     if (opt->is_scalar()) {
         opt->set(parsed.get());
     } else {
-        // The value applies to every nozzle variant of the profile.
-        auto *vec = static_cast<ConfigOptionVectorBase *>(opt);
-        for (size_t i = 0; i < vec->size(); ++i)
-            vec->set_at(parsed.get(), i, 0);
+        // The value applies to every nozzle variant of the profile. The one that describe_settings() shows as the
+        // default is the value of the profile for one variant only (a setting is reset by setting it): written to
+        // all variants it would give a standard hotend the speeds of a high flow one. With it every variant gets
+        // the value back that the profile has for it.
+        const std::vector<int>    maps     = filament_map();
+        const int                 extruder = maps.empty() ? 1 : maps.front();
+        const DynamicPrintConfig &pristine = (scope.kind == Scope::Process ? bundle.prints.get_selected_preset() : bundle.printers.get_selected_preset()).config;
+        const ConfigOption       *base     = pristine.option(key);
+        bool                      restore  = false;
+        if (base != nullptr && base->type() == opt->type()) {
+            const int shown = shown_index(scope.kind, pristine, key, *base, extruder, extruder_type_of(printer_config(), extruder),
+                                          nozzle_volume_type_of(project_config(), extruder), extruder_count());
+            restore = serialize_at(*parsed, 0) == serialize_at(*base, shown);
+        }
+        if (restore) {
+            opt->set(base);
+        } else {
+            auto *vec = static_cast<ConfigOptionVectorBase *>(opt);
+            for (size_t i = 0; i < vec->size(); ++i)
+                vec->set_at(parsed.get(), i, 0);
+        }
     }
     // (the clumping detection stays off on a printer without it, as in Bambu Studio)
     const bool clumping_off = (key == "enable_wrapping_detection" || key == "wrapping_exclude_area") && fit_clumping_check();
