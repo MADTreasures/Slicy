@@ -258,6 +258,24 @@ class StepImportTest {
     }
 
     @Test
+    fun aLongPhaseOfTheReaderStillReportsEveryFewSeconds() {
+        // One solid meshed with tiny deflections: on a PC its meshing alone takes seconds without a new percentage.
+        // The converter repeats the last one meanwhile, so that the app can tell a slow worker from a hung one.
+        val start = System.nanoTime()
+        val times = mutableListOf(start)
+        val progress = mutableListOf<Int>()
+        StepConverter.convert(sample("cylinder-hole").path, result("slow").path, StepOptions(0.000005, 0.003)) { percent, _ ->
+            times += System.nanoTime()
+            progress += percent
+        }
+        val longest = times.zipWithNext { a, b -> b - a }.max() / 1_000_000
+        println("[STEP] slow conversion: ${(times.last() - start) / 1_000_000} ms, longest silence $longest ms, reports $progress")
+        assertEquals(100, progress.last())
+        assertEquals(progress.sorted(), progress)
+        assertTrue("longest silence $longest ms", longest < 5_000)
+    }
+
+    @Test
     fun invalidConversionRequestsCannotOverwriteTheSource() {
         val input = sample("box").copyTo(File(work, "box.StEp"))
         val output = result("invalid")

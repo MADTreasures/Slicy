@@ -7,6 +7,7 @@
     <string name="notification_channel_work">Running tasks</string>
     <string name="work_slicing">Slicing…</string>
     <string name="work_sending">Sending to the printer…</string>
+    <string name="work_step">Converting the STEP file…</string>
     <string name="action_add">Add</string>
     <string name="action_arrange">Arrange</string>
     <string name="action_back">Back</string>

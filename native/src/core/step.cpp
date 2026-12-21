@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <fcntl.h>
 #include <istream>
@@ -155,11 +156,18 @@ void convert(int input, int output, Slic3r::Model &model, const Options &options
             throw Error("Invalid STEP output file", "file");
     }
 
-    int last = -1;
+    // A phase of the reader (reading the file, meshing one large solid) can take minutes on a phone without a new
+    // percentage. The last one is repeated every few seconds meanwhile: the caller takes it as a sign of life and
+    // can tell a slow conversion from a worker that hangs.
+    constexpr auto keep_alive = std::chrono::seconds(2);
+    int            last       = -1;
+    auto           reported   = std::chrono::steady_clock::now();
     auto report = [&](int percent) {
-        if (progress && percent > last) {
-            last = percent;
-            progress(percent, {});
+        const auto now = std::chrono::steady_clock::now();
+        if (progress && (percent > last || now - reported >= keep_alive)) {
+            last     = std::max(last, percent);
+            reported = now;
+            progress(last, {});
         }
     };
     auto update = [&](int stage, int current, int total, bool &stop) {

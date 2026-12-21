@@ -5,6 +5,7 @@
     <string name="notification_channel_work">Laufende Aufgaben</string>
     <string name="work_slicing">Slicen …</string>
     <string name="work_sending">Senden an den Drucker …</string>
+    <string name="work_step">Umwandeln der STEP-Datei …</string>
     <string name="action_add">Hinzufügen</string>
     <string name="action_arrange">Anordnen</string>
     <string name="action_back">Zurück</string>

@@ -96,9 +96,13 @@ internal class StepClient(
             while (true) {
                 when (val event = nextEvent()) {
                     is Event.Progress -> {
-                        if (event.percent !in last + 1..100) throw StepFailure()
-                        last = event.percent
-                        onProgress(last)
+                        // (the worker repeats its percentage every few seconds while one long phase runs: a sign of
+                        // life that only restarts the wait)
+                        if (event.percent !in last.coerceAtLeast(0)..100) throw StepFailure()
+                        if (event.percent > last) {
+                            last = event.percent
+                            onProgress(last)
+                        }
                     }
                     is Event.Connected -> throw StepFailure() // never reuse a request after reconnect
                     else -> {
@@ -124,7 +128,7 @@ internal class StepClient(
         }
     }
 
-    /** Limit silent intervals, including the initial bind. Long jobs can keep reporting progress. */
+    /** Limit silent intervals, including the initial bind. A working converter reports at least every few seconds. */
     private suspend fun nextEvent(): Event {
         checkCancelled()
         val event = withTimeoutOrNull(timeoutMs) { connection.events.receive() }
@@ -163,7 +167,8 @@ internal class StepClient(
 
     /** Binder and main-thread callbacks only post immutable values to the conversion coroutine. */
     private class Connection : ServiceConnection, IBinder.DeathRecipient {
-        // At most 101 strictly increasing progress reports plus connection and terminal events.
+        // Progress reports (at most 101 new percentages, and a repeated one every few seconds), connection and
+        // terminal events: the conversion coroutine takes each as it comes.
         val events = Channel<Event>(128)
         val replies = Messenger(Handler(Looper.getMainLooper()) { message ->
             val event = try {

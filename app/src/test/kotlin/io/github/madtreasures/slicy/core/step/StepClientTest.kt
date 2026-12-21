@@ -112,6 +112,41 @@ class StepClientTest {
     }
 
     @Test
+    fun aRepeatedPercentageKeepsALongPhaseAlive() {
+        val worker = PausedWorker(app)
+        val progress = CopyOnWriteArrayList<Int>()
+        val conversion = StepClient(app, timeoutMs = 300, cancelGraceMs = 100).startConversion(input, output) { progress += it }
+        await("request") { worker.received }
+        // one phase three times as long as the limit of silence, with the worker's sign of life every 100 ms
+        worker.send(StepProtocol.PROGRESS, 40)
+        repeat(10) {
+            Thread.sleep(100)
+            worker.send(StepProtocol.PROGRESS, 40)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        output.writeText("converted")
+        worker.send(StepProtocol.DONE)
+        val result = conversion.finish()
+        assertTrue(result.exceptionOrNull().toString(), result.isSuccess)
+        assertEquals(listOf(40), progress)
+        assertEquals(0, worker.cancellations)
+        worker.checkReleased()
+    }
+
+    @Test
+    fun aWorkerThatFallsSilentStillFails() {
+        val worker = PausedWorker(app)
+        val conversion = StepClient(app, timeoutMs = 300, cancelGraceMs = 100).startConversion(input, output)
+        await("request") { worker.received }
+        output.writeText("partial")
+        worker.send(StepProtocol.PROGRESS, 40)
+        assertTrue(conversion.finish().exceptionOrNull() is StepFailure)
+        assertEquals(1, worker.cancellations)
+        assertFalse(output.exists())
+        worker.checkReleased()
+    }
+
+    @Test
     fun earlyCancellationDoesNotBindOrCreateAnOutput() {
         val client = StepClient(app)
         client.cancel()

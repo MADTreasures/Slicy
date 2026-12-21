@@ -507,13 +507,18 @@ class EngineRepository internal constructor(
         val pending = mutableState.value.pendingStep ?: return
         val accepted = task(BusyKind.STEP) {
             mutableState.update { it.copy(pendingStep = null) }
+            // (as slicing: the app and the worker are not frozen or ended first while the app is not on screen)
+            val token = WorkService.begin(app, app.getString(R.string.work_step))
             try {
                 val converted = File(pending.file.parentFile, "model.slicystep")
                 val client = stepClientFactory()
                 stepClient = client
                 if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
                 client.convert(pending.file, converted, options) { percent ->
-                    if (stepClient === client) progress(percent, "")
+                    if (stepClient === client) {
+                        progress(percent, "")
+                        WorkService.update(token, "", percent)
+                    }
                 }
                 stepClient = null
                 if (isCancelling()) throw EngineException(EngineException.CANCELED, "")
@@ -534,6 +539,7 @@ class EngineRepository internal constructor(
                     else -> throw e
                 }
             } finally {
+                WorkService.end(token)
                 stepClient = null
                 // The directory contains the original and any partial or completed output.
                 pending.clearCache()
