@@ -108,6 +108,9 @@
     <!-- an object on the plate -->
     <string name="object_unnamed">Objekt</string>
     <string name="object_size">%1$s × %2$s × %3$s mm</string>
+    <string name="object_remove_title">Objekt von der Platte entfernen?</string>
+    <string name="object_remove_copies">%1$d Kopien</string>
+    <string name="object_remove_info">Alle Kopien dieses Objekts auf dieser Platte werden entfernt. Hat das Objekt keine Kopie auf einer anderen Platte, gehen mit ihm auch seine Markierungen verloren: Farbe, Stützen und Naht. Das lässt sich nicht rückgängig machen. Die Datei selbst bleibt unverändert.</string>
     <string name="object_outside">Dieses Objekt liegt außerhalb des Druckbereichs.</string>
     <string name="object_outside_info">Dieses Objekt liegt nicht vollständig auf der Druckplatte oder außerhalb des Bereichs, den seine Düse erreicht.</string>
     <string name="object_copies">Anzahl</string>

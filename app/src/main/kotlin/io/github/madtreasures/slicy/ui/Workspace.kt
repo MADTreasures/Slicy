@@ -540,7 +540,7 @@ private fun StepButton(label: String, onClick: () -> Unit, enabled: Boolean) {
 
 /** The name and size of the selected object, with the ways to remove it and to let go of it. */
 @Composable
-private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineRepository) {
+private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineRepository, onRemove: () -> Unit) {
     Row(Modifier.padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(
@@ -556,7 +556,7 @@ private fun ObjectTitle(obj: SceneObject, enabled: Boolean, engine: EngineReposi
                 color = SlicyColors.TextSecondary,
             )
         }
-        IconAction(SlicyIcons.Delete, stringResource(R.string.action_delete), onClick = { engine.removeObject(obj.index) }, enabled = enabled)
+        IconAction(SlicyIcons.Delete, stringResource(R.string.action_delete), onClick = onRemove, enabled = enabled)
         IconAction(SlicyIcons.Close, stringResource(R.string.action_deselect), onClick = { engine.select(-1) })
     }
 }
@@ -580,17 +580,21 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
     var askCopies by remember { mutableStateOf(false) }
     var askScale by remember { mutableStateOf(false) }
     var askMove by remember { mutableStateOf(false) }
+    var askRemove by remember { mutableStateOf(false) }
     val index = obj.index
     val here = obj.instances.filter { it.plate == state.scene.currentPlate }
     val copies = here.size
     val enabled = state.busy == null
+    // The engine removes all copies on the plate at once, and with the last copy of the object its paint, and
+    // nothing brings them back: then the app asks first. A single copy without paint goes without a question.
+    val losesMore = copies > 1 || (obj.paint.any && obj.instances.all { it.plate == state.scene.currentPlate })
 
     // where the room is short, the tools scroll below the name, which stays with its ways out
     ScrollingPanel(
         Modifier
             .navigationBarsPadding()
             .padding(bottom = 8.dp),
-        head = { ObjectTitle(obj, enabled, engine) },
+        head = { ObjectTitle(obj, enabled, engine, onRemove = { if (losesMore) askRemove = true else engine.removeObject(index) }) },
     ) { room ->
         if (here.any { !it.inside }) {
             StatusLine(
@@ -682,6 +686,17 @@ private fun ObjectPanel(obj: SceneObject, state: EngineState, engine: EngineRepo
         }
     }
 
+    if (askRemove) {
+        val name = obj.name.ifBlank { stringResource(R.string.object_unnamed) }
+        ConfirmDialog(
+            title = stringResource(R.string.object_remove_title),
+            info = stringResource(R.string.object_remove_info),
+            subject = if (copies > 1) name + " · " + stringResource(R.string.object_remove_copies, copies) else name,
+            confirmLabel = stringResource(R.string.action_remove),
+            onDismiss = { askRemove = false },
+            onConfirm = { engine.removeObject(index) },
+        )
+    }
     if (askMove) {
         MoveToPlateDialog(obj, state, onDismiss = { askMove = false }) { instance, target ->
             askMove = false

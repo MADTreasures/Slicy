@@ -8,6 +8,7 @@ import io.github.madtreasures.slicy.engine.PaintKind
 import io.github.madtreasures.slicy.gl.GlRig
 import io.github.madtreasures.slicy.gl.RigGles20
 import io.github.madtreasures.slicy.gl.RigGles30
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -86,5 +87,63 @@ class LossJourneyTest : PaintJourney() {
         pressInDialog(R.string.action_remove)
         waitFor("the filament to go", 60) { engine.busy == null && engine.catalog.projectFilaments.size == 1 }
         assertEquals(1, engine.scene.objects.single().filament)
+    }
+}
+
+/**
+ * "Von der Platte entfernen" takes all copies of the object on the plate at once, and with the last copy of the
+ * object its paint. Then it asks first; a single copy without paint goes at once, as it always did.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "de-rDE-w411dp-h891dp-xhdpi", shadows = [RigGles20::class, RigGles30::class])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class LossObjectJourneyTest : PaintJourney() {
+    private fun question(title: String) = hasText(title) and hasAnyAncestor(isDialog())
+
+    @Test
+    fun anObjectGoesWithItsCopiesOrItsPaintOnlyAfterAQuestion() {
+        GlRig.assumeAvailable()
+        openCube()
+        val title = text(R.string.object_remove_title)
+        val cube = File(folder.root, "Block.stl")
+
+        selectCube()
+        press(R.string.action_delete)
+        waitFor("the single copy to go", 60) { engine.busy == null && engine.scene.isEmpty }
+        assertFalse(exists(isDialog()))
+
+        // two copies
+        deliver(view(cube))
+        waitFor("the cube again", 60) { engine.busy == null && engine.scene.objects.size == 1 }
+        selectCube()
+        press("+")
+        waitFor("a second copy", 60) { engine.busy == null && engine.scene.objects.single().instances.size == 2 }
+        press(R.string.action_delete)
+        waitFor("the question before two copies go", 15) { exists(question(title)) }
+        assertShown(engine.scene.objects.single().name + " · " + text(R.string.object_remove_copies, 2))
+        shot("object-remove-question")
+        readInfo(title, text(R.string.object_remove_info))
+        pressInDialog(R.string.action_cancel)
+        waitFor("the question to close") { !exists(question(title)) && engine.busy == null }
+        assertEquals("nothing is removed without the answer", 2, engine.scene.objects.single().instances.size)
+        press(R.string.action_delete)
+        waitFor("the question again", 15) { exists(question(title)) }
+        pressInDialog(R.string.action_remove)
+        waitFor("both copies to go", 60) { engine.busy == null && engine.scene.isEmpty }
+
+        // one copy with painted supports: the paint goes with it
+        deliver(view(cube))
+        waitFor("the cube once more", 60) { engine.busy == null && engine.scene.objects.size == 1 }
+        enter(PaintKind.SUPPORT)
+        stripe()
+        history(1)
+        done()
+        assertTrue(engine.scene.objects.single().paint.support)
+        selectCube()
+        press(R.string.action_delete)
+        waitFor("the question before the paint goes", 15) { exists(question(title)) }
+        assertTrue("one copy: the question names the object alone", exists(hasText(engine.scene.objects.single().name) and hasAnyAncestor(isDialog())))
+        pressInDialog(R.string.action_remove)
+        waitFor("the painted copy to go", 60) { engine.busy == null && engine.scene.isEmpty }
     }
 }
