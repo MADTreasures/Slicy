@@ -1,5 +1,12 @@
 # Auftrag: Slicy fertig ausbauen (offene Funktionen von Version 2)
 
+> **Stand: erledigt, nur noch zur Dokumentation.** Dieser Auftrag beschreibt den Stand von
+> Version 2.0.0. Alle hier als „Offen“ bezeichneten Punkte sind seit Version 2.1.0 umgesetzt,
+> die Berichte dazu liegen unter `docs/next-steps/reports/`. Die Patches unter
+> `docs/next-steps/partial/` sind überholt und dürfen nicht mehr angewendet werden. Auch die
+> genannten Testzahlen gelten für 2.0.0. Den aktuellen Stand beschreibt die `README.md` im
+> Hauptverzeichnis.
+
 Du arbeitest am Repository `MADTreasures/Slicy` (GitHub, öffentlich), ausgehend vom Branch
 `claude/brave-bell-7lvphu`. Arbeite auf diesem Branch weiter oder auf einem neuen Branch davon.
 

@@ -12,7 +12,9 @@ The app is available in German and English.*
 
 > Slicy ist ein unabhängiges Projekt und kein Produkt von Bambu Lab. Nutzung auf eigene
 > Gefahr. Prüfe vor dem Start die Vorschau und lass einen laufenden Drucker nicht
-> unbeaufsichtigt. Die App wurde bisher nur mit simulierten Druckern getestet.
+> unbeaufsichtigt. An echter Hardware ist bisher wenig erprobt: Version 2.1.0 lief auf
+> einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
+> Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
 ## Neu in Version 2.1.1
 
@@ -87,8 +89,9 @@ Ein Tipp auf **ⓘ** öffnet die Erklärung zur jeweiligen Funktion oder Meldung
    Für Farben gibt es zusätzlich den Farbeimer und Höhenbereiche, für Stützen
    „Intelligent füllen“ und einen Überhangfilter. „Fertig“ übernimmt die
    Markierungen für **alle Kopien des Objekts**, auch auf anderen Platten.
-5. Mit **+** kommt eine weitere Platte hinzu. Über die Plattenleiste wechselst du
-   zwischen bis zu **36 Platten**. Du kannst sie benennen, einzelne Kopien oder
+5. Mit dem **Plattensymbol mit +** kommt eine weitere Platte hinzu. Ab der zweiten
+   Platte steht dafür ein **+** am Ende der Plattenleiste. Über die Plattenleiste
+   wechselst du zwischen bis zu **36 Platten**. Du kannst sie benennen, einzelne Kopien oder
    alle Kopien eines Objekts verschieben und alles automatisch anordnen lassen.
    „Rest verteilen“ legt überzählige Kopien und ganz außerhalb liegende Objekte
    auf neue Platten.
@@ -357,13 +360,18 @@ Mit den H2D-Profilen allein waren es rund 0,05 Sekunden und 33 MB. Die
 ARM64-Bibliothek ist unter anderem durch den STEP-Import von 15,9 MB in
 Version 1.0.0 auf 33,3 MB gewachsen.
 
-**Ein echtes Telefon und ein echter Drucker standen für die Tests nicht zur
-Verfügung.** Am Gerät zu prüfen bleiben Startzeit und Speicherbedarf mit allen
-Profilen, Geschwindigkeit der 3D-Ansicht, Touch-Bedienung, STEP-Isolierung unter
-Android, Videoausgabe über `MediaCodec` und Latenz. Auf Druckerseite sind das vor
-allem Firmware, Kalibrierung und Hotend-Auswahl, Speicherorte der Druckdateien,
-Kamera-Zertifikate und der tatsächliche Druck. Beginne mit einem kleinen Teil
-und bleibe beim ersten Druck dabei.
+**Für die automatischen Tests standen weder ein echtes Telefon noch ein echter
+Drucker zur Verfügung.** Auf echter Hardware lief bisher nur Version 2.1.0, auf
+einem Telefon an einem H2D: Dashboard, Kamerabild und 3D-Ansicht eines laufenden
+Drucks funktionierten dort. Für die anderen 15 Modelle und für alle übrigen
+Funktionen gibt es keine Bestätigung am Gerät.
+
+Am Gerät zu prüfen bleiben Startzeit und Speicherbedarf mit allen Profilen,
+Geschwindigkeit der 3D-Ansicht, Touch-Bedienung, STEP-Isolierung unter Android
+sowie Videoausgabe über `MediaCodec` und Latenz auf anderen Telefonen. Auf
+Druckerseite sind das vor allem Firmware, Kalibrierung und Hotend-Auswahl,
+Speicherorte der Druckdateien, Kamera-Zertifikate und der tatsächliche Druck.
+Beginne mit einem kleinen Teil und bleibe beim ersten Druck dabei.
 
 ## Aufbau
 
