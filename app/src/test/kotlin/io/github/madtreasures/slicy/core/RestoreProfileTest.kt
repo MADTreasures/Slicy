@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.engine.Catalog
+import io.github.madtreasures.slicy.engine.EngineSession
 import io.github.madtreasures.slicy.engine.FilamentChoice
 import io.github.madtreasures.slicy.engine.SlicerEngine
 import java.util.concurrent.TimeUnit
@@ -107,5 +108,63 @@ class RestoreProfileTest {
         val restoredRack = second.awaitCatalog().extruders.last()
         assertEquals(3, restoredRack.nozzleCount)
         assertEquals("High Flow", restoredRack.nozzleType)
+    }
+
+    /**
+     * An older version took and saved a layer height of zero. The engine does not take it anymore: the start goes on
+     * with the value of the profile, keeps what else was saved and says that something was reset.
+     */
+    @Test
+    fun aSavedValueThatIsNotTakenAnymoreDoesNotBlockTheStart() {
+        assumeTrue("needs -PslicyHostLib", !System.getProperty("slicy.hostLib").isNullOrBlank())
+        val process = EngineSession.SCOPE_PROCESS
+        val filament = EngineSession.filamentScope(0)
+        val first = EngineRepository(app, Prefs(app))
+        first.start()
+        first.selectPrinter(first.awaitCatalog().printerModels.single { it.shortName == "A1 mini" })
+        first.awaitCatalog()
+        first.resetSettings(process)
+        first.awaitCatalog()
+        first.resetSettings(filament)
+        first.awaitCatalog()
+        try {
+            val layerHeight = runBlocking { first.describeSettings(process, listOf("layer_height")) }.single().default
+            val temperature = runBlocking { first.describeSettings(filament, listOf("nozzle_temperature")) }.single().default.toInt() + 5
+            val prefs = Prefs(app)
+            assertTrue(prefs.selections.filaments.isNotEmpty())
+            prefs.selections = prefs.selections.copy(
+                processOverrides = mapOf("layer_height" to "0", "wall_loops" to "5"),
+                filamentOverrides = listOf(mapOf("filament_max_volumetric_speed" to "0", "nozzle_temperature" to "$temperature")),
+            )
+
+            val second = EngineRepository(app, prefs)
+            second.start()
+            second.awaitCatalog()
+            val restored = runBlocking { second.describeSettings(process, listOf("layer_height", "wall_loops")) }
+            assertEquals(layerHeight, restored[0].value)
+            assertFalse(restored[0].modified)
+            assertEquals("5", restored[1].value)
+            val material = runBlocking { second.describeSettings(filament, listOf("filament_max_volumetric_speed", "nozzle_temperature")) }
+            assertFalse(material[0].modified)
+            assertEquals("$temperature", material[1].value)
+            val warning = runBlocking { withTimeout(2000) { second.notices.first() } } as Notice.Failure
+            assertEquals(R.string.profile_restored_default_info, warning.infoRes)
+            // saved again without what was not taken
+            assertEquals(mapOf("wall_loops" to "5"), prefs.selections.processOverrides)
+            assertEquals(listOf(mapOf("nozzle_temperature" to "$temperature")), prefs.selections.filamentOverrides)
+
+            // setting it again is refused with the app's own text, and the profile's value stays
+            assertEquals(app.getString(R.string.settings_out_of_range), runBlocking { second.setSetting(process, "layer_height", "0") })
+            assertEquals(layerHeight, runBlocking { second.describeSettings(process, listOf("layer_height")) }.single().value)
+            assertEquals(null, runBlocking { second.setSetting(process, "layer_height", "0.12") })
+            assertEquals("0.12", runBlocking { second.describeSettings(process, listOf("layer_height")) }.single().value)
+        } finally {
+            runBlocking {
+                SlicerEngine.run {
+                    resetSettings(process)
+                    resetSettings(filament)
+                }
+            }
+        }
     }
 }

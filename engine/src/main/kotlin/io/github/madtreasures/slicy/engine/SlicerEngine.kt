@@ -140,6 +140,10 @@ class EngineSession internal constructor() {
      * Sets an option ([SCOPE_PROCESS], [SCOPE_PRINTER] or [filamentScope]). As in Bambu Studio, the clumping detection
      * (process option "enable_wrapping_detection") stays off on a printer without it, and selecting such a printer
      * switches it off.
+     *
+     * A number that Bambu Studio does not take either is refused with [EngineException.OUT_OF_RANGE] and changes
+     * nothing: one outside [SettingInfo.min] .. [SettingInfo.max], a layer height or first layer height of zero.
+     * The [SettingInfo.default] is always taken.
      */
     fun setSetting(scope: String, key: String, value: String) = NativeEngine.nativeSetSetting(scope, key, value)
 

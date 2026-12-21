@@ -997,7 +997,8 @@ class EngineRepository internal constructor(
             change(persist = true) { setSetting(scope, key, value) }
             null
         } catch (e: EngineException) {
-            describe(e)
+            // the engine's own text for this is English only
+            if (e.code == EngineException.OUT_OF_RANGE) app.getString(R.string.settings_out_of_range) else describe(e)
         }
 
     fun resetSettings(scope: String) = configure { resetSettings(scope) }

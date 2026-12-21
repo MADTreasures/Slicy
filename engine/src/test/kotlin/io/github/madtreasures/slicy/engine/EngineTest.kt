@@ -190,6 +190,70 @@ class EngineTest {
         assertEquals("0.2", engine { describeSettings(EngineSession.SCOPE_PROCESS, listOf("layer_height")) }[0].value)
     }
 
+    /**
+     * A number that Bambu Studio does not take is refused and changes nothing. With a layer height of zero, which
+     * was taken and saved, the next slice used up the memory.
+     */
+    @Test
+    fun numbersThatASettingDoesNotTakeAreRefused() {
+        fun refused(scope: String, key: String, value: String) {
+            val before = engine { describeSettings(scope, listOf(key)) }.single()
+            try {
+                engine { setSetting(scope, key, value) }
+                fail("$key took $value")
+            } catch (e: EngineException) {
+                assertEquals("$key = $value", EngineException.OUT_OF_RANGE, e.code)
+            }
+            assertEquals("$key after $value", before, engine { describeSettings(scope, listOf(key)) }.single())
+        }
+        val process = EngineSession.SCOPE_PROCESS
+        val filament = EngineSession.filamentScope(0)
+        // what Bambu Studio sets back with a message
+        refused(process, "layer_height", "0")
+        refused(process, "initial_layer_print_height", "0")
+        refused(filament, "filament_max_volumetric_speed", "0")
+        refused(filament, "filament_max_volumetric_speed", "0.4")
+        // outside the limits that its input fields hold a number to
+        refused(process, "layer_height", "-0.2")
+        refused(process, "sparse_infill_density", "150%")
+        refused(process, "wall_loops", "-3")
+        refused(filament, "filament_max_volumetric_speed", "250")
+        assertFalse(engine { catalog() }.processModified)
+        assertFalse(engine { catalog() }.projectFilaments[0].modified)
+        // the limit that is shown is the one that holds
+        assertEquals(0.5, engine { describeSettings(filament, listOf("filament_max_volumetric_speed")) }.single().min!!, 1e-9)
+    }
+
+    /** What Bambu Studio takes is taken, also where it makes little sense, and a setting can always be set back. */
+    @Test
+    fun numbersThatBambuStudioTakesAreTaken() {
+        fun taken(scope: String, key: String, value: String) {
+            val before = engine { describeSettings(scope, listOf(key)) }.single()
+            assertFalse("$key is untouched", before.modified)
+            engine { setSetting(scope, key, value) }
+            val changed = engine { describeSettings(scope, listOf(key)) }.single()
+            assertEquals(key, value, changed.value)
+            assertTrue("$key = $value", changed.modified)
+            engine { setSetting(scope, key, before.default) }
+            assertEquals("$key set back", before, engine { describeSettings(scope, listOf(key)) }.single())
+        }
+        val process = EngineSession.SCOPE_PROCESS
+        val filament = EngineSession.filamentScope(0)
+        taken(process, "layer_height", "0.12")
+        taken(process, "initial_layer_print_height", "0.3")
+        taken(process, "sparse_infill_density", "100%")
+        taken(process, "wall_loops", "0")
+        taken(filament, "filament_max_volumetric_speed", "0.5")
+        taken(filament, "filament_max_volumetric_speed", "200")
+        // no lower limit in Bambu Studio, and above the upper one it asks and then takes the value
+        taken(filament, "filament_flow_ratio", "0")
+        taken(filament, "filament_flow_ratio", "2.5")
+        // zero is inside the limits
+        taken(process, "wall_transition_length", "0%")
+        // a list of choices that also takes typed numbers is not held to the limits
+        taken(process, "support_interface_bottom_layers", "-5")
+    }
+
     @Test
     fun filamentsCanBeChosenPerNozzle() {
         val catalog = engine {

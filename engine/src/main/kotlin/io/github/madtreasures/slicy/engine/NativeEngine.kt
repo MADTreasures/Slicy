@@ -132,6 +132,9 @@ class EngineException(val code: String, message: String) : RuntimeException(mess
 
         /** a painting session refuses the call, or there is no (valid) session */
         const val PAINT_SESSION = "paint_session"
+
+        /** a number that a setting does not take */
+        const val OUT_OF_RANGE = "out_of_range"
     }
 }
 

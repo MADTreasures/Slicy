@@ -33,6 +33,7 @@ namespace slicy {
 //   "last_plate"    the only plate of the project cannot be removed
 //   "not_sliced"    a plate has no valid slice (export_plates(), load_plate_toolpaths())
 //   "paint_session" refused because a painting session is open, or there is no (valid) session; see paint_begin()
+//   "out_of_range"  set_setting() got a number that the setting does not take
 class Error : public std::runtime_error
 {
 public:
@@ -222,6 +223,10 @@ public:
     // (the same strings that appear in Bambu Studio's JSON presets, e.g. "0.2", "1", "15%", "grid").
     // It applies to every kind of nozzle of the profile. Setting the "default" that describe_settings() shows resets
     // the option: every kind of nozzle gets back the value that the profile has for it.
+    // A number that Bambu Studio does not take either is refused (error "out_of_range", nothing changed): one outside
+    // "min" .. "max" of describe_settings(), a layer height or first layer height of zero. As in Bambu Studio, the
+    // flow ratio of a filament and a whole number with a list of choices are not held to these limits. The value of
+    // the profile itself is always taken.
     // As in Bambu Studio, the clumping detection (process option "enable_wrapping_detection") stays off on a printer
     // without it (whose profile has no "wrapping_exclude_area"); selecting such a printer switches it off.
     void set_setting(const std::string &scope, const std::string &key, const std::string &value);

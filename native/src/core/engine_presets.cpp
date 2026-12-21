@@ -145,6 +145,64 @@ std::unique_ptr<ConfigOption> parse_single(const ConfigOption &like, const std::
     return tmp;
 }
 
+// A limit of the definition of an option, if it has one (they default to the largest numbers).
+bool has_limit(double limit, int unset)
+{
+    return std::abs(limit) < 1e9 && limit != unset;
+}
+
+// The smallest maximum volumetric speed of a filament: Bambu Studio sets a smaller one back to it
+// (ConfigManipulation::check_filament_max_volumetric_speed()).
+constexpr double MIN_VOLUMETRIC_SPEED = 0.5;
+
+// Refuses a number that Bambu Studio does not take for a setting either:
+// - one outside the limits of the definition. Bambu Studio's input fields hold a number to them: the text field
+//   (Field::get_value_by_opt_type()) and the spinner for whole numbers. Not held to them, and not checked here, are
+//   the flow ratio of a filament (allowed after a question), a whole number with a list of choices that also takes
+//   typed input, and a length that may be a percentage.
+// - a layer height or first layer height of zero and a maximum volumetric speed below 0.5 mm3/s, which Bambu Studio
+//   takes back with a message (ConfigManipulation). With a layer height of zero slicing used up the memory.
+void check_setting_range(const std::string &key, const std::string &value, const ConfigOption &parsed)
+{
+    double number  = 0.;
+    bool   spinner = false;
+    switch (parsed.type()) {
+    case coFloat:
+    case coPercent: number = parsed.getFloat(); break;
+    case coInt:
+        number  = parsed.getInt();
+        spinner = true;
+        break;
+    case coFloats:
+    case coPercents: {
+        const auto &list = static_cast<const ConfigOptionVector<double> &>(parsed);
+        if (list.values.empty() || list.is_nil(0))
+            return;
+        number = list.values.front();
+        break;
+    }
+    case coInts: {
+        const auto &list = static_cast<const ConfigOptionVector<int> &>(parsed);
+        if (list.values.empty() || list.is_nil(0))
+            return;
+        number  = list.values.front();
+        spinner = true;
+        break;
+    }
+    default: return;
+    }
+    const ConfigOptionDef *def     = print_config_def.get(key);
+    bool                   refused = false;
+    if (def != nullptr && key != "filament_flow_ratio" && !(spinner && def->gui_type == ConfigOptionDef::GUIType::i_enum_open))
+        refused = (has_limit(def->min, INT_MIN) && number < def->min) || (has_limit(def->max, INT_MAX) && number > def->max);
+    if (key == "layer_height" || key == "initial_layer_print_height")
+        refused = refused || number < EPSILON;
+    if (key == "filament_max_volumetric_speed")
+        refused = refused || number < MIN_VOLUMETRIC_SPEED;
+    if (refused)
+        throw Error("Value " + value + " is out of range for setting " + key, "out_of_range");
+}
+
 struct Scope
 {
     enum Kind { Process, Printer, Filament } kind = Process;
@@ -1678,9 +1736,11 @@ std::string Engine::describe_settings(const std::string &scope_name, const std::
         item["type"]     = option_type_name(def->type);
         item["nullable"] = def->nullable;
         // limits are only reported when the engine defines them
-        if (std::abs(double(def->min)) < 1e9 && def->min != INT_MIN)
+        if (key == "filament_max_volumetric_speed")
+            item["min"] = MIN_VOLUMETRIC_SPEED; // what set_setting() takes, see check_setting_range()
+        else if (has_limit(def->min, INT_MIN))
             item["min"] = def->min;
-        if (std::abs(double(def->max)) < 1e9 && def->max != INT_MAX)
+        if (has_limit(def->max, INT_MAX))
             item["max"] = def->max;
         if (!def->enum_values.empty()) {
             json values = json::array(), labels = json::array();
@@ -1733,30 +1793,31 @@ void Engine::Impl::set_setting(const std::string &scope_name, const std::string 
     if (opt == nullptr)
         throw Error(std::string(scope.kind == Scope::Process ? "Not a process setting: " : "Not a printer setting: ") + key);
     std::unique_ptr<ConfigOption> parsed = parse_single(*opt, key, value);
+    // The value that describe_settings() shows as the default: that of the profile, for an option with a value per
+    // nozzle variant the one of the variant shown. A setting is reset by setting it, so it is always taken.
+    const std::vector<int>    maps     = filament_map();
+    const int                 extruder = maps.empty() ? 1 : maps.front();
+    const DynamicPrintConfig &pristine = (scope.kind == Scope::Process ? bundle.prints.get_selected_preset() : bundle.printers.get_selected_preset()).config;
+    const ConfigOption       *base     = pristine.option(key);
+    bool                      restore  = false;
+    if (base != nullptr && base->type() == opt->type()) {
+        const int shown = shown_index(scope.kind, pristine, key, *base, extruder, extruder_type_of(printer_config(), extruder),
+                                      nozzle_volume_type_of(project_config(), extruder), extruder_count());
+        restore = serialize_at(*parsed, 0) == serialize_at(*base, shown);
+    }
+    if (!restore)
+        check_setting_range(key, value, *parsed);
     if (opt->is_scalar()) {
         opt->set(parsed.get());
+    } else if (restore) {
+        // Written to all variants, the value of the one shown would give a standard hotend the speeds of a high
+        // flow one: every variant gets back the value that the profile has for it.
+        opt->set(base);
     } else {
-        // The value applies to every nozzle variant of the profile. The one that describe_settings() shows as the
-        // default is the value of the profile for one variant only (a setting is reset by setting it): written to
-        // all variants it would give a standard hotend the speeds of a high flow one. With it every variant gets
-        // the value back that the profile has for it.
-        const std::vector<int>    maps     = filament_map();
-        const int                 extruder = maps.empty() ? 1 : maps.front();
-        const DynamicPrintConfig &pristine = (scope.kind == Scope::Process ? bundle.prints.get_selected_preset() : bundle.printers.get_selected_preset()).config;
-        const ConfigOption       *base     = pristine.option(key);
-        bool                      restore  = false;
-        if (base != nullptr && base->type() == opt->type()) {
-            const int shown = shown_index(scope.kind, pristine, key, *base, extruder, extruder_type_of(printer_config(), extruder),
-                                          nozzle_volume_type_of(project_config(), extruder), extruder_count());
-            restore = serialize_at(*parsed, 0) == serialize_at(*base, shown);
-        }
-        if (restore) {
-            opt->set(base);
-        } else {
-            auto *vec = static_cast<ConfigOptionVectorBase *>(opt);
-            for (size_t i = 0; i < vec->size(); ++i)
-                vec->set_at(parsed.get(), i, 0);
-        }
+        // The value applies to every nozzle variant of the profile.
+        auto *vec = static_cast<ConfigOptionVectorBase *>(opt);
+        for (size_t i = 0; i < vec->size(); ++i)
+            vec->set_at(parsed.get(), i, 0);
     }
     // (the clumping detection stays off on a printer without it, as in Bambu Studio)
     const bool clumping_off = (key == "enable_wrapping_detection" || key == "wrapping_exclude_area") && fit_clumping_check();
@@ -1772,7 +1833,7 @@ void Engine::Impl::set_filament_override(size_t filament, const std::string &key
     const ConfigOption *opt    = preset != nullptr ? preset->config.option(key) : nullptr;
     if (opt == nullptr)
         throw Error("Not a filament setting: " + key);
-    parse_single(*opt, key, value); // validates
+    const std::unique_ptr<ConfigOption> parsed = parse_single(*opt, key, value); // validates
     // An override equal to the preset value is no override.
     const std::vector<int> maps     = filament_map();
     const int              extruder = filament < maps.size() ? maps[filament] : 1;
@@ -1780,10 +1841,12 @@ void Engine::Impl::set_filament_override(size_t filament, const std::string &key
     if (!opt->is_scalar() && filament_options_with_variant.count(key))
         idx = std::max(0, preset->config.get_index_for_extruder(0, "", extruder_type_of(printer_config(), extruder),
                                                                 nozzle_volume_type_of(project_config(), extruder), "filament_extruder_variant"));
-    if (serialize_at(*opt, idx) == value)
+    if (serialize_at(*opt, idx) == value) {
         filament_overrides[filament].erase(key);
-    else
+    } else {
+        check_setting_range(key, value, *parsed);
         filament_overrides[filament][key] = value;
+    }
 }
 
 void Engine::reset_settings(const std::string &scope_name)
