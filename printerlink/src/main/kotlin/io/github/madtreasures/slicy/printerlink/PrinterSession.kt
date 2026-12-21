@@ -522,6 +522,23 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
     fun stopPrint(): String = sendCommand("print", "stop", qos = 1, extra = mapOf("param" to ""))
 
     /**
+     * Switches the chamber light on or off as Bambu Studio does (DevLamp::CtrlSetChamberLight):
+     * one command for the light "chamber_light" and one for "chamber_light2", the second light of
+     * the H2 printers, to every model; the printers ignore a light they do not have. Neither
+     * command needs the developer mode of the LAN mode. The printer reports the new state with
+     * its status ([PrinterStatus.chamberLight]).
+     *
+     * @return false if a command did not go out because there is no connection
+     */
+    fun setChamberLight(on: Boolean): Boolean {
+        var sent = true
+        for (node in CHAMBER_LIGHTS) {
+            if (publishOrNull(lightCommand(nextSequenceId(), node, on), qos = 0) == null) sent = false
+        }
+        return sent
+    }
+
+    /**
      * Uploads a print file to the printer's storage (external storage: USB stick / SD card).
      * Blocks until the printer has confirmed the file.
      *
@@ -940,6 +957,29 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
          * connection by accident (see [MqttClient]'s pings).
          */
         internal const val RECONNECT_AFTER_SILENCE_MS = 90_000L
+
+        /** The lights that [setChamberLight] switches, in Bambu Studio's order. */
+        internal val CHAMBER_LIGHTS = listOf("chamber_light", "chamber_light2")
+
+        /**
+         * Bambu Studio's command for one light (DevLamp::command_set_chamber_light and
+         * command_set_chamber_light2, with their default times, which only count for flashing).
+         */
+        internal fun lightCommand(sequenceId: String, node: String, on: Boolean): JsonObject = buildJsonObject {
+            put(
+                "system",
+                buildJsonObject {
+                    put("command", "ledctrl")
+                    put("led_node", node)
+                    put("sequence_id", sequenceId)
+                    put("led_mode", if (on) "on" else "off")
+                    put("led_on_time", 500)
+                    put("led_off_time", 500)
+                    put("loop_times", 1)
+                    put("interval_time", 1000)
+                },
+            )
+        }
 
         /**
          * Connects once to read the printer's certificate, without logging in. Used when a printer

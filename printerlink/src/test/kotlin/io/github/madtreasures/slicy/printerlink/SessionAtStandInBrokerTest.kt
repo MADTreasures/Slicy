@@ -282,4 +282,31 @@ class SessionAtStandInBrokerTest {
         assertEquals(1, broker.connections.get())
         assertEquals(listOf(LinkState.Connecting, LinkState.Online), recorder.states.toList())
     }
+
+    @Test
+    fun theChamberLightIsSwitchedAsBambuStudioDoes() {
+        val session = session()
+        assertEquals("no connection yet", false, session.setChamberLight(true))
+        session.start()
+        waitFor("the connection") { session.linkState is LinkState.Online }
+        assertTrue(session.setChamberLight(false))
+        assertTrue(session.setChamberLight(true))
+        fun commands() = broker.published.filter { "\"ledctrl\"" in it.second }
+        waitFor("four commands") { commands().size == 4 }
+        assertTrue(commands().all { it.first == "device/${TestData.SERIAL}/request" })
+        val lights = commands().map { TestData.parse(it.second).obj("system")!! }
+        assertEquals(listOf("chamber_light", "chamber_light2", "chamber_light", "chamber_light2"), lights.map { it.str("led_node") })
+        assertEquals(listOf("off", "off", "on", "on"), lights.map { it.str("led_mode") })
+        assertEquals("a sequence number of its own for each", 4, lights.map { it.str("sequence_id") }.toSet().size)
+        for (light in lights) {
+            assertEquals("ledctrl", light.str("command"))
+            assertEquals(500L, light.long("led_on_time"))
+            assertEquals(500L, light.long("led_off_time"))
+            assertEquals(1L, light.long("loop_times"))
+            assertEquals(1000L, light.long("interval_time"))
+        }
+        // The printer reports the new state.
+        broker.publish(REPORT, """{"print":{"command":"push_status","lights_report":[{"node":"chamber_light","mode":"on"}]}}""")
+        waitFor("the state of the light") { session.status.chamberLight == true }
+    }
 }

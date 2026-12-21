@@ -164,6 +164,46 @@ object SlicyIcons {
         }
     }
 
+    /** A light bulb: the printer's lamp while it is off. */
+    val Lamp: ImageVector by lazy { icon("Lamp") { bulb() } }
+
+    /** The light bulb with rays: the printer's lamp while it is on. */
+    val LampOn: ImageVector by lazy {
+        icon("LampOn") {
+            bulb()
+            line {
+                moveTo(12f, 1.2f)
+                lineTo(12f, 2.4f)
+                moveTo(5.2f, 3.6f)
+                lineTo(6.1f, 4.5f)
+                moveTo(18.8f, 3.6f)
+                lineTo(17.9f, 4.5f)
+                moveTo(2.4f, 9.6f)
+                lineTo(3.6f, 9.6f)
+                moveTo(21.6f, 9.6f)
+                lineTo(20.4f, 9.6f)
+            }
+        }
+    }
+
+    private fun IconBuilder.bulb() {
+        line {
+            moveTo(9.6f, 16.2f)
+            lineTo(9.6f, 14.6f)
+            curveTo(8f, 13.6f, 7f, 11.8f, 7f, 9.6f)
+            arcToRelative(5f, 5f, 0f, false, true, 10f, 0f)
+            curveTo(17f, 11.8f, 16f, 13.6f, 14.4f, 14.6f)
+            lineTo(14.4f, 16.2f)
+            close()
+        }
+        line {
+            moveTo(9.8f, 18.8f)
+            lineTo(14.2f, 18.8f)
+            moveTo(10.8f, 21.3f)
+            lineTo(13.2f, 21.3f)
+        }
+    }
+
     val Fan: ImageVector by lazy {
         icon("Fan") {
             // four blades, each swept to the same side

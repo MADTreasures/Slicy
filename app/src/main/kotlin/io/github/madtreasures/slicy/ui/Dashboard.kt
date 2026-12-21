@@ -24,9 +24,11 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +66,7 @@ import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.printerlink.LinkState
 import io.github.madtreasures.slicy.printerlink.StorageState
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** What the printer's page can ask for. */
 class DashboardActions(
@@ -76,6 +79,7 @@ class DashboardActions(
     val onPause: () -> Unit = {},
     val onResume: () -> Unit = {},
     val onStop: () -> Unit = {},
+    val onChamberLight: (Boolean) -> Unit = {},
 )
 
 /**
@@ -123,6 +127,7 @@ fun DashboardTab(
             onPause = { printers.pausePrint() },
             onResume = { printers.resumePrint() },
             onStop = { printers.stopPrint() },
+            onChamberLight = { printers.setChamberLight(it) },
         ),
         heroMode = ui.heroMode,
         onHeroMode = { ui.heroMode = it },
@@ -360,8 +365,39 @@ private fun DashboardBar(state: PrintersState, model: DashboardModel, actions: D
                 }
             }
             LinkDot(state.link)
+            if (state.link is LinkState.Online) ChamberLightSwitch(state.status.chamberLight, active.id, actions.onChamberLight)
         }
         IconAction(SlicyIcons.Gear, stringResource(R.string.printer_settings), actions.onOpenSettings, Modifier.size(52.dp))
+    }
+}
+
+/**
+ * The switch of the printer's lamp. It shows the state that the printer reports; after a tap it
+ * shows the new state at once, until the printer reports it, or for 8 s if the printer does not.
+ */
+@Composable
+private fun ChamberLightSwitch(reported: Boolean?, printerId: String, onSwitch: (Boolean) -> Unit) {
+    var wanted by remember(printerId) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(wanted, reported) {
+        val target = wanted ?: return@LaunchedEffect
+        if (reported != target) delay(8_000)
+        wanted = null
+    }
+    val on = wanted ?: (reported == true)
+    IconToggleButton(
+        checked = on,
+        onCheckedChange = {
+            wanted = it
+            onSwitch(it)
+        },
+        modifier = Modifier.size(52.dp),
+    ) {
+        Icon(
+            if (on) SlicyIcons.LampOn else SlicyIcons.Lamp,
+            contentDescription = stringResource(R.string.printer_lamp),
+            tint = if (on) SlicyColors.Cyan else SlicyColors.Text,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

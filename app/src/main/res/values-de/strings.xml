@@ -176,6 +176,7 @@
     <string name="printer_add">Drucker hinzufügen</string>
     <string name="printer_edit">Drucker bearbeiten</string>
     <string name="printer_settings">Drucker-Einstellungen</string>
+    <string name="printer_lamp">Lampe</string>
     <string name="printer_switch">Drucker wechseln</string>
     <string name="printer_none">Noch ist kein Drucker eingerichtet.</string>
     <string name="printer_none_info">Die App findet Drucker im selben WLAN; die IP-Adresse lässt sich auch von Hand eingeben.</string>

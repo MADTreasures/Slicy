@@ -449,6 +449,9 @@ class PrinterRepository(
 
     fun resumePrint() = command { it.resumePrint() }
 
+    /** Switches the lamp of the printer in use on or off; its status reports the new state. */
+    fun setChamberLight(on: Boolean) = command { it.setChamberLight(on) }
+
     fun stopPrint() {
         val current = session ?: return
         // the end that the printer reports next is that of a job that was cancelled, not one that
