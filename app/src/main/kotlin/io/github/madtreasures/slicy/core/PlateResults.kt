@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.core
 
 import io.github.madtreasures.slicy.core.history.JobSnapshot
+import io.github.madtreasures.slicy.engine.EngineException
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.ToolpathData
 import java.io.File
@@ -33,8 +34,26 @@ internal fun Scene.matchesArchive(previous: Map<Int, SliceOutcome>, bytes: Long)
 }
 
 /**
+ * A cancel stopped the writing of the file, so that it is still the one of [previous]: whether all
+ * that it holds is still valid. Plates that have been sliced since are not in it; they do not
+ * count. Only for a slicing run, which never edits the model stored in the file.
+ */
+internal fun Scene.keepsArchive(previous: Map<Int, SliceOutcome>, bytes: Long): Boolean {
+    if (bytes <= 0) return false
+    val archived = previous.filterValues { it.result.printable && it.result.size == bytes }
+    if (archived.isEmpty()) return false
+    return archived.all { (index, outcome) ->
+        val plate = plates.getOrNull(index)
+        plate != null && plate.sliced && outcome.result.copy(output = "", size = 0) == plate.summary
+    }
+}
+
+/**
  * The fingerprints live in the engine. Only a plate with a valid summary there can contribute
  * to a preview or a print. Cache the small height arrays for history, never a list of tool paths.
+ * @param behind the file is not the one of these plates, but at best the one of [previous] (see
+ * [keepsArchive]): a plate that is not in it has no result to show, since that could be neither
+ * saved nor sent. Slicing it again brings it back.
  */
 internal fun Scene.sliceOutcomes(
     previous: Map<Int, SliceOutcome>,
@@ -43,6 +62,7 @@ internal fun Scene.sliceOutcomes(
     bytes: Long,
     name: String,
     serial: Long,
+    behind: Boolean = false,
     load: (Int) -> ToolpathData?,
 ): Map<Int, SliceOutcome> = buildMap {
     for (plate in plates) {
@@ -51,6 +71,8 @@ internal fun Scene.sliceOutcomes(
         val index = plate.index
         val oldIndex = if (removedPlate in 0..index) index + 1 else index
         val old = previous[oldIndex]?.takeIf { it.result.copy(output = "", size = 0) == result }
+        // (a result that cannot be printed is in no file anyway)
+        if (behind && (old == null || (result.printable && (bytes <= 0 || old.result.size != bytes)))) continue
         val current = index == currentPlate
         val paths = when {
             current -> old?.toolpaths ?: load(index)
@@ -61,4 +83,20 @@ internal fun Scene.sliceOutcomes(
         val exported = if (bytes > 0) result.copy(output = file.absolutePath, size = bytes) else result
         put(index, SliceOutcome(exported, paths.takeIf { current }, file, name, serial, index, heights))
     }
+}
+
+/**
+ * The tool paths of a plate for its preview, null if they cannot be had: they are large. A cancel
+ * stops reading them as it stops the slicing, but the plate has its result and that is shown. What
+ * a cancel stopped is therefore read once more: a preview is missing for lack of memory only.
+ */
+internal fun previewOrNull(read: () -> ToolpathData): ToolpathData? = try {
+    try {
+        read()
+    } catch (e: EngineException) {
+        if (e.code != EngineException.CANCELED) throw e
+        read()
+    }
+} catch (e: Throwable) {
+    null // A missing preview must not prevent printing the valid G-code.
 }

@@ -320,17 +320,33 @@ class EngineRepository internal constructor(
             else takeSnapshot(old, reload, persist, failure)
             val scene = snapshot.scene
             val output = outputFile
-            fun reusable() = (selectOnly || (slicing != null && isCancelling())) && scene.matchesArchive(before.slices, output.length())
+            fun cancelled() = slicing != null && isCancelling()
+            fun reusable() = (selectOnly || cancelled()) && scene.matchesArchive(before.slices, output.length())
+            // A cancel does not take away what was sliced before it: that is written like the result
+            // of a whole run. Only where the file cannot be written it stays behind what is sliced.
+            var behind = false
             val size = try {
                 if (reusable()) output.length() else updateArchive(scene, slicing, failure)
             } catch (e: Throwable) {
                 archiveError = e
-                // The printer file may have been ready before we were asked to cancel the export.
-                if (reusable()) {
-                    output.length()
-                } else {
-                    output.delete()
-                    0L
+                when {
+                    // The printer file may have been ready before we were asked to cancel the export.
+                    reusable() -> output.length()
+                    // The cancel stopped the writing itself, or what was sliced before the cancel could
+                    // not be written. The file of before stays if all that it holds is still valid.
+                    cancelled() -> {
+                        behind = true
+                        if (scene.keepsArchive(before.slices, output.length())) {
+                            output.length()
+                        } else {
+                            output.delete()
+                            0L
+                        }
+                    }
+                    else -> {
+                        output.delete()
+                        0L
+                    }
                 }
             } finally {
                 stagingFile.delete()
@@ -344,7 +360,7 @@ class EngineRepository internal constructor(
             }
             if (slicing != null && failure == null && !isCancelling()) sliceSerial++
             val outcomes = try {
-                scene.sliceOutcomes(previous, dropped, output, size, name, sliceSerial) { plate ->
+                scene.sliceOutcomes(previous, dropped, output, size, name, sliceSerial, behind) { plate ->
                     previewPaths(plate, slicing)
                 }
             } finally {
@@ -1066,13 +1082,15 @@ class EngineRepository internal constructor(
     }
 
     /** Replace the shared file only once it is complete. It also contains the unsliced model of
-     * every plate, so even an edit to an unsliced plate can require a new export. */
+     * every plate, so even an edit to an unsliced plate can require a new export. A run that was
+     * cancelled is no exception: the plates that it finished, and those that were valid before, are
+     * written as after a failure. */
     private fun EngineSession.updateArchive(scene: Scene, run: Slicing?, failure: Throwable?): Long {
         val output = outputFile
         val pending = stagingFile
         val single = scene.plates.size == 1
         val ready = single && run?.all == false && failure == null
-        if (isCancelling() || (!ready && scene.plates.none { it.sliced && it.summary?.printable == true })) {
+        if (!ready && scene.plates.none { it.sliced && it.summary?.printable == true }) {
             output.delete()
             return 0
         }
@@ -1088,17 +1106,14 @@ class EngineRepository internal constructor(
         return output.length()
     }
 
-    private fun EngineSession.previewPaths(plate: Int, run: Slicing?): ToolpathData? {
-        if (isCancelling()) return null
-        return try {
+    private fun EngineSession.previewPaths(plate: Int, run: Slicing?): ToolpathData? = try {
+        previewOrNull {
             run?.reading(plate)
             loadPlateToolpaths(plate)
             toolpaths()
-        } catch (e: Throwable) {
-            null // A missing preview must not prevent printing the valid G-code.
-        } finally {
-            releaseToolpaths()
         }
+    } finally {
+        releaseToolpaths()
     }
 
     /** Stops slicing in the scene engine or a STEP conversion in its isolated process. */
