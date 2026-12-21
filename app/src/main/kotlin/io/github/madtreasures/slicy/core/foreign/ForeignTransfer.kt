@@ -28,16 +28,55 @@ internal fun foreignFreeBytes(directory: File): Long = directory.usableSpace
 
 private val innerPlate = Regex("""plate_\d+\.gcode""", RegexOption.IGNORE_CASE)
 
+/** Characters that a file name on the printer's storage cannot have. */
+private const val NOT_IN_FILE_NAMES = "/\\:*?\"<>|"
+
+private val xmlReference = Regex("""&(amp|lt|gt|quot|apos|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});""")
+
+/** [text] with the references of XML (&amp; &lt; &#38; ...) as the characters they stand for, in one pass. */
+private fun xmlDecoded(text: String): String = xmlReference.replace(text) { match ->
+    when (val ref = match.groupValues[1]) {
+        "amp" -> "&"
+        "lt" -> "<"
+        "gt" -> ">"
+        "quot" -> "\""
+        "apos" -> "'"
+        else -> {
+            val code = if (ref[1] == 'x' || ref[1] == 'X') ref.drop(2).toIntOrNull(16) else ref.drop(1).toIntOrNull()
+            if (code == null || code == 0 || !Character.isValidCodePoint(code)) match.value else String(Character.toChars(code))
+        }
+    }
+}
+
+/**
+ * The names under which the printer may keep the print file of a job with this [title]. The printer
+ * reports the title as it was given, but writes each character that a file name cannot have as its
+ * code in two lowercase hex digits ("Hase / Osterhase" is kept as "Hase 2f Osterhase"), and a title
+ * that arrives with XML references (&amp;) has the real characters in the file's name (found on
+ * printers by the Home Assistant integration, pybambu/models.py). A title with a separator is never
+ * a file name itself, and its last part could be the name of an unrelated file.
+ */
+private fun titleNames(title: String): List<String> {
+    val names = LinkedHashSet<String>()
+    for (spelling in listOf(title, xmlDecoded(title))) {
+        if ('/' !in spelling && '\\' !in spelling) names.add(spelling)
+        // (a title like "../x" has a spelling that begins with dots: no model is kept under such a name)
+        val hex = buildString { for (c in spelling) if (c in NOT_IN_FILE_NAMES) append(c.code.toString(16).padStart(2, '0')) else append(c) }
+        if (hex != spelling && !hex.startsWith('.')) names.add(hex)
+    }
+    return names.filter(::usable)
+}
+
+/** Whether a file on the printer may be asked for under [name]: it becomes part of an FTP command. */
+private fun usable(name: String): Boolean =
+    name.isNotEmpty() && name.length <= 200 && name.none { it.isISOControl() } && name != "." && name != ".." && !innerPlate.matches(name)
+
 /** Only names from the current report. A printer can reuse the task id of a previous upload. */
 internal fun foreignCandidates(job: ForeignJob): List<String> {
-    fun name(raw: String): String {
-        val leaf = raw.substringAfterLast('/').substringAfterLast('\\').trim()
-        if (leaf.length > 200 || leaf.any { it.isISOControl() } || leaf == "." || leaf == ".." || innerPlate.matches(leaf)) return ""
-        return leaf
-    }
-    val title = name(job.name)
-    val file = name(job.gcodeFile)
-    val archives = PrintJob.printFileCandidates(title, file)
+    val titles = titleNames(job.name.trim())
+    val title = titles.firstOrNull().orEmpty()
+    val file = job.gcodeFile.substringAfterLast('/').substringAfterLast('\\').trim().takeIf(::usable).orEmpty()
+    val archives = titles.ifEmpty { listOf("") }.flatMap { PrintJob.printFileCandidates(it, file) }.distinct()
     // A named standalone G-code file takes priority over an older archive with the same stem.
     // An internal plate_N.gcode tells us nothing about the print file's name.
     val plain = when {

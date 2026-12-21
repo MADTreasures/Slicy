@@ -45,12 +45,36 @@ class ForeignTransferTest {
     @Test
     fun reportedPathsCannotSetTheDirectoryOrInjectFtpCommands() {
         val paths = foreignCandidates(job.copy(name = "../../../../folder/first", gcodeFile = "C:\\tmp\\second.gcode"))
-        assertTrue("/first.gcode.3mf" in paths)
+        // the last part of a title with separators would be the name of another file
+        assertFalse("/first.gcode.3mf" in paths)
         assertTrue("/second.gcode" in paths)
         assertTrue(paths.none { ".." in it || "folder" in it || "tmp" in it || '\\' in it })
         for (bad in listOf("..", ".", "x\r\nDELE name", "file\u0000.gcode", "a".repeat(201))) {
             assertTrue(foreignCandidates(job.copy(name = bad, gcodeFile = bad)).isEmpty())
         }
+    }
+
+    @Test
+    fun aTitleIsLookedForUnderTheNameThePrinterGivesItsFile() {
+        fun titled(name: String) = foreignCandidates(job.copy(name = name))
+        val hare = titled("Hase / Osterhase")
+        assertEquals("/cache/Hase 2f Osterhase.gcode.3mf", hare.first())
+        assertTrue(hare.none { it.endsWith("/Osterhase.gcode.3mf") || it.endsWith("/Osterhase.3mf") || it.endsWith("/ Osterhase.gcode.3mf") })
+        assertTrue("/cache/Vase3a twisted.gcode.3mf" in titled("Vase: twisted"))
+        assertTrue("/cache/a5cb.3mf" in titled("a\\b"))
+        assertTrue("/cache/Was3f 2aWow2a 22Ja22 3c13e 7c.gcode.3mf" in titled("Was? *Wow* \"Ja\" <1> |"))
+        assertTrue("/cache/Tom & Jerry.gcode.3mf" in titled("Tom &amp; Jerry"))
+        assertTrue("/cache/R&D 2f 2026.gcode.3mf" in titled("R&amp;D &#47; 2026"))
+        assertTrue("/cache/&lt;1&gt;.gcode.3mf" in titled("&amp;lt;1&amp;gt;"))
+        // whatever the title, each candidate is one name in one of the printer's directories
+        val directories = listOf("/", "/cache/", "/model/", "/data/", "/data/Metadata/")
+        for (title in listOf("Hase / Osterhase", "../../x", "..\\x", "&#47;..&#47;x", "a&#10;DELE b", ". / .", "&#0;")) {
+            for (path in titled(title)) {
+                val leaf = path.removePrefix(directories.filter { path.startsWith(it) }.maxBy { it.length })
+                assertTrue(path, leaf.isNotEmpty() && '/' !in leaf && '\\' !in leaf && !leaf.startsWith(".") && leaf.none { it.isISOControl() })
+            }
+        }
+        assertTrue(titled("../../x").isEmpty())
     }
 
     @Test
