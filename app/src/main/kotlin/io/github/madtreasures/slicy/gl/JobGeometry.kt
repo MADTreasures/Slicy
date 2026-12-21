@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.gl
 
+import io.github.madtreasures.slicy.core.history.layerRuns
 import io.github.madtreasures.slicy.engine.ToolpathData
 import java.util.WeakHashMap
 import kotlin.math.max
@@ -40,6 +41,9 @@ internal class JobGeometry private constructor(val scene: JobScene, made: Made) 
 
     /** The tool paths, if they are what the view shows: a job without bodies. */
     val paths: ToolpathData? = made.paths
+
+    /** Where the runs of layers of [paths] begin (see [JobScene.runs]): one per object of a job printed object after object. */
+    val pathRuns: IntArray by lazy { paths?.let { layerRuns(it.layerZ) } ?: IntArray(0) }
 
     /** The frame around the printed objects (mm, on the plate). An empty job frames the plate. */
     val low: FloatArray = made.low

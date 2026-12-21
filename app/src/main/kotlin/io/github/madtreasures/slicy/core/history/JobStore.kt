@@ -82,6 +82,9 @@ class JobStore(
     /** Folders of jobs whose records cannot be read: left alone, but for [clear]. */
     private var unreadable: List<File> = emptyList()
 
+    /** How many folders [load] found whose records cannot be read: they stay until [clear]. */
+    val unreadableCount: Int get() = unreadable.size
+
     /** The folders of jobs that are being put together right now: [load] leaves them alone. */
     private val staging = HashSet<String>()
 

@@ -33,7 +33,7 @@ class JobHeroTest {
     fun loadsOffTheCallingThreadOnceAndKeepsTheRunningSceneAcrossModeChanges() = runBlocking {
         val caller = Thread.currentThread()
         var reads = 0
-        val cache = JobSceneCache {
+        val cache = JobSceneCache { _, _ ->
             assertNotSame(caller, Thread.currentThread())
             reads++
             JobScene()
@@ -56,7 +56,7 @@ class JobHeroTest {
 
     @Test
     fun aNewPrinterPlateOrJobCannotShowThePreviousSceneEvenBeforeLoadingStarts() = runBlocking {
-        val cache = JobSceneCache { JobScene() }
+        val cache = JobSceneCache { _, _ -> JobScene() }
         val changes = listOf(
             entry.copy(record = record.copy(printer = record.printer.copy(serial = "S2"))),
             entry.copy(record = record.copy(plate = 1)),
@@ -78,10 +78,34 @@ class JobHeroTest {
     }
 
     @Test
+    fun anotherPlateOfTheJobIsReadFromItsOwnSnapshotAndKeptApartFromTheSentOne() = runBlocking {
+        val plates = mutableListOf<Int>()
+        val cache = JobSceneCache { _, plate ->
+            plates += plate
+            JobScene()
+        }
+        val both = entry.copy(otherSnapshots = mapOf(1 to File("scene_1.bin")))
+        cache.update(both, visible = true, plate = 1)
+        val other = cache[both, 1] as JobSceneState.Ready
+        assertNull(cache[both])
+        cache.update(both, visible = true, plate = 1)
+        assertSame(other, cache[both, 1])
+        cache.update(both, visible = true)
+        assertTrue(cache[both] is JobSceneState.Ready)
+        assertNull(cache[both, 1])
+        assertEquals(listOf(1, 2), plates)
+        // A plate whose snapshot is gone cannot be shown, nor can that of another plate in its place.
+        cache.update(both, visible = true, plate = 3)
+        assertNull(cache[both, 3])
+        assertNull(cache[both])
+        assertEquals(listOf(1, 2), plates)
+    }
+
+    @Test
     fun cancellingTheEffectDiscardsEvenAReadThatFinishesAfterTheJobWasDeleted() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val finish = CountDownLatch(1)
-        val cache = JobSceneCache {
+        val cache = JobSceneCache { _, _ ->
             started.complete(Unit)
             assertTrue(finish.await(10, TimeUnit.SECONDS))
             JobScene()
@@ -98,7 +122,7 @@ class JobHeroTest {
     @Test
     fun unreadableSnapshotDoesNotRetryEveryStatusUpdate() = runBlocking {
         var attempts = 0
-        val cache = JobSceneCache {
+        val cache = JobSceneCache { _, _ ->
             attempts++
             null
         }

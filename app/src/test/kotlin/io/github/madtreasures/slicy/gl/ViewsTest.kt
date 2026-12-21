@@ -186,8 +186,9 @@ class ViewsTest {
         // a picture asked for at once shows the job, also while the edges of the figure are still worked on
         assertSame(scene, twin(view).geometry.scene)
         assertEquals(framed(scene), twin(view).camera)
-        // the view itself shows what it showed before until then
-        assertSame(JobRenderer.NOTHING, view.shownGeometry)
+        // the view itself shows the plate of the job until then, not the empty plate it began with
+        assertSame(scene, view.shownGeometry.scene)
+        assertTrue(view.shownGeometry.isEmpty)
         settle()
         // now it shows what the other thread has made, from the side that shows all of it
         assertSame(scene, view.shownGeometry.scene)
@@ -468,6 +469,40 @@ class ViewsTest {
         assertEquals(listOf(other), made.map { it.first })
         assertSame(other, view.shownGeometry.scene)
         assertEquals(framed(other), view.shownCamera)
+    }
+
+    @Test
+    fun aNewViewShowsThePlateOfItsJobAtOnceUntilTheBodiesAreWorkedOut() {
+        val view = JobView(activity)
+        show(view)
+        val made = watch(view)
+        val small = TestModels.squareBed(180.0)
+        val job = JobScene(bed = small, meshes = listOf(JobMesh(fox.positions, fox.indices, TestModels.placed(90f, 90f, turn = -70f))))
+        val gate = holdBackground()
+        view.setScene(job)
+        idle()
+        // the plate of this job, whole, not an empty plate of another size
+        assertSame(job, view.shownGeometry.scene)
+        assertEquals(small, view.shownGeometry.scene.bed)
+        assertTrue(view.shownGeometry.isEmpty)
+        assertEquals(JobView.framed(JobGeometry.bare(job), 600, 640), view.shownCamera)
+        // a picture taken now shows the job as it will be
+        assertFalse(twin(view).geometry.isEmpty)
+        // a status of the printer in the meantime does not end the work, nor do a turn away from the screen and back
+        val status = JobScene(bed = small, meshes = job.meshes, background = 0xFF101418.toInt())
+        view.setScene(status)
+        assertSame(status, view.shownGeometry.scene)
+        assertTrue(view.shownGeometry.isEmpty)
+        layout.removeView(view)
+        gate.countDown()
+        settle()
+        assertTrue(made.isEmpty())
+        show(view)
+        settle()
+        assertEquals(listOf(status), made.map { it.first })
+        assertSame(status, view.shownGeometry.scene)
+        assertEquals(1, view.shownGeometry.parts.size)
+        assertEquals(framed(status), view.shownCamera)
     }
 
     @Test

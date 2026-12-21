@@ -292,6 +292,9 @@ private fun SlicyPages(
         })
     }
 
+    LaunchedEffect(history) {
+        history.unsaved.collectOnMain { launch { snackbar.showSnackbar(resources.getString(R.string.history_not_saved)) } }
+    }
     LaunchedEffect(engine) {
         engine.notices.collectOnMain { notice ->
             when (notice) {
@@ -366,7 +369,7 @@ private fun SlicyPages(
                         Tab.PRINTER -> {
                             DashboardTab(
                                 printerState, printers, prefs, ui, onOpen = navigator::open,
-                                matchedOutcome = display.entry?.record?.outcome,
+                                matchedOutcome = display.sent?.record?.outcome,
                                 hero3d = {
                                     if (foreign == null || state.status == EngineStatus.FAILED) {
                                         val scene = when {

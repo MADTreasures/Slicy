@@ -16,7 +16,12 @@ internal data class JobDisplay(
     /** A job is reported but there is no local snapshot of that job and plate. */
     val missing: Boolean = false,
     val loading: Boolean = false,
-)
+    /** The plate of [entry] that the printer prints: the one that was sent, or another of the same file. */
+    val plate: Int = entry?.record?.plate ?: 0,
+) {
+    /** [entry] if the printer prints the plate that was sent: only then are its estimate and outcome those of this print. */
+    val sent: JobEntry? get() = entry?.takeIf { it.record.plate == plate }
+}
 
 /**
  * One per dashboard owner. Follow status updates even when the user switches tabs or looks
@@ -67,8 +72,16 @@ internal class JobDisplayTracker {
         }
 
         val plate = status.jobPlate
+        // Another plate of the same file can be started on the printer's own screen. The history keeps the snapshots
+        // of the other plates for this, as far as its budget allows. The job id alone does not tell which file the
+        // printer prints then: another plate is shown only while the printer also names the job or its file.
         val entry = if (!history.loaded) null else JobTracker.current(history.jobs, serial, status, now)
-            ?.takeIf { plate == null || it.record.plate == plate }
+            ?.takeIf {
+                plate == null || it.record.plate == plate ||
+                    it.snapshotForPlate(plate) != null && JobTracker.sameName(it.record, status)
+            }
+        val shown = if (entry == null) 0 else plate ?: entry.record.plate
+        val sent = entry?.takeIf { it.record.plate == shown }
         val print = Print(
             serial, plate ?: entry?.record?.plate,
             status.jobId.trim().takeUnless { it == "0" }.orEmpty(),
@@ -78,18 +91,20 @@ internal class JobDisplayTracker {
         val previous = last?.takeIf { (!it.failed || failed) && it.print.matches(print) }?.progress
         val progress = when (status.gcodeState) {
             "FINISH" -> JobProgress.DONE
-            "FAILED" -> previous ?: status.layerProgress(entry)
-            "PAUSE" -> if (status.layer <= 0) previous ?: JobProgress.NONE else status.layerProgress(entry)
-            "RUNNING" -> if (status.heating) previous ?: JobProgress.NONE else status.layerProgress(entry)
+            "FAILED" -> previous ?: status.layerProgress(sent)
+            "PAUSE" -> if (status.layer <= 0) previous ?: JobProgress.NONE else status.layerProgress(sent)
+            "RUNNING" -> if (status.heating) previous ?: JobProgress.NONE else status.layerProgress(sent)
             else -> JobProgress.NONE // PREPARE and SLICING can still carry the previous job's layer
         }
         last = if (finished) null else Observation(print, progress, failed)
-        return JobDisplay(entry, progress, missing = history.loaded && entry?.snapshot == null, loading = !history.loaded)
+        val missing = history.loaded && entry?.snapshotForPlate(shown) == null
+        return JobDisplay(entry, progress, missing = missing, loading = !history.loaded, plate = shown)
     }
 
-    private fun PrinterStatus.layerProgress(entry: JobEntry?): JobProgress {
+    /** [sent]: the job, if the printer prints the plate whose estimate the history has. */
+    private fun PrinterStatus.layerProgress(sent: JobEntry?): JobProgress {
         if (layer <= 0) return JobProgress.NONE
-        val total = totalLayers.takeIf { it > 0 } ?: entry?.record?.estimate?.layers?.coerceAtLeast(0) ?: 0
+        val total = totalLayers.takeIf { it > 0 } ?: sent?.record?.estimate?.layers?.coerceAtLeast(0) ?: 0
         // JobScene can look up a layer directly in the snapshot even without a reported total.
         return JobProgress.layer(if (total > 0) layer.coerceAtMost(total) else layer, total)
     }

@@ -186,6 +186,50 @@ class JobSceneTest {
         assertEquals(Pair(0f, false), JobProgress.DONE.resolve(JobScene()))
     }
 
+    /** Two objects printed one after the other: 10 layers up to 2 mm, then 15 up to 3 mm, as the printer counts them. */
+    private val byObject = FloatArray(25) { if (it < 10) (it + 1) * 0.2f else (it - 9) * 0.2f }
+
+    @Test
+    fun aJobPrintedObjectAfterObjectHasARunOfLayersPerObject() {
+        val scene = JobScene(layerHeights = byObject)
+        assertEquals(listOf(0, 10), scene.runs.toList())
+        // the printer counts on from the first object: layer 11 is the first of the second one
+        assertEquals(2.0f, scene.heightOfLayer(10, 25), 0.0001f)
+        assertEquals(0.2f, scene.heightOfLayer(11, 25), 0.0001f)
+        assertEquals(listOf(-1, 0, 0, 1, 1, 1), listOf(0, 1, 10, 11, 25, 99).map { scene.runOfLayer(it, 25) })
+        assertEquals(0, JobProgress.layer(10, 25).run(scene))
+        assertEquals(1, JobProgress.layer(11, 25).run(scene))
+        assertEquals(0.2f, JobProgress.layer(11, 25).resolve(scene).first, 0.0001f)
+        // nothing begun and all finished hold for every object alike
+        assertEquals(-1, JobProgress.NONE.run(scene))
+        assertEquals(-1, JobProgress.DONE.run(scene))
+        assertEquals(-1, JobProgress.height(1f).run(scene))
+        // the job is as tall as its tallest object, wherever that is in the list
+        assertEquals(3.0f, scene.height, 0.0001f)
+        val lowLast = JobScene(layerHeights = FloatArray(25) { if (it < 15) (it + 1) * 0.2f else (it - 14) * 0.2f })
+        assertEquals(3.0f, lowLast.height, 0.0001f)
+        assertEquals(3.0f, JobProgress.layer(15, 25).resolve(lowLast).first, 0.0001f)
+        assertEquals(3.0f, JobScene(toolpaths = paths(*lowLast.layerHeights!!)).height, 0.0001f)
+        // a printer that counts other layers is followed by the share of the way, into the right object
+        assertEquals(1, scene.runOfLayer(50, 100))
+        assertEquals(0, scene.runOfLayer(40, 100))
+        // the layer in work begins on the layer below it in its own object
+        assertEquals(0f, scene.layerStart(0.2f, 0.2f, 1), 0f)
+        assertEquals(0.2f, scene.layerStart(0.4f, 0.2f, 1), 0.0001f)
+        assertEquals(1.8f, scene.layerStart(2.0f, 0.2f, 0), 0.0001f)
+    }
+
+    @Test
+    fun aJobPrintedLayerByLayerHasOneRunAndNoObjectInWork() {
+        val scene = JobScene(layerHeights = layers(10))
+        assertEquals(listOf(0), scene.runs.toList())
+        for (layer in 0..12) assertEquals(-1, JobProgress.layer(layer, 10).run(scene))
+        assertEquals(0, JobScene().runs.size)
+        assertEquals(-1, JobProgress.layer(3, 10).run(JobScene(totalHeight = 30f)))
+        // layers of objects with other heights that are printed together still rise
+        assertEquals(listOf(0), JobScene(layerHeights = floatArrayOf(0.2f, 0.32f, 0.4f, 0.44f, 0.6f)).runs.toList())
+    }
+
     @Test
     fun equalProgressIsEqual() {
         assertEquals(JobProgress.height(3f), JobProgress.height(3f))

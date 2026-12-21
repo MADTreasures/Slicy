@@ -16,9 +16,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -28,6 +31,11 @@ data class HistoryState(
     val loaded: Boolean = false,
     /** newest first */
     val jobs: List<JobEntry> = emptyList(),
+    /**
+     * Folders of jobs whose records cannot be read (damaged, or written by a later version of the
+     * app): not in [jobs], they stay until the history is cleared.
+     */
+    val unreadable: Int = 0,
 ) {
     fun job(id: String): JobEntry? = jobs.firstOrNull { it.record.id == id }
 }
@@ -57,7 +65,7 @@ class JobDetails(
             val filaments = state.catalog.projectFilaments
             val colors = IntArray(filaments.size) { Format.parseColor(filaments[it].color) }
             fun source(slice: SliceOutcome) = snapshotOf(
-                state.scene, state.meshes, colors, slice.layerHeights, slice.result.height.toFloat(), slice.plateIndex + 1,
+                state.scene, state.meshes, colors, slice.layerHeights, slice.result.height.toFloat(), slice.plateIndex + 1, slice.runAreas,
             )
             return JobDetails(
                 name = outcome.jobName,
@@ -91,8 +99,18 @@ class JobDetails(
         /**
          * The plate as a snapshot is written from: the arrays of the engine are taken as they are,
          * one mesh after the other while the file is written. Null if there is nothing to write.
+         * [runAreas]: those of the runs of [layerZ] for a job printed object after object (see
+         * [SnapshotHeader.runAreas]); left out if they do not fit the layers.
          */
-        fun snapshotOf(scene: Scene, meshes: List<ObjectMesh>, colors: IntArray, layerZ: FloatArray?, height: Float, plate: Int): SnapshotSource? {
+        fun snapshotOf(
+            scene: Scene,
+            meshes: List<ObjectMesh>,
+            colors: IntArray,
+            layerZ: FloatArray?,
+            height: Float,
+            plate: Int,
+            runAreas: FloatArray? = null,
+        ): SnapshotSource? {
             if (scene.objects.isEmpty() || meshes.size != scene.objects.size) return null
             val bed = scene.bed
             fun flat(points: List<Point2>): FloatArray = FloatArray(points.size * 2) { i -> (if (i % 2 == 0) points[i / 2].x else points[i / 2].y).toFloat() }
@@ -128,6 +146,7 @@ class JobDetails(
                 filamentColors = colors.copyOf(),
                 meshCount = data.size,
                 copyCount = copies.size,
+                runAreas = runAreas?.takeIf { layerZ != null && it.size == 4 * layerRuns(layerZ).size }?.copyOf() ?: FloatArray(0),
             )
             val sizes = data.map { Triple(it.positions.size / 3, it.indices.size, it.parts.size / 3) }
             return SnapshotSource(header, mesh = data::get, copies = copies, byteSize = JobSnapshot.sizeOf(header, sizes, copies.size))
@@ -153,6 +172,14 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     private val mutableState = MutableStateFlow(HistoryState())
     val state: StateFlow<HistoryState> get() = mutableState
 
+    private val unsavedJobs = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * A job was started on a printer, but the history could not keep it (the phone's storage is
+     * full, say): told once, to whoever listens then.
+     */
+    val unsaved: Flow<Unit> = unsavedJobs.receiveAsFlow()
+
     // only touched on the history's thread:
     /** What each printer reported last (by serial number), on the connection it is on. */
     private val lastStatus = HashMap<String, PrinterStatus>()
@@ -175,7 +202,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     }
 
     private fun publish(jobs: List<JobEntry>) {
-        mutableState.value = HistoryState(loaded = true, jobs = jobs)
+        mutableState.value = HistoryState(loaded = true, jobs = jobs, unreadable = store.unreadableCount)
         scheduleExpiry(jobs)
     }
 
@@ -249,7 +276,10 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
     fun recordSent(pending: PendingJob, details: JobDetails, printer: JobPrinter, fileName: String, jobId: String) {
         val now = clock()
         scope.launch {
-            val staged = pending.staged ?: return@launch
+            val staged = pending.staged ?: run {
+                unsavedJobs.trySend(Unit)
+                return@launch
+            }
             val record = JobRecord(
                 id = pending.id,
                 name = details.name,
@@ -268,7 +298,7 @@ class JobHistory(root: File, limits: JobStore.Limits = JobStore.Limits(), privat
             busy.remove(printer.serial)
             reconnectUntil.remove(printer.serial)
             val snapshot = details.snapshot?.let { source -> { file: File -> JobSnapshot.write(file, source) } }
-            runCatching { publish(store.complete(staged, record, snapshot, details.otherSnapshots)) }
+            runCatching { publish(store.complete(staged, record, snapshot, details.otherSnapshots)) }.onFailure { unsavedJobs.trySend(Unit) }
             // the printer may have reported the new job before it was in the history
             lastStatus[printer.serial]?.let { follow(printer.serial, it, now) }
         }

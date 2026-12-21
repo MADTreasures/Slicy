@@ -24,7 +24,8 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
     /**
      * what the renderer shows: of [scene], or still of the one before while the new one is worked
-     * on, or the empty plate if nothing could be made of [scene] (see [unmade])
+     * on, or only the plate of [scene] so far (see [plateSoFar]), or the empty plate if nothing
+     * could be made of [scene] (see [unmade])
      */
     private var geometry = JobRenderer.NOTHING
     private var scene = geometry.scene
@@ -44,6 +45,12 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
      * mistake): the view shows the empty plate, or [scene]'s job as it was before.
      */
     private var unmade = false
+
+    /**
+     * [geometry] is only the plate of the job, put up at once by a view that showed no job, while
+     * its bodies are worked out: the work is still due, though [geometry] is of [scene].
+     */
+    private var plateSoFar = false
 
     /** the job of [scene] has been tried once more after nothing could be made of it */
     private var triedAgain = false
@@ -102,7 +109,8 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
 
     /**
      * Shows another job. What has to be worked out for it (the edges of large meshes take a
-     * moment) is done on another thread; until then the view shows what it showed before.
+     * moment) is done on another thread; until then the view shows what it showed before, or the
+     * plate of the job if it showed no job yet.
      *
      * The screen may hand over a new scene with every status of the printer: the view knows the
      * job again if the meshes come in the same arrays (the [JobMesh.positions] and
@@ -130,14 +138,14 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
         when {
             // what is shown has the same shapes (only the look is new, or the view is back at what it shows):
             // nothing has to be worked out, and what is being worked out for a scene in between is not wanted
-            sameShapes(newScene, geometry.scene) -> {
+            !plateSoFar && sameShapes(newScene, geometry.scene) -> {
                 sceneSerial++
                 unmade = false
                 show(geometry.restyled(newScene))
             }
             // What is being worked out has the same shapes: it takes the new look when it is done. (A printer that
             // sends its status every second does not start the work for a large job anew each time.)
-            sameShapes(newScene, old) -> tryAgain()
+            sameShapes(newScene, old) -> if (plateSoFar) show(geometry.restyled(newScene)) else tryAgain()
             else -> prepare()
         }
     }
@@ -157,6 +165,14 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
     private fun prepare() {
         val mine = ++sceneSerial
         unmade = false
+        // A view that shows no job yet shows the plate of this one at once, rather than an empty plate of some other
+        // size: it is known and costs nothing, while the bodies take a moment.
+        if (geometry === JobRenderer.NOTHING || plateSoFar) {
+            runCatching { JobGeometry.bare(scene) }.getOrNull()?.let { plate ->
+                show(plate)
+                plateSoFar = true
+            }
+        }
         // nothing runs for a view that is not on the screen: it starts when the view comes (back)
         if (!isAttachedToWindow) return
         val wanted = scene
@@ -199,11 +215,12 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
             when {
                 // (the scene may have taken another look in the meantime)
                 shown != null -> show(if (shown.scene === scene) shown else shown.restyled(scene))
-                // Not even the plate: the picture must not show another job with the progress of this one. A picture of
-                // this job (before its last change) is still right; anything else gives way to the empty plate, which
-                // is there already and needs no memory.
-                !sameJob(geometry.scene, scene) -> show(JobRenderer.NOTHING)
+                // Not even the plate: the picture must not show another job with the progress of this one, nor a plate
+                // put up for bodies that are not coming. A picture of this job (before its last change) is still
+                // right; anything else gives way to the empty plate, which is there already and needs no memory.
+                plateSoFar || !sameJob(geometry.scene, scene) -> show(JobRenderer.NOTHING)
             }
+            plateSoFar = false
             unmade = shown == null
             if (told != null && !failureTold) {
                 failureTold = true
@@ -224,7 +241,7 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         // what was left undone when the view left the screen
-        if (geometry.scene !== scene) prepare()
+        if (geometry.scene !== scene || plateSoFar) prepare()
     }
 
     override fun onDetachedFromWindow() {
@@ -252,7 +269,9 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
         val y = b.layerHeights
         if (x !== y && (x == null || y == null || !x.contentEquals(y))) return false
         for (i in a.meshes.indices) {
-            if (a.meshes[i].color != b.meshes[i].color || a.meshes[i].outward != b.meshes[i].outward) return false
+            val x = a.meshes[i]
+            val y = b.meshes[i]
+            if (x.color != y.color || x.outward != y.outward || x.run != y.run) return false
         }
         return true
     }
@@ -315,7 +334,7 @@ class JobView(context: Context) : GLSurfaceView(context), SnapshotSource {
         val twin = JobRenderer()
         // what the view is about to show, even if the other thread has not finished it (of a job that nothing could
         // be made of, what it shows)
-        val shown = if (geometry.scene === scene || unmade) geometry else JobGeometry(scene)
+        val shown = if (geometry.scene === scene && !plateSoFar || unmade) geometry else JobGeometry(scene)
         twin.geometry = shown
         twin.camera = if (framed && width > 0 && height > 0) framed(shown, width, height) else camera
         twin.progress = progress

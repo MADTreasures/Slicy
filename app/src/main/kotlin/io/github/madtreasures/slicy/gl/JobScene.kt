@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.gl
 
+import io.github.madtreasures.slicy.core.history.layerRuns
 import io.github.madtreasures.slicy.engine.Bed
 import io.github.madtreasures.slicy.engine.ToolpathData
 import kotlin.math.max
@@ -17,6 +18,11 @@ class JobMesh(
     val color: Int = 0,
     /** The source guarantees outward winding, even on an open patch with no enclosed volume. */
     val outward: Boolean = false,
+    /**
+     * For a job printed object after object: the run of its layers in which the body is printed
+     * (see [JobScene.runs]), from 0; -1 if not known.
+     */
+    val run: Int = -1,
 )
 
 /** What the 3D view of a print job shows, as one unchangeable value. */
@@ -40,17 +46,35 @@ class JobScene(
     /** The heights of the layers: as given, or those of the tool paths; null if neither is known. */
     private val layers: FloatArray? = layerHeights?.takeIf { it.isNotEmpty() } ?: toolpaths?.layerZ?.takeIf { it.isNotEmpty() }
 
+    /**
+     * Where each run of rising heights begins in the layers: one run for a job printed layer by
+     * layer over the whole plate, one per object for a job printed object after object, none if
+     * no layers are known.
+     */
+    internal val runs: IntArray by lazy { layers?.let(::layerRuns) ?: IntArray(0) }
+
     /** The height of the finished print in mm above the plate; 0 for a job of which nothing is known. */
     val height: Float by lazy {
         val known = when {
             totalHeight > 0f && totalHeight.isFinite() -> totalHeight
-            layerHeights != null && layerHeights.isNotEmpty() -> layerHeights[layerHeights.size - 1]
+            layerHeights != null && layerHeights.isNotEmpty() -> highest(layerHeights)
             meshes.isNotEmpty() -> meshes.maxOf { top(it) }
-            toolpaths != null && toolpaths.layerCount > 0 -> toolpaths.layerZ[toolpaths.layerCount - 1]
+            toolpaths != null && toolpaths.layerCount > 0 -> highest(toolpaths.layerZ)
             else -> 0f
         }
         // numbers that are none make no height
         if (known.isFinite()) max(known, 0f) else 0f
+    }
+
+    /** The last layer, or for a job printed object after object the highest last layer of an object. */
+    private fun highest(heights: FloatArray): Float {
+        var top = heights[heights.size - 1]
+        val starts = layerRuns(heights)
+        for (run in 1 until starts.size) {
+            val end = heights[starts[run] - 1]
+            if (end > top) top = end
+        }
+        return top
     }
 
     private fun top(mesh: JobMesh): Float {
@@ -74,30 +98,54 @@ class JobScene(
     fun heightOfLayer(layer: Int, totalLayers: Int): Float {
         if (layer <= 0) return 0f
         val heights = layers
-        if (heights != null) {
-            // If the printer counts other layers than the list has (another file, a job started in the middle),
-            // the layer is looked up at the same part of the way.
-            val index = if (totalLayers <= 0 || totalLayers == heights.size) {
-                layer - 1
-            } else {
-                ((min(layer, totalLayers).toLong() * heights.size + totalLayers - 1) / totalLayers).toInt() - 1
-            }
-            return heights[index.coerceIn(0, heights.size - 1)]
-        }
+        if (heights != null) return heights[indexOfLayer(heights, layer, totalLayers)]
         if (totalLayers <= 0) return 0f
         return height * min(layer, totalLayers) / totalLayers
+    }
+
+    /** Where in [heights] the layer the printer works on is ([layer] from 1). */
+    private fun indexOfLayer(heights: FloatArray, layer: Int, totalLayers: Int): Int {
+        // If the printer counts other layers than the list has (another file, a job started in the middle),
+        // the layer is looked up at the same part of the way.
+        val index = if (totalLayers <= 0 || totalLayers == heights.size) {
+            layer - 1
+        } else {
+            ((min(layer, totalLayers).toLong() * heights.size + totalLayers - 1) / totalLayers).toInt() - 1
+        }
+        return index.coerceIn(0, heights.size - 1)
+    }
+
+    /**
+     * For a job printed object after object, the run of layers ([runs]) in which the printer works
+     * on [layer] of [totalLayers]: the objects of the runs before it are finished, those after it
+     * not begun. -1 for a job printed layer by layer over the whole plate, or before its first layer.
+     */
+    internal fun runOfLayer(layer: Int, totalLayers: Int): Int {
+        val heights = layers
+        val starts = runs
+        if (heights == null || starts.size <= 1 || layer <= 0) return -1
+        val index = indexOfLayer(heights, layer, totalLayers)
+        var run = 0
+        while (run + 1 < starts.size && starts[run + 1] <= index) run++
+        return run
     }
 
     /**
      * The height (mm above the plate) at which the layer that reaches up to [height] begins: where
      * the layer below it is finished, or the plate under the first layer. Without known layers it
-     * is taken to be [usual] thick.
+     * is taken to be [usual] thick. With a [run] (see [runOfLayer]) only the layers of its object count.
      */
-    internal fun layerStart(height: Float, usual: Float): Float {
+    internal fun layerStart(height: Float, usual: Float, run: Int = -1): Float {
         val heights = layers ?: return if (usual > 0f) max(height - usual, 0f) else 0f
+        val starts = runs
+        val first = if (run in starts.indices) starts[run] else 0
+        val end = if (run in starts.indices && run + 1 < starts.size) starts[run + 1] else heights.size
         // every height is looked at rather than searched for: a list with numbers that are none or out of order in it must not mislead
         var start = 0f
-        for (top in heights) if (top < height - LAYER_APART_MM && top > start) start = top
+        for (i in first until end) {
+            val top = heights[i]
+            if (top < height - LAYER_APART_MM && top > start) start = top
+        }
         return start
     }
 
@@ -132,6 +180,13 @@ class JobProgress private constructor(private val kind: Int, private val height:
         // a list of layers with numbers that are none in it must not stop the view
         return Pair(if (mm.isFinite()) mm else 0f, glows)
     }
+
+    /**
+     * For a job printed object after object, the run of layers in which the printer works (see
+     * [JobScene.runOfLayer]): the height of [resolve] holds for its bodies alone. -1 if it holds for
+     * all of them.
+     */
+    internal fun run(scene: JobScene): Int = if (kind == LAYER) scene.runOfLayer(layer, totalLayers) else -1
 
     override fun equals(other: Any?): Boolean =
         other is JobProgress && other.kind == kind && other.height == height && other.layer == layer && other.totalLayers == totalLayers

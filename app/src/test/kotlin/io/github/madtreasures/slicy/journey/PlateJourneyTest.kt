@@ -20,6 +20,7 @@ import io.github.madtreasures.slicy.core.SavedPrinter
 import io.github.madtreasures.slicy.core.SendPhase
 import io.github.madtreasures.slicy.core.history.JobOutcome
 import io.github.madtreasures.slicy.core.history.JobSnapshot
+import io.github.madtreasures.slicy.ui.readJobScene
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.serialization.json.JsonPrimitive
@@ -310,6 +311,9 @@ class PlateSendJourneyTest : ConnectedModelJourney() {
             assertArrayEquals(engine.meshes[obj.index].data.positions, snapshot.meshes.single().positions, 0f)
         }
         assertNull(sent.snapshotForPlate(3))
+        // What the dashboard shows when the printer is told on its own screen to print the other plate.
+        assertArrayEquals(engine.slices.getValue(0).layerHeights!!, checkNotNull(readJobScene(sent, 1)).layerHeights, 0f)
+        assertNull(readJobScene(sent, 3))
 
         pressInDialog(R.string.send_show_printer)
         waitFor("the job to start") { jobs.single().record.outcome == JobOutcome.PRINTING }

@@ -155,7 +155,8 @@ class DashboardJourneyTest : ConnectedModelJourney() {
         waitFor("the cube printed up to $height mm") {
             val job = view() ?: return@waitFor false
             val scene = job.shownGeometry.scene
-            if (scene.meshes.size != 1) return@waitFor false
+            // (until the bodies are worked out, a new view shows the plate of the job alone)
+            if (scene.meshes.size != 1 || job.shownGeometry.isEmpty) return@waitFor false
             val (mm, glow) = (job.snapshotRenderer() as JobRenderer).progress.resolve(scene)
             abs(mm - height) < 0.001f && glow == glowing
         }

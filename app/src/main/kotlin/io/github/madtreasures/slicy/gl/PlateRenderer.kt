@@ -383,7 +383,7 @@ class PlateRenderer : GLSurfaceView.Renderer {
         program.matrix("u_mvp", stage.viewProjection)
         program.colors("u_colors", 64, colorTable)
         program.set("u_by_filament", if (input.colorByFilament) 1f else 0f)
-        val top = data.layerZ[data.layerCount - 1]
+        val top = set.top
         program.set("u_z_scale", if (top > 0f) 1f / top else 0f)
         set.draw(0, count, (0.8f * density).coerceIn(1f, widestLine))
     }

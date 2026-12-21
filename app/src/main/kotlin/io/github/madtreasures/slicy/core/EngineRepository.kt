@@ -3,6 +3,7 @@ package io.github.madtreasures.slicy.core
 import android.app.Application
 import android.net.Uri
 import io.github.madtreasures.slicy.R
+import io.github.madtreasures.slicy.core.history.runAreasOf
 import io.github.madtreasures.slicy.core.step.StepClient
 import io.github.madtreasures.slicy.engine.Brush
 import io.github.madtreasures.slicy.engine.Catalog
@@ -68,6 +69,8 @@ class SliceOutcome(
     val plateIndex: Int = 0,
     /** History needs the heights even after another plate has taken over the preview. */
     val layerHeights: FloatArray? = toolpaths?.layerZ,
+    /** For a plate printed object after object, where each run of [layerHeights] lies (see [runAreasOf]). */
+    val runAreas: FloatArray? = toolpaths?.let(::runAreasOf),
 )
 
 /**

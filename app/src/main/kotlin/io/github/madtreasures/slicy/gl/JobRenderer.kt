@@ -84,6 +84,9 @@ internal class JobRenderer : GLSurfaceView.Renderer {
     private var shownFor: JobGeometry? = null
     private var shownHeight = 0f
     private var shownLine = 0f
+
+    /** for a job printed object after object, the run of layers that [shownHeight] is in; -1 if it holds for every body */
+    private var shownRun = -1
     private var moving = false
     private var lastFrame = 0L
 
@@ -139,15 +142,19 @@ internal class JobRenderer : GLSurfaceView.Renderer {
 
     /** Moves the shown progress towards where the printer is. True while it has not arrived. */
     private fun advance(geometry: JobGeometry): Boolean {
+        val progress = this.progress
         val (height, glows) = progress.resolve(geometry.scene)
+        val run = progress.run(geometry.scene)
         val line = if (glows) 1f else 0f
         val now = clock()
-        // (a job of which nothing is known has nothing that could glide)
-        if (jump || shownFor !== geometry || geometry.isEmpty || !shownHeight.isFinite()) {
+        // (a job of which nothing is known has nothing that could glide; nor does the height when the printer goes on to
+        // the next object: on its way down it would show the new object printed)
+        if (jump || shownFor !== geometry || geometry.isEmpty || !shownHeight.isFinite() || run != shownRun) {
             jump = false
             shownFor = geometry
             shownHeight = height
             shownLine = line
+            shownRun = run
             moving = false
             return false
         }
@@ -227,8 +234,10 @@ internal class JobRenderer : GLSurfaceView.Renderer {
         val level = shownHeight
         // a body is printed up to a hair above the height, so that the top of the finished print is not cut away
         val cut = level + 0.01f
-        val somethingPrinted = level > 0.001f
-        val somethingToCome = level < top - 0.001f
+        // (printed object after object, the objects before the one in work are finished and those after it not begun)
+        val split = shownRun >= 0
+        val somethingPrinted = split || level > 0.001f
+        val somethingToCome = split || level < top - 0.001f
 
         // the light behind the job
         val middle = stage.project(
@@ -253,7 +262,7 @@ internal class JobRenderer : GLSurfaceView.Renderer {
 
         if (geometry.parts.isNotEmpty()) {
             // the layer in work: from where the layer below it ends up to the height
-            val from = scene.layerStart(level, geometry.layerStep)
+            val from = scene.layerStart(level, geometry.layerStep, shownRun)
             drawBodies(stage, geometry, camera, from, cut, somethingPrinted, somethingToCome)
         }
         if (geometry.paths != null) drawPaths(stage, geometry, camera, cut, somethingPrinted, somethingToCome)
@@ -289,6 +298,14 @@ internal class JobRenderer : GLSurfaceView.Renderer {
             program.set("u_part", pass)
             for ((i, part) in parts.withIndex()) {
                 val body = ofPart.getOrNull(i)?.body ?: continue
+                if (shownRun >= 0) {
+                    // each body has the height of its own object, and only the object in work has a layer that glows
+                    val inWork = part.mesh.run == shownRun
+                    val own = cutOf(part.mesh.run, cut)
+                    program.set("u_progress", own)
+                    program.set("u_from", if (inWork) from else own)
+                    program.set("u_line", if (inWork) shownLine else 0f)
+                }
                 val model = part.mesh.matrix
                 val modelView = Mat4.multiply(stage.view, model)
                 program.matrix("u_model", model)
@@ -314,12 +331,23 @@ internal class JobRenderer : GLSurfaceView.Renderer {
                 stage.lines(
                     wire, Palette.CYAN, Palette.mix(Palette.CYAN, Palette.BLUE, 0.3f), right,
                     core = 0.5f, reach = 3.6f, glow = 0.32f, strength = strength, model = part.mesh.matrix, mode = 1, hidden = 0.3f, bias = 0.3f,
-                    cutHeight = cut, cutSide = 1f,
+                    cutHeight = cutOf(part.mesh.run, cut), cutSide = 1f,
                 )
             }
             GLES30.glDepthMask(true)
             Gl.blendOff()
         }
+    }
+
+    /**
+     * The height up to which the bodies of a [run] of layers are printed while the printer works at
+     * [cut]: for a job printed object after object, the objects before the one in work are finished
+     * and the others not begun (as is a body whose run is not known). Otherwise [cut] holds for all.
+     */
+    private fun cutOf(run: Int, cut: Float): Float = when {
+        shownRun < 0 || run == shownRun -> cut
+        run in 0 until shownRun -> JobProgress.TALLEST
+        else -> -JobProgress.TALLEST
     }
 
     /**
@@ -355,11 +383,7 @@ internal class JobRenderer : GLSurfaceView.Renderer {
         val set = paths ?: return
         val program = pathProgram ?: return
         val data = set.source
-        // the layers up to the height are printed; a layer is all at one height
-        var printedLayers = 0
-        while (printedLayers < data.layerCount && data.layerZ[printedLayers] <= cut) printedLayers++
         val all = data.indices.size
-        val printed = if (printedLayers == 0) 0 else data.layerIndexEnd[printedLayers - 1].coerceIn(0, all)
         var hidden = 0
         for (role in geometry.scene.hiddenRoles) if (role in 0..31) hidden = hidden or (1 shl role)
         val lineWidth = (0.8f * density).coerceIn(1f, widestLine)
@@ -383,6 +407,15 @@ internal class JobRenderer : GLSurfaceView.Renderer {
             ),
         )
         program.set("u_light", light[0], light[1], light[2])
+        val runs = geometry.pathRuns
+        if (shownRun >= 0 && runs.size > 1 && shownRun < runs.size) {
+            drawRuns(set, program, runs, cut, lineWidth)
+            return
+        }
+        // the layers up to the height are printed; a layer is all at one height
+        var printedLayers = 0
+        while (printedLayers < data.layerCount && data.layerZ[printedLayers] <= cut) printedLayers++
+        val printed = if (printedLayers == 0) 0 else data.layerIndexEnd[printedLayers - 1].coerceIn(0, all)
         if (somethingPrinted && printed > 0) {
             program.set("u_part", 0)
             set.draw(0, printed, lineWidth)
@@ -395,6 +428,40 @@ internal class JobRenderer : GLSurfaceView.Renderer {
             GLES30.glDepthMask(true)
             Gl.blendOff()
         }
+    }
+
+    /**
+     * The tool paths of a job printed object after object: each run of layers is an object that is
+     * finished before the printer starts the next one at the plate again. Which lines are printed
+     * follows from their place in the job, the height only counts within the object in work.
+     */
+    private fun drawRuns(set: PathSet, program: Program, runs: IntArray, cut: Float, lineWidth: Float) {
+        val data = set.source
+        val all = data.indices.size
+        for (pass in 0..1) {
+            if (pass == 1) {
+                Gl.blendOver()
+                GLES30.glDepthMask(false)
+            }
+            program.set("u_part", pass)
+            for (run in runs.indices) {
+                val first = runs[run]
+                val end = if (run + 1 < runs.size) runs[run + 1] else data.layerCount
+                val begin = if (first == 0) 0 else data.layerIndexEnd[first - 1].coerceIn(0, all)
+                val finish = if (run + 1 < runs.size) data.layerIndexEnd[end - 1].coerceIn(begin, all) else all
+                val own = cutOf(run, cut)
+                var printedLayers = first
+                while (printedLayers < end && data.layerZ[printedLayers] <= own) printedLayers++
+                val printed = if (printedLayers == first) begin else data.layerIndexEnd[printedLayers - 1].coerceIn(begin, finish)
+                val count = if (pass == 0) printed - begin else finish - printed
+                if (count <= 0) continue
+                program.set("u_progress", own)
+                program.set("u_line", if (run == shownRun) shownLine else 0f)
+                set.draw(if (pass == 0) begin else printed, count, lineWidth)
+            }
+        }
+        GLES30.glDepthMask(true)
+        Gl.blendOff()
     }
 
     companion object {

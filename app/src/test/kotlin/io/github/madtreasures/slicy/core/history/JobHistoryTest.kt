@@ -13,9 +13,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -377,6 +380,52 @@ class JobHistoryTest {
         while (history.state.value.outcomeOf("Kurz") != JobOutcome.UNKNOWN && System.nanoTime() < deadline) Thread.sleep(50)
         assertEquals(listOf("Lang" to JobOutcome.SENT, "Kurz" to JobOutcome.UNKNOWN), history.state.value.outcomes())
         assertEquals(until + 1, history.state.value.jobs.last().record.outcomeAt)
+    }
+
+    @Test
+    fun foldersThatCannotBeReadCanBeClearedEvenWithoutAnyJob() {
+        val later = File(root, "later").apply { mkdirs() }
+        File(later, JobStore.RECORD).writeText("{\"format\":99,\"id\":\"later\"}")
+        File(later, JobStore.PRINT_FILE).writeBytes(ByteArray(1024))
+        val history = history()
+        val state = history.settled()
+        assertEquals(emptyList<JobEntry>(), state.jobs)
+        assertEquals(1, state.unreadable)
+        history.clear()
+        assertEquals(HistoryState(loaded = true), history.settled())
+        assertFalse(later.exists())
+    }
+
+    @Test
+    fun aStartedJobThatTheHistoryCannotKeepIsToldOnceAndTheNextOneIsKept() {
+        val history = history()
+        history.send("Eins")
+        fun names() = history.settled().jobs.map { it.record.name }
+        fun told(): Boolean = runBlocking { withTimeoutOrNull(500) { history.unsaved.first() } != null }
+        assertFalse(told())
+        // no room for the record of a job: the folder it is put together in cannot be written
+        val pending = history.prepare(printFile("Zwei"))
+        history.settled()
+        val staging = File(root, ".new-" + pending.id)
+        assertTrue(staging.deleteRecursively())
+        staging.writeText("in the way")
+        history.recordSent(pending, details("Zwei"), printer, "Zwei.gcode.3mf", "id-Zwei")
+        assertEquals(listOf("Eins"), names())
+        assertTrue(told())
+        assertFalse(told())
+        // no room for the folder of the next one
+        val away = File(folder.root, "away")
+        assertTrue(root.renameTo(away))
+        root.writeText("in the way")
+        history.send("Drei")
+        assertEquals(listOf("Eins"), names())
+        assertTrue(told())
+        // with room again, the next job is kept, and nothing is told
+        assertTrue(root.delete())
+        assertTrue(away.renameTo(root))
+        history.send("Vier")
+        assertEquals(setOf("Eins", "Vier"), names().toSet())
+        assertFalse(told())
     }
 
     @Test

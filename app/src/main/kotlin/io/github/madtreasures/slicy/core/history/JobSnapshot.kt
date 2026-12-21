@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.core.history
 
+import io.github.madtreasures.slicy.engine.ToolpathData
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -43,7 +44,77 @@ class SnapshotHeader(
     val filamentColors: IntArray,
     val meshCount: Int,
     val copyCount: Int,
+    /**
+     * for a job printed object after object: per run of [layerHeights] (see [layerRuns]) the
+     * rectangle that the lines of its object take up on the plate, as least x, least y, greatest
+     * x, greatest y (mm); empty for a job printed layer by layer over the whole plate, or if not known
+     */
+    val runAreas: FloatArray = FloatArray(0),
 )
+
+/**
+ * Where the runs of rising heights in a list of layers (see [SnapshotHeader.layerHeights]) begin.
+ * A job printed layer by layer over the whole plate has one run. One printed object after object
+ * ("by object") has a run per copy of an object: the printer goes back to the plate for the next
+ * one, and counts its layers on from those of the one before. Empty for an empty list.
+ */
+fun layerRuns(heights: FloatArray): IntArray {
+    if (heights.isEmpty()) return IntArray(0)
+    var count = 1
+    for (i in 1 until heights.size) if (heights[i] < heights[i - 1] - RUN_DROP_MM) count++
+    val starts = IntArray(count)
+    var run = 1
+    for (i in 1 until heights.size) if (heights[i] < heights[i - 1] - RUN_DROP_MM) starts[run++] = i
+    return starts
+}
+
+/** a height lower than the one before by more than this (mm) is the first layer of another object */
+private const val RUN_DROP_MM = 0.0005f
+
+/**
+ * For a job printed object after object, the area of every run of the layers of [paths] (see
+ * [SnapshotHeader.runAreas]): where its walls and infill lie, or where all its lines lie if it has
+ * none of these. Null for a job with one run of layers, or for tool paths that do not fit together.
+ */
+fun runAreasOf(paths: ToolpathData): FloatArray? {
+    val starts = layerRuns(paths.layerZ)
+    val layers = paths.layerCount
+    if (starts.size <= 1 || paths.layerIndexEnd.size != layers) return null
+    val indices = paths.indices
+    val positions = paths.positions
+    val vertices = paths.vertexCount
+    val areas = FloatArray(starts.size * 4)
+    for ((run, first) in starts.withIndex()) {
+        val end = if (run + 1 < starts.size) starts[run + 1] else layers
+        val from = if (first == 0) 0 else paths.layerIndexEnd[first - 1]
+        val until = paths.layerIndexEnd[end - 1]
+        if (from < 0 || until > indices.size || from > until) return null
+        // the walls and infill of the object (kinds 1 to 11 of the slicer); not its brim, supports or a purge line
+        for (objectsOnly in booleanArrayOf(true, false)) {
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (i in from until until) {
+                val vertex = indices[i]
+                if (vertex < 0 || vertex >= vertices) continue
+                if (objectsOnly && paths.roles.getOrNull(vertex)?.toInt() !in 1..11) continue
+                val x = positions[vertex * 3]
+                val y = positions[vertex * 3 + 1]
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+            if (minX <= maxX && minY <= maxY && minX.isFinite() && minY.isFinite() && maxX.isFinite() && maxY.isFinite()) {
+                floatArrayOf(minX, minY, maxX, maxY).copyInto(areas, run * 4)
+                break
+            }
+            if (!objectsOnly) return null
+        }
+    }
+    return areas
+}
 
 /**
  * The triangles of one object, in its own coordinates.
@@ -89,13 +160,14 @@ class SnapshotSource(
  *
  * Layout (all numbers little-endian; i32 = 32-bit integer, f32 = 32-bit float):
  * ```
- * "SLSN"  version:u16 (1)  reserved:u16 (0)
+ * "SLSN"  version:u16 (1 or 2)  reserved:u16 (0)
  * plate:i32  totalHeight:f32  layerCount:i32  filamentCount:i32  meshCount:i32  copyCount:i32
  * bed:    minX minY maxX maxY height:f32
  *         areaPoints:i32 (x y:f32)*  extruderAreaCount:i32 (points:i32 (x y:f32)*)*
  *         extruderHeightCount:i32 f32*  excludePoints:i32 (x y:f32)*
  * layers: f32 * layerCount
  * colours: ARGB:i32 * filamentCount
+ * runs (version 2 only): runCount:i32 (minX minY maxX maxY:f32) * runCount
  * meshes: (vertexCount:i32 indexCount:i32 partCount:i32 positions:f32*3v indices:i32*n parts:i32*3p) * meshCount
  * copies: (mesh:i32 filament:i32 colour:i32 matrix:f32*16) * copyCount
  * crc32:u32 of everything before it
@@ -106,10 +178,16 @@ class SnapshotSource(
  * hands on can be drawn as it is: every index names a vertex, and every part lies within the
  * indices. The filament numbers of parts and copies are not checked against the colours: take the
  * colour of a number that has none from the copy.
+ *
+ * Only a plate with [SnapshotHeader.runAreas] is written as version 2: every other one is written as
+ * it always was, so that an older version of the app still reads it.
  */
 object JobSnapshot {
     const val VERSION = 1
     const val FILE_NAME = "scene.bin"
+
+    /** the version of a snapshot with [SnapshotHeader.runAreas] */
+    private const val VERSION_WITH_RUNS = 2
 
     private val MAGIC = byteArrayOf('S'.code.toByte(), 'L'.code.toByte(), 'S'.code.toByte(), 'N'.code.toByte())
 
@@ -134,6 +212,7 @@ object JobSnapshot {
         var bytes = 4L + 2 + 2 + 4 * 6
         bytes += 4 * 5 + 4 + 4L * bed.area.size + 4 + bed.extruderAreas.sumOf { 4 + 4L * it.size } + 4 + 4L * bed.extruderHeights.size + 4 + 4L * bed.exclude.size
         bytes += 4L * header.layerHeights.size + 4L * header.filamentColors.size
+        if (header.runAreas.isNotEmpty()) bytes += 4 + 4L * header.runAreas.size
         for ((vertices, indices, parts) in meshSizes) bytes += 12 + 12L * vertices + 4L * indices + 12L * parts
         bytes += copies * (12L + 64)
         return bytes + 4
@@ -150,9 +229,11 @@ object JobSnapshot {
         if (header.copyCount > MAX_COPIES) throw SnapshotException("too many copies")
         if (header.layerHeights.size > MAX_LAYERS) throw SnapshotException("too many layers")
         if (header.filamentColors.size > MAX_FILAMENTS) throw SnapshotException("too many filaments")
+        val runs = header.runAreas
+        if (runs.size % 4 != 0 || runs.size / 4 > MAX_LAYERS) throw SnapshotException("the areas of the runs are not whole")
         val writer = Writer(out)
         writer.bytes(MAGIC)
-        writer.short(VERSION)
+        writer.short(if (runs.isEmpty()) VERSION else VERSION_WITH_RUNS)
         writer.short(0)
         writer.int(header.plate)
         writer.float(header.totalHeight)
@@ -172,6 +253,10 @@ object JobSnapshot {
         writer.points(bed.exclude)
         writer.floats(header.layerHeights)
         writer.ints(header.filamentColors)
+        if (runs.isNotEmpty()) {
+            writer.int(runs.size / 4)
+            writer.floats(runs)
+        }
         for (i in 0 until header.meshCount) {
             val mesh = source.mesh(i)
             val vertices = mesh.positions.size / 3
@@ -242,7 +327,7 @@ object JobSnapshot {
         return try {
             DataInputStream(file.inputStream()).use { it.readFully(head) }
             val version = (head[4].toInt() and 0xFF) or ((head[5].toInt() and 0xFF) shl 8)
-            head.copyOf(4).contentEquals(MAGIC) && version == VERSION
+            head.copyOf(4).contentEquals(MAGIC) && (version == VERSION || version == VERSION_WITH_RUNS)
         } catch (e: IOException) {
             false
         }
@@ -259,7 +344,7 @@ object JobSnapshot {
         val magic = reader.bytes(4)
         if (!magic.contentEquals(MAGIC)) throw SnapshotException("not a snapshot")
         val version = reader.short()
-        if (version != VERSION) throw SnapshotException("version $version")
+        if (version != VERSION && version != VERSION_WITH_RUNS) throw SnapshotException("version $version")
         reader.short()
         val plate = reader.int()
         val totalHeight = reader.float()
@@ -278,6 +363,7 @@ object JobSnapshot {
         val exclude = reader.points()
         val layers = reader.floats(layerCount)
         val colors = reader.ints(filamentCount)
+        val runs = if (version == VERSION_WITH_RUNS) reader.floats(reader.count(MAX_LAYERS, "runs") * 4) else FloatArray(0)
         visitor.header(
             SnapshotHeader(
                 plate = plate,
@@ -287,6 +373,7 @@ object JobSnapshot {
                 filamentColors = colors,
                 meshCount = meshCount,
                 copyCount = copyCount,
+                runAreas = runs,
             ),
         )
         for (i in 0 until meshCount) {

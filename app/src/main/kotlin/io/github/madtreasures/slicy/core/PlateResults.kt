@@ -1,6 +1,7 @@
 package io.github.madtreasures.slicy.core
 
 import io.github.madtreasures.slicy.core.history.JobSnapshot
+import io.github.madtreasures.slicy.core.history.runAreasOf
 import io.github.madtreasures.slicy.engine.EngineException
 import io.github.madtreasures.slicy.engine.Scene
 import io.github.madtreasures.slicy.engine.ToolpathData
@@ -89,8 +90,10 @@ internal fun Scene.sliceOutcomes(
             else -> null
         }
         val heights = (paths?.layerZ ?: old?.layerHeights)?.takeIf { it.size <= JobSnapshot.MAX_LAYERS }
+        // where the objects of a plate printed object after object lie: found with the heights, kept with them
+        val areas = (if (paths != null) runAreasOf(paths) else old?.runAreas)?.takeIf { heights != null }
         val exported = if (bytes > 0) result.copy(output = file.absolutePath, size = bytes) else result
-        put(index, SliceOutcome(exported, paths.takeIf { current }, file, name, serial, index, heights))
+        put(index, SliceOutcome(exported, paths.takeIf { current }, file, name, serial, index, heights, areas))
     }
 }
 

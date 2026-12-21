@@ -108,7 +108,9 @@ class JobDisplayTest {
         show(running, job)
         assertEquals(JobDisplay(replacement), show(failed.copy(jobId = "789"), replacement, job))
         show(running, job)
-        assertEquals(JobDisplay(missing = true), show(failed.copy(plateIndex = 1), job))
+        assertEquals(JobDisplay(missing = true), show(failed.copy(plateIndex = 3), job))
+        show(running, job)
+        assertEquals(JobDisplay(job, plate = 1), show(failed.copy(plateIndex = 1), job))
         show(running, job)
         assertEquals(JobDisplay(missing = true), show(failed, job, state = printers.copy(activeId = second.id)))
         show(running, job)
@@ -117,17 +119,37 @@ class JobDisplayTest {
     }
 
     @Test
-    fun reportedPlateMustMatchEvenWhenAnExtraSnapshotIsAvailable() {
-        assertSame(job, show(running, job).entry) // no plate reported: use the one sent
-        assertSame(job, show(running.copy(plateIndex = 2), job).entry)
-        assertSame(job, show(running.copy(gcodeFile = "/data/Metadata/plate_2.gcode"), job).entry)
+    fun anotherPlateOfTheSameFileIsShownFromItsOwnSnapshotWhileThePrinterNamesTheJob() {
+        assertSame(job, show(running, job).sent) // no plate reported: use the one sent
+        assertSame(job, show(running.copy(plateIndex = 2), job).sent)
+        assertSame(job, show(running.copy(gcodeFile = "/data/Metadata/plate_2.gcode"), job).sent)
+        assertEquals(2, show(running, job).plate)
+        // Started on the printer's own screen, perhaps without the job's number.
         for (status in listOf(
             running.copy(plateIndex = 1),
             running.copy(plateIndex = 1, gcodeFile = "Metadata/plate_2.gcode"),
             running.copy(gcodeFile = "/data/Metadata/plate_1.gcode"),
             running.copy(plateIndex = 0, gcodeFile = "PLATE_01.GCODE"),
+            running.copy(plateIndex = 1, jobName = "", jobId = "0", gcodeFile = "/sdcard/Bracket.gcode.3mf"),
         )) {
-            val mismatch = show(status, job)
+            val other = show(status, job)
+            assertSame(job, other.entry)
+            assertEquals(1, other.plate)
+            assertNull(other.sent)
+            assertFalse(other.missing)
+            assertEquals(JobProgress.layer(2, 4), other.progress)
+        }
+        // The estimate in the history is that of the plate that was sent: without the printer's total, the snapshot
+        // of the other plate finds the layer by itself.
+        assertEquals(JobProgress.layer(2, 4), show(running.copy(plateIndex = 2, totalLayers = 0), job).progress)
+        assertEquals(JobProgress.layer(2, 0), show(running.copy(plateIndex = 1, totalLayers = 0), job).progress)
+        // Without a snapshot of that plate, or with only the job's number in common, the paths come from the printer.
+        for ((status, entry) in listOf(
+            running.copy(plateIndex = 3) to job,
+            running.copy(plateIndex = 1) to job.copy(otherSnapshots = emptyMap()),
+            running.copy(plateIndex = 1, jobName = "Pyramid", gcodeFile = "/sdcard/Pyramid.gcode.3mf") to job,
+        )) {
+            val mismatch = show(status, entry)
             assertNull(mismatch.entry)
             assertTrue(mismatch.missing)
             assertEquals(JobProgress.layer(2, 4), mismatch.progress)
