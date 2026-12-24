@@ -22,8 +22,8 @@ android {
         applicationId = "io.github.madtreasures.slicy"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "2.3.1"
+        versionCode = 10
+        versionName = "2.3.2"
         ndk {
             // the slicing engine is built for 64 bit ARM, which is what current phones are
             abiFilters += "arm64-v8a"

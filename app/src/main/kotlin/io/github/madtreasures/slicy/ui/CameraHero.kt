@@ -1,6 +1,5 @@
 package io.github.madtreasures.slicy.ui
 
-import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -82,33 +81,20 @@ internal fun cameraNotice(state: CameraState, ready: Boolean, failed: Boolean): 
 }
 
 /**
- * While the picture of the camera is on the screen, the screen turns with the phone, also where
- * Android's own turning is switched off: a picture that is wider than high is looked at with the
- * phone on its side. What was asked for before is asked for again afterwards.
+ * While this is part of the screen, the screen turns with the phone, also where Android's own
+ * turning is switched off: a picture that is wider than high is looked at with the phone on its
+ * side. What was asked for before is asked for again afterwards.
+ *
+ * It is called from one place that stays while the picture moves between the printer's page and
+ * the full screen. Asked for anew with every such move, the screen would turn back and forth.
  */
 @Composable
-private fun TurnWithThePhone() {
+internal fun TurnWithThePhone() {
     val activity = LocalActivity.current ?: return
     DisposableEffect(activity) {
-        Turning.enter(activity)
-        onDispose { Turning.leave(activity) }
-    }
-}
-
-/** The picture can be on the screen twice for a moment, while the page gives way to the full screen. */
-private object Turning {
-    private var pictures = 0
-    private var before = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-
-    fun enter(activity: Activity) {
-        if (pictures++ == 0) {
-            before = activity.requestedOrientation
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
-        }
-    }
-
-    fun leave(activity: Activity) {
-        if (--pictures == 0) activity.requestedOrientation = before
+        val before = activity.requestedOrientation
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        onDispose { activity.requestedOrientation = before }
     }
 }
 
@@ -119,7 +105,6 @@ private object Turning {
 @Composable
 internal fun CameraHero(camera: CameraController, fullScreen: Boolean, modifier: Modifier) {
     val pictures = camera.pictures
-    TurnWithThePhone()
     Box(
         modifier.onGloballyPositioned {
             if (it.isAttached) camera.setInViewport(!it.boundsInWindow().isEmpty)

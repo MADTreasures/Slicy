@@ -8,15 +8,19 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipe
+import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.printerlink.camera.JpegFrame
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
@@ -60,7 +64,7 @@ class CameraZoomGestureTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    private fun show() {
+    private fun show(around: @Composable (picture: @Composable () -> Unit) -> Unit = { it() }) {
         val picture = Bitmap.createBitmap(192, 108, Bitmap.Config.ARGB_8888)
         Canvas(picture).apply {
             drawColor(Color.BLUE)
@@ -71,7 +75,7 @@ class CameraZoomGestureTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(pictures.ready)
         activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        activity.setContent { CameraPicture(pictures, Modifier.fillMaxSize().testTag("picture"), zoom) }
+        activity.setContent { around { CameraPicture(pictures, Modifier.fillMaxSize().testTag("picture"), zoom) } }
         rule.waitForIdle()
     }
 
@@ -95,6 +99,28 @@ class CameraZoomGestureTest {
     private fun fingers(block: androidx.compose.ui.test.TouchInjectionScope.() -> Unit) {
         rule.onNodeWithTag("picture").performTouchInput(block)
         rule.waitForIdle()
+    }
+
+    @Test
+    fun onTheFullScreenTheFingersReachThePictureBetweenTheControls() {
+        var closed = 0
+        val model = DashboardModel(DashboardPhase.PRINTING, percent = 50, layer = 1000, totalLayers = 2000, remainingMinutes = 21)
+        show { picture -> SlicyTheme { HeroFullScreen(HeroMode.LIVE, {}, { closed++ }, {}, picture, model) } }
+        assertEquals("red", at(400, 180))
+        assertEquals("the picture has the whole height of the screen", "blue", at(400, 2))
+        assertEquals("blue", at(400, 357))
+
+        // what stands over the picture takes no finger that is not meant for it
+        fingers { pinch(Offset(380f, 180f), Offset(340f, 180f), Offset(420f, 180f), Offset(460f, 180f), durationMillis = 300) }
+        assertEquals(3f, zoom.scale, 0.15f)
+        assertEquals("red", at(200, 180))
+        fingers { swipe(Offset(300f, 180f), Offset(600f, 180f), durationMillis = 200) }
+        assertEquals("blue", at(400, 180))
+
+        // and the controls still work over a zoomed picture
+        rule.onNodeWithContentDescription(activity.getString(R.string.hero_fullscreen_close)).performClick()
+        rule.waitForIdle()
+        assertEquals(1, closed)
     }
 
     @Test

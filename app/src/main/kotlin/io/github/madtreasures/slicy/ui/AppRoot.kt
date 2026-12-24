@@ -313,6 +313,9 @@ private fun SlicyPages(
     val foreign = foreignPreview(printers, printerState, state, remotePrint, visible = modelVisible)
     // Keep a single camera connection when the picture moves between the tab and full screen.
     val camera = rememberLiveCamera(printerState, visible = dashboardVisible && ui.heroMode == HeroMode.LIVE)
+    // The screen turns with the phone while the picture of the camera is on it, and on the full
+    // screen of either picture: turned on its side there, the phone stays so when the model is chosen.
+    if (dashboardVisible && (ui.heroMode == HeroMode.LIVE || ui.heroFullScreen)) TurnWithThePhone()
     LaunchedEffect(painting) {
         if (!painting) ui.paintCamera = CameraMemory()
     }

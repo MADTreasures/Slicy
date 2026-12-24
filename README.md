@@ -16,6 +16,13 @@ The app is available in German and English.*
 > einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
 > Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.3.2
+
+- Ist das automatische Drehen in Android ausgeschaltet, konnte die Anzeige in
+  2.3.0 und 2.3.1 beim Wechsel zwischen Druckerseite und Vollbild kurz zurück
+  und wieder quer drehen. Die App fragt das Drehen jetzt an einer festen Stelle
+  an, solange das Kamerabild oder ein Vollbild zu sehen ist.
+
 ## Neu in Version 2.3.1
 
 - Quer gehalten reicht das Kamerabild im Vollbild jetzt wirklich bis an beide
