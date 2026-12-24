@@ -1,5 +1,6 @@
 package io.github.madtreasures.slicy.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -102,6 +105,11 @@ fun DashboardTab(
 ) {
     // from Android 17 on the app has to ask before it may talk to the printer
     LocalNetworkPermission(printers, prefs, wanted = printerState.printers.isNotEmpty())
+
+    // turned on its side, the phone shows the picture of the camera on the whole screen
+    val sideways = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    DisposableEffect(Unit) { onDispose { ui.pageLeft() } }
+    LaunchedEffect(sideways) { ui.turned(sideways) }
 
     if (ui.heroFullScreen) {
         HeroFullScreen(

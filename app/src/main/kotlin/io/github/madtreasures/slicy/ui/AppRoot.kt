@@ -159,8 +159,44 @@ class UiState : ViewModel() {
     /** Which picture the printer's page shows: the model or the camera. */
     var heroMode by mutableStateOf(HeroMode.MODEL)
 
+    private var fullScreen by mutableStateOf(false)
+
     /** That picture fills the whole screen. */
-    var heroFullScreen by mutableStateOf(false)
+    var heroFullScreen: Boolean
+        get() = fullScreen
+        set(value) {
+            fullScreen = value
+            fullScreenByTurn = false
+        }
+
+    // the picture fills the screen because the phone was turned on its side, not because it was asked for
+    private var fullScreenByTurn = false
+    private var sideways: Boolean? = null
+
+    /**
+     * The printer's page is shown with the phone upright or on its side. Turned on its side,
+     * the phone shows the picture of the camera on the whole screen, and the page again once it
+     * is upright. Only a turn does that: a screen that is wider than high from the start (a
+     * tablet) keeps its page.
+     */
+    internal fun turned(nowSideways: Boolean) {
+        val before = sideways
+        sideways = nowSideways
+        if (before == null || before == nowSideways) return
+        if (nowSideways) {
+            if (heroMode == HeroMode.LIVE && !fullScreen) {
+                fullScreen = true
+                fullScreenByTurn = true
+            }
+        } else if (fullScreenByTurn) {
+            heroFullScreen = false
+        }
+    }
+
+    /** The printer's page has left the screen: what the phone does meanwhile is no turn of the page. */
+    internal fun pageLeft() {
+        sideways = null
+    }
 
     /** Keep the last reported layer across a screen change, even if the print fails off the dashboard. */
     internal val jobDisplay = JobDisplayTracker()

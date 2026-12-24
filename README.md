@@ -16,6 +16,22 @@ The app is available in German and English.*
 > einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
 > Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.3.0
+
+- **Zoom im Kamerabild.** Zwei Finger ziehen das Bild auf (bis achtfach), ein
+  Finger verschiebt das vergrößerte Bild, ein Doppeltipp vergrößert und zeigt
+  wieder das ganze Bild. Das gilt auf der Druckerseite und im Vollbild.
+- **Das Kamerabild dreht mit dem Smartphone.** Solange das Kamerabild zu sehen
+  ist, dreht sich die Anzeige mit dem Smartphone, auch wenn das automatische
+  Drehen in Android ausgeschaltet ist. Quer gehalten zeigt das Smartphone das
+  Kamerabild von selbst im Vollbild, hochkant wieder die Druckerseite.
+- **Der ganze Bildschirm wird genutzt.** Im Vollbild reicht das Kamerabild bis
+  an die Ränder des Bildschirms, auch unter die Aussparung der Frontkamera. Ein
+  Doppeltipp füllt quer den ganzen Bildschirm; dabei fällt oben und unten ein
+  Streifen des Bildes weg, weil der Bildschirm breiter ist als das Kamerabild.
+
+Auf einem Smartphone ist das nicht erprobt, nur in den Tests am PC.
+
 ## Neu in Version 2.2.2
 
 - **Der Drucker wird unter einer neuen Adresse wiedergefunden.** Ein Netz kann

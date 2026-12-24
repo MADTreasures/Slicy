@@ -1,14 +1,20 @@
 package io.github.madtreasures.slicy.ui
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -74,9 +81,45 @@ internal fun cameraNotice(state: CameraState, ready: Boolean, failed: Boolean): 
     CameraState.Closed -> CameraNotice.STOPPED
 }
 
+/**
+ * While the picture of the camera is on the screen, the screen turns with the phone, also where
+ * Android's own turning is switched off: a picture that is wider than high is looked at with the
+ * phone on its side. What was asked for before is asked for again afterwards.
+ */
+@Composable
+private fun TurnWithThePhone() {
+    val activity = LocalActivity.current ?: return
+    DisposableEffect(activity) {
+        Turning.enter(activity)
+        onDispose { Turning.leave(activity) }
+    }
+}
+
+/** The picture can be on the screen twice for a moment, while the page gives way to the full screen. */
+private object Turning {
+    private var pictures = 0
+    private var before = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+    fun enter(activity: Activity) {
+        if (pictures++ == 0) {
+            before = activity.requestedOrientation
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        }
+    }
+
+    fun leave(activity: Activity) {
+        if (--pictures == 0) activity.requestedOrientation = before
+    }
+}
+
+/**
+ * @param fullScreen the picture has the whole screen, also where the camera of the phone and
+ *        the bars of the system are; what is written over it keeps clear of those
+ */
 @Composable
 internal fun CameraHero(camera: CameraController, fullScreen: Boolean, modifier: Modifier) {
     val pictures = camera.pictures
+    TurnWithThePhone()
     Box(
         modifier.onGloballyPositioned {
             if (it.isAttached) camera.setInViewport(!it.boundsInWindow().isEmpty)
@@ -104,9 +147,11 @@ internal fun CameraContent(
     // Video needs its surface before the decoder can report the first picture.
     if (state is CameraState.Streaming || stale) picture()
     val notice = cameraNotice(state, ready, failed)
+    // on the full screen the picture reaches under the bars of the system and the camera of the phone
+    val clear = if (fullScreen) Modifier.displayCutoutPadding().statusBarsPadding().navigationBarsPadding() else Modifier
     if (notice == null) {
         Row(
-            Modifier
+            clear
                 .padding(start = 12.dp, top = if (fullScreen) 60.dp else 8.dp)
                 .background(SlicyColors.Surface.copy(alpha = 0.9f), RoundedCornerShape(50))
                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -126,7 +171,7 @@ internal fun CameraContent(
 
     // Cover a failed video surface. Only brief interruptions keep a visibly dimmed last picture.
     val shade = if (stale) SlicyColors.Background.copy(alpha = 0.78f) else SlicyColors.Background
-    BoxWithConstraints(Modifier.fillMaxSize().background(shade), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(shade).then(clear), contentAlignment = Alignment.Center) {
         // Leave the full-screen controls and status clear, or the expand button in a short hero.
         val space = when {
             fullScreen -> Modifier.padding(start = 12.dp, end = 12.dp, top = 60.dp, bottom = if (maxHeight > 480.dp) 124.dp else 84.dp)

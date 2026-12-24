@@ -111,38 +111,45 @@ fun HeroFullScreen(
     model: DashboardModel? = null,
 ) {
     if (mode == HeroMode.LIVE) ImmersiveCamera()
-    Box(
-        Modifier
+    Box(Modifier.fillMaxSize().background(SlicyColors.Background)) {
+        // clear of the bars of the system and of the camera of the phone
+        val clear = Modifier
             .fillMaxSize()
-            .background(SlicyColors.Background)
             .displayCutoutPadding()
             .statusBarsPadding()
-            .navigationBarsPadding(),
-    ) {
-        Hero(mode, hero3d, heroLive, Modifier.fillMaxSize())
-        if (model != null) {
-            HeroStatus(
-                model,
+            .navigationBarsPadding()
+        // The picture of the camera has the whole screen, to its very edges; what it writes
+        // over the picture keeps clear of them itself.
+        when (mode) {
+            HeroMode.MODEL -> Box(clear) { hero3d() }
+            HeroMode.LIVE -> heroLive()
+        }
+        // Without pointer input of its own: gestures reach the picture between the controls.
+        Box(clear) {
+            if (model != null) {
+                HeroStatus(
+                    model,
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                )
+            }
+            HeroToggle(
+                mode,
+                onMode,
                 Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp),
+            )
+            RoundIconButton(
+                SlicyIcons.Close,
+                stringResource(R.string.hero_fullscreen_close),
+                onClose,
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 10.dp),
             )
         }
-        HeroToggle(
-            mode,
-            onMode,
-            Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 6.dp),
-        )
-        RoundIconButton(
-            SlicyIcons.Close,
-            stringResource(R.string.hero_fullscreen_close),
-            onClose,
-            Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 10.dp),
-        )
     }
 }
 
