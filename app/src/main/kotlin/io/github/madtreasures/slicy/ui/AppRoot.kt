@@ -385,8 +385,13 @@ private fun SlicyPages(
             .fillMaxSize()
             .background(SlicyColors.Background)
             // Held sideways, a phone has its system bar or its camera at one side. Nothing is put below
-            // them; the bars at the top and the bottom are left to the parts that stand there.
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            // them; the bars at the top and the bottom are left to the parts that stand there. Only the
+            // picture of the camera on the full screen reaches there too: it has the whole screen, and
+            // keeps what is written over it clear of the edges itself.
+            .then(
+                if (heroFullScreen && ui.heroMode == HeroMode.LIVE) Modifier
+                else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+            ),
     ) {
         // A native paint session belongs to this object until it is applied or discarded.
         // Keep its controls reachable even if another app delivers a file in the meantime.

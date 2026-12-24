@@ -16,6 +16,12 @@ The app is available in German and English.*
 > einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
 > Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.3.1
+
+- Quer gehalten reicht das Kamerabild im Vollbild jetzt wirklich bis an beide
+  Ränder des Bildschirms. Version 2.3.0 ließ den Streifen neben der Frontkamera
+  des Smartphones frei.
+
 ## Neu in Version 2.3.0
 
 - **Zoom im Kamerabild.** Zwei Finger ziehen das Bild auf (bis achtfach), ein
