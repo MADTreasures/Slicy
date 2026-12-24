@@ -1,6 +1,8 @@
 package io.github.madtreasures.slicy.core
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import io.github.madtreasures.slicy.R
 import io.github.madtreasures.slicy.core.camera.CameraPins
@@ -33,6 +35,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
@@ -154,16 +157,30 @@ class PrinterRepository(
 
     @Volatile
     private var session: PrinterSession? = null
+    @Volatile
     private var visible = false
     private var closeJob: Job? = null
     private var discovery: PrinterDiscovery? = null // worker thread only
     private var multicastLock: WifiManager.MulticastLock? = null // worker thread only
     private val cancelSend = AtomicBoolean(false)
 
+    /** The search for the printer in use at another address, while there is one (see [followAddress]). */
+    @Volatile
+    private var looking: Looking? = null
+    private val lookingLock = Any()
+
+    /** What is connected to for a printer; tests point it at their stand-ins. */
+    @Volatile
+    internal var endpointOf: (SavedPrinter) -> PrinterEndpoint = SavedPrinter::toEndpoint
+
+    /** The addresses of the phone in its local networks; tests name networks of their own. */
+    @Volatile
+    internal var ownAddressesOf: () -> List<PrinterAddresses.Own> = ::ownAddresses
+
     init {
         // Every connection to a printer, whoever opens it, goes through the network of the phone
         // that the printer is in, also where the phone would pick another one (see PrinterNetwork).
-        LanSockets.beforeConnect = PrinterNetwork(app)::bind
+        LanSockets.chooseNetwork = PrinterNetwork(app)::bind
         scope.launch {
             val printers = withContext(Dispatchers.IO) {
                 store.load().also { cameraPins.keepOnly(it.map(SavedPrinter::serial)) }
@@ -197,8 +214,14 @@ class PrinterRepository(
         closeJob = null
         if (nowVisible) {
             val current = session
-            if (current == null) openSession() else io.launch { runCatching { current.requestFullStatus() } }
+            if (current == null) {
+                openSession()
+            } else {
+                io.launch { runCatching { current.requestFullStatus() } }
+                mutableState.value.active?.let { followAddress(it, current.linkState) }
+            }
         } else {
+            stopLooking()
             closeJob = scope.launch {
                 delay(CLOSE_DELAY_MS)
                 while (mutableState.value.send?.inProgress == true) delay(5_000)
@@ -214,7 +237,7 @@ class PrinterRepository(
             mutableState.update { it.copy(link = LinkState.Offline(LinkProblem.ACCESS_CODE, "", null, retrying = false)) }
             return
         }
-        val created = PrinterSession(printer.toEndpoint())
+        val created = PrinterSession(endpointOf(printer))
         session = created
         created.addListener(object : SessionListener {
             override fun onLinkState(state: LinkState) {
@@ -224,6 +247,7 @@ class PrinterRepository(
                 }
                 // what the printer reports after a gap does not show what happened in it
                 if (state !is LinkState.Online) history?.onLinkLost(printer.serial)
+                followAddress(printer, state)
             }
 
             override fun onStatus(status: PrinterStatus) {
@@ -246,6 +270,7 @@ class PrinterRepository(
     }
 
     private fun closeSession() {
+        stopLooking()
         val old = session
         session = null
         mutableState.update { it.copy(link = null, status = PrinterStatus()) }
@@ -259,6 +284,145 @@ class PrinterRepository(
     fun reconnect() {
         val current = session
         if (current == null || current.linkState is LinkState.Closed) openSession() else current.retryNow()
+        // asked for by the user: the networks of the phone are gone through once more
+        looking?.let { search -> io.launch { askAddresses(search) } }
+    }
+
+    // --- a printer that has got another address -------------------------------------------------
+
+    /** The search for [printer], which does not answer at the address it is saved with. */
+    private class Looking(val printer: SavedPrinter) {
+        /** When an address was last asked whether it is the printer, by address. */
+        val asked = ConcurrentHashMap<String, Long>()
+        val askingAll = AtomicBoolean(false)
+    }
+
+    /**
+     * Called with every state of the connection to [printer].
+     *
+     * A network hands out its addresses anew from time to time, and the hotspot of a phone gives
+     * every device another address after each restart of the phone. A printer that does not
+     * answer at its address is therefore looked for in the networks the phone is in, as long as
+     * the app is on the screen: by its announcements, which name its serial number, and by
+     * asking the other addresses of those networks. A device only counts as the printer once it
+     * has shown the certificate the printer is known by ([PrinterSession.isPrinterAt]); the
+     * access code is not sent for that. Its new address is then saved, and the connection is
+     * made there.
+     */
+    private fun followAddress(printer: SavedPrinter, state: LinkState) {
+        when {
+            state is LinkState.Offline && state.problem == LinkProblem.UNREACHABLE -> if (visible) startLooking(printer, ASK_ADDRESSES_AFTER_MS)
+            // the printer has answered, or the connection is not wanted any more
+            state is LinkState.Online || state is LinkState.Offline || state is LinkState.Closed -> stopLooking()
+            // Still connecting. An address outside every network of the phone cannot be the
+            // printer's any more (unless a router leads there, and then the connection comes
+            // about and ends the search): there the search need not wait for the attempt to fail.
+            visible && looking == null -> io.launch {
+                val own = ownAddressesOf()
+                val saved = runCatching { LanGuard.resolve(printer.ip) }.getOrNull()
+                if (own.isNotEmpty() && saved != null && !PrinterAddresses.inOwnNetwork(own, saved) &&
+                    session?.linkState is LinkState.Connecting && mutableState.value.active?.let { it.id == printer.id && it.ip == printer.ip } == true
+                ) {
+                    startLooking(printer, 0)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    private fun startLooking(printer: SavedPrinter, askAddressesAfterMs: Long) {
+        val search = synchronized(lookingLock) {
+            val current = looking
+            if (!visible || current != null && current.printer.id == printer.id && current.printer.ip == printer.ip) return
+            Looking(printer).also { looking = it }
+        }
+        worker.execute { syncDiscovery() }
+        io.launch {
+            // Its announcements are the quicker way; the addresses are asked if none has come,
+            // and again for a few minutes: the printer may only just be starting. After that
+            // they are asked when the user says so ([reconnect]) or comes back to the app, so
+            // that a network that is not the user's own is not asked without end.
+            delay(askAddressesAfterMs)
+            for (round in 1..ASK_ADDRESSES_TIMES) {
+                if (looking !== search) break
+                askAddresses(search)
+                delay(ASK_ADDRESSES_EVERY_MS)
+            }
+        }
+    }
+
+    private fun stopLooking() {
+        synchronized(lookingLock) {
+            if (looking == null) return
+            looking = null
+        }
+        worker.execute { syncDiscovery() }
+    }
+
+    /** A printer has announced itself: if it is the one looked for, at another address, that address is asked. */
+    internal fun announced(found: DiscoveredPrinter) {
+        val search = looking ?: return
+        if (found.serial != search.printer.serial || found.ip == search.printer.ip) return
+        val now = System.nanoTime()
+        val before = search.asked.put(found.ip, now)
+        if (before != null && now - before < ASK_AGAIN_AFTER_NANOS) return
+        io.launch {
+            if (looking === search && PrinterSession.isPrinterAt(endpointOf(search.printer).copy(ip = found.ip))) moved(search, found.ip)
+        }
+    }
+
+    /** Asks the other addresses of the phone's networks whether they are the printer looked for. */
+    private fun askAddresses(search: Looking) {
+        if (looking !== search || !search.askingAll.compareAndSet(false, true)) return
+        try {
+            val last = runCatching { LanGuard.resolve(search.printer.ip) }.getOrNull()
+            val candidates = PrinterAddresses.candidates(ownAddressesOf(), last)
+            val found = PrinterAddresses.find(endpointOf(search.printer), candidates, stillWanted = { looking === search })
+            if (found != null) moved(search, found)
+        } finally {
+            search.askingAll.set(false)
+        }
+    }
+
+    /** The printer looked for has answered at [ip]: that is its address from now on. */
+    private fun moved(search: Looking, ip: String) {
+        scope.launch {
+            val state = mutableState.value
+            val printer = state.active
+            if (looking !== search || printer == null || printer.id != search.printer.id || printer.ip != search.printer.ip) return@launch
+            if (state.send?.inProgress == true) return@launch
+            stopLooking()
+            save(printer.copy(ip = ip))
+        }
+    }
+
+    /**
+     * The IPv4 addresses of the phone in the networks in which printers are searched for: Wi-Fi,
+     * cable and the phone's own hotspot. Never the mobile network or a VPN, whose addresses can
+     * look like those of a local network.
+     */
+    private fun ownAddresses(): List<PrinterAddresses.Own> {
+        val notLocal = notLocalInterfaces()
+        return localInterfaces().filter { it.name !in notLocal }.flatMap { nif ->
+            runCatching {
+                nif.interfaceAddresses.mapNotNull { own ->
+                    (own.address as? Inet4Address)?.let { PrinterAddresses.Own(it, own.networkPrefixLength.toInt()) }
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /** The names of the interfaces of the mobile network and of VPNs. */
+    private fun notLocalInterfaces(): Set<String> = try {
+        val manager = app.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION") // there is no other list of all networks without waiting for callbacks
+        manager?.allNetworks.orEmpty().mapNotNull { network ->
+            val capabilities = manager?.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val away = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            if (away) manager.getLinkProperties(network)?.interfaceName else null
+        }.toSet()
+    } catch (e: Exception) {
+        emptySet()
     }
 
     // --- printers -------------------------------------------------------------------------------
@@ -320,33 +484,47 @@ class PrinterRepository(
         if (mutableState.value.discovering) return
         mutableState.update { it.copy(discovering = true, discoveryFailed = false, discovered = emptyList()) }
         worker.execute {
-            try {
-                // Without this lock the Wi-Fi chip drops the announcements of the printers.
-                val wifi = app.applicationContext.getSystemService(WifiManager::class.java)
-                multicastLock = runCatching {
-                    wifi?.createMulticastLock("slicy-discovery")?.apply {
-                        setReferenceCounted(false)
-                        acquire()
-                    }
-                }.getOrNull()
-                val created = PrinterDiscovery(localInterfaces()) { printer ->
-                    mutableState.update { state ->
-                        if (!state.discovering) state else
-                            state.copy(discovered = (state.discovered.filter { it.serial != printer.serial } + printer).sortedBy { it.name.lowercase() })
-                    }
-                }
-                created.start()
-                discovery = created
-            } catch (e: Exception) {
-                releaseDiscovery()
-                mutableState.update { it.copy(discovering = false, discoveryFailed = true) }
-            }
+            // a search that was running for a printer that has moved starts anew, with the networks of now
+            releaseDiscovery()
+            syncDiscovery()
         }
     }
 
     fun stopDiscovery() {
         mutableState.update { it.copy(discovering = false) }
-        worker.execute { releaseDiscovery() }
+        worker.execute { syncDiscovery() }
+    }
+
+    /**
+     * Listens for the announcements of printers exactly while they are wanted: for the list on
+     * the screen, or for a printer that does not answer at its address. Worker thread only.
+     */
+    private fun syncDiscovery() {
+        if (!mutableState.value.discovering && looking == null) return releaseDiscovery()
+        if (discovery != null) return
+        try {
+            // Without this lock the Wi-Fi chip drops the announcements of the printers.
+            val wifi = app.applicationContext.getSystemService(WifiManager::class.java)
+            multicastLock = runCatching {
+                wifi?.createMulticastLock("slicy-discovery")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.getOrNull()
+            val created = PrinterDiscovery(localInterfaces()) { printer ->
+                mutableState.update { state ->
+                    if (!state.discovering) state else
+                        state.copy(discovered = (state.discovered.filter { it.serial != printer.serial } + printer).sortedBy { it.name.lowercase() })
+                }
+                announced(printer)
+            }
+            created.start()
+            discovery = created
+        } catch (e: Exception) {
+            releaseDiscovery()
+            // the list on the screen says that the search failed; a printer that has moved is still asked for by address
+            mutableState.update { if (it.discovering) it.copy(discovering = false, discoveryFailed = true) else it }
+        }
     }
 
     private fun releaseDiscovery() {
@@ -632,6 +810,16 @@ class PrinterRepository(
 
     companion object {
         private const val CLOSE_DELAY_MS = 120_000L
+
+        /** A printer announces itself every few seconds; after this time without its announcement the addresses are asked. */
+        private const val ASK_ADDRESSES_AFTER_MS = 3_000L
+
+        /** How often the addresses are asked again while the printer has not been found, and how many times in all. */
+        private const val ASK_ADDRESSES_EVERY_MS = 30_000L
+        private const val ASK_ADDRESSES_TIMES = 8
+
+        /** An address that was not the printer is not asked again before this time has passed. */
+        private const val ASK_AGAIN_AFTER_NANOS = 30_000_000_000L
 
         /**
          * Whether printers are searched for on a network interface with these properties: the

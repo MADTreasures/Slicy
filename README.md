@@ -16,6 +16,25 @@ The app is available in German and English.*
 > einem Telefon an einem H2D mit Dashboard, Kamerabild und 3D-Ansicht eines laufenden
 > Drucks. Alles andere ist nur mit simulierten Druckern getestet.
 
+## Neu in Version 2.2.2
+
+- **Der Drucker wird unter einer neuen Adresse wiedergefunden.** Ein Netz kann
+  seine Adressen neu vergeben. Der Hotspot eines Android-Smartphones wählt nach
+  jedem Neustart des Smartphones sogar einen neuen Adressbereich. Bisher fragte
+  Slicy dann für immer die alte Adresse („Der Drucker antwortet unter … nicht“),
+  bis man die neue von Hand eintrug. Jetzt sucht die App den Drucker selbst in
+  den Netzen des Smartphones, erkennt ihn an seinem Zertifikat, merkt sich die
+  neue Adresse und verbindet sich.
+- Die Wahl des Netzes aus Version 2.2.0 (WLAN ohne Internet neben mobilen Daten)
+  kann keine Verbindung mehr verhindern: Kommt sie darüber nicht zustande,
+  verbindet sich die App so, wie das Smartphone es selbst täte.
+- Hinter dem ⓘ neben „Der Drucker antwortet … nicht“ steht jetzt auch die
+  Meldung des Systems.
+
+Die APK ist mit demselben Schlüssel signiert wie 2.2.0 und 2.2.1 und lässt sich
+darüber installieren. Auf einem Smartphone mit Hotspot und an einem Drucker ist
+die Suche nicht erprobt, nur mit nachgebauten Druckern im Test.
+
 ## Neu in Version 2.2.1
 
 - Die Seite „Über die App“ zeigt oben jetzt das App-Icon statt des alten Symbols.
@@ -227,6 +246,14 @@ Absturzberichte. Profile und Übersetzungen sind in der APK enthalten.
   verbindet sich nur mit dem ausgewählten Drucker. Sie akzeptiert private und
   linklokale IPv4-Adressen, fragt keinen DNS-Server und übernimmt aus einer
   gemeldeten Kameraadresse keinen fremden Rechner (`LanGuard.kt`).
+- Antwortet der ausgewählte Drucker unter seiner Adresse nicht, sucht Slicy ihn
+  in den lokalen Netzen des Smartphones (WLAN, Kabel, eigener Hotspot; nie im
+  Mobilfunknetz oder in einem VPN): über seine Meldungen und indem die App die
+  anderen Adressen dieser Netze an Port 8883 nach dem Zertifikat des Druckers
+  fragt. Andere Geräte im eigenen Netz sehen dabei einen kurzen
+  Verbindungsversuch. Zugangscode und Daten gehen erst an das Gerät, das sich
+  mit dem Zertifikat des Druckers ausgewiesen hat. Die Suche läuft nur, solange
+  die App sichtbar ist (`PrinterAddresses.kt`).
 - Die Kamera läuft nur, solange „Live“ sichtbar ist, die App im Vordergrund
   läuft und der Bildschirm eingeschaltet und entsperrt ist. **Slicy speichert
   keine Kamerabilder.** Bei einer kurzen Unterbrechung kann das letzte Bild

@@ -16,6 +16,8 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
+import java.net.SocketException
 import java.nio.file.Files
 import java.util.Properties
 import java.util.Random
@@ -34,10 +36,12 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Every connection to a printer is made with a socket that [LanSockets.beforeConnect] was shown
+ * Every connection to a printer is made with a socket that [LanSockets.chooseNetwork] was shown
  * before it connected: the session, the certificate probe, the control and data connections of
- * the file server, both kinds of camera stream. And a hook that fails changes nothing: the
- * connection is made with a socket the hook never touched.
+ * the file server, both kinds of camera stream. A hook that fails changes nothing: the
+ * connection is made with a socket the hook never touched. And a network that the hook chose is
+ * an addition only: where the connection does not come about through it, it is made as the
+ * phone itself would make it.
  */
 class LanSocketsTest {
     companion object {
@@ -56,18 +60,26 @@ class LanSocketsTest {
     private val shown = CopyOnWriteArrayList<Shown>()
     private val closeables = ArrayList<Closeable>()
     private val loopback: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
-    private val hookBefore = LanSockets.beforeConnect
+    private val hookBefore = LanSockets.chooseNetwork
+    private val socketsBefore = LanSockets.newSocket
 
     @Before
     fun setUp() {
         LanGuard.allowLoopback = true
-        LanSockets.beforeConnect = { socket, address -> shown.add(Shown(socket, address)) }
+        LanSockets.chooseNetwork = { socket, address ->
+            shown.add(Shown(socket, address))
+            false
+        }
+        LanSockets.forgetWays()
     }
 
     @After
     fun tearDown() {
         for (closeable in closeables.reversed()) runCatching { closeable.close() }
-        LanSockets.beforeConnect = hookBefore
+        LanSockets.chooseNetwork = hookBefore
+        LanSockets.newSocket = socketsBefore
+        LanSockets.headStartMs = LanSockets.HEAD_START_MS
+        LanSockets.forgetWays()
         LanGuard.allowLoopback = false
     }
 
@@ -119,45 +131,195 @@ class LanSocketsTest {
 
     // ------------------------------------------------------------ the hook itself
 
+    /** Something on this computer that accepts connections. */
+    private fun listening(): ServerSocket = track(ServerSocket(0, 50, loopback))
+
     @Test
-    fun withoutAHookTheSocketIsAPlainNewOne() {
-        LanSockets.beforeConnect = hookBefore
-        val socket = track(LanSockets.create(loopback))
-        assertFalse(socket.isConnected)
-        assertFalse(socket.isBound)
-        assertFalse(socket.isClosed)
+    fun withoutAHookTheConnectionIsMadeWithAPlainSocket() {
+        LanSockets.chooseNetwork = hookBefore
+        val server = listening()
+        val socket = track(LanSockets.connect(loopback, server.localPort, 5_000))
+        assertTrue(socket.isConnected)
+        assertEquals(server.localPort, socket.port)
         assertTrue(shown.isEmpty())
     }
 
     @Test
-    fun theHookIsShownTheSocketThatIsHandedOut() {
-        val socket = track(LanSockets.create(loopback))
+    fun theHookIsShownTheSocketOfTheConnectionBeforeItConnects() {
+        val server = listening()
+        val socket = track(LanSockets.connect(loopback, server.localPort, 5_000))
         assertEquals(1, shown.size)
         assertSame(socket, shown[0].socket)
         assertEquals(loopback, shown[0].address)
-        assertFalse(socket.isConnected)
-        assertFalse(socket.isClosed)
+        assertFalse(shown[0].connected)
+        assertTrue(socket.isConnected)
     }
 
     @Test
     fun aHookThatFailsLeavesAnUntouchedSocket() {
+        val server = listening()
         for (failure in listOf(IOException("Binding socket to network 101 failed: EPERM"), SecurityException("no permission"), IllegalStateException())) {
             shown.clear()
-            LanSockets.beforeConnect = { socket, address ->
+            LanSockets.chooseNetwork = { socket, address ->
                 shown.add(Shown(socket, address))
                 // what a hook did before it failed must not reach the connection
                 socket.soTimeout = 1234
                 throw failure
             }
-            val socket = track(LanSockets.create(loopback))
+            val socket = track(LanSockets.connect(loopback, server.localPort, 5_000))
             assertEquals(1, shown.size)
             assertNotSame("the socket the failed hook had in its hands was handed out", shown[0].socket, socket)
             assertTrue("the socket of the failed hook stays open", shown[0].socket.isClosed)
-            assertFalse(socket.isConnected)
-            assertFalse(socket.isBound)
-            assertFalse(socket.isClosed)
+            assertTrue(socket.isConnected)
             assertEquals(0, socket.soTimeout)
         }
+    }
+
+    @Test
+    fun aConnectionThatFailsThrowsAndLeavesNoOpenSocket() {
+        val nothing = ServerSocket(0, 1, loopback).use { it.localPort }
+        try {
+            LanSockets.connect(loopback, nothing, 5_000)
+            fail("connected to a port at which nothing listens")
+        } catch (e: IOException) {
+            assertTrue(shown.single().socket.isClosed)
+        }
+    }
+
+    // ------------------------------------------------------------ a network that the hook chose
+
+    /**
+     * A socket whose connect does what a test says: it gets no answer for [silentMs], then it
+     * fails with [failure] or connects. Closing it ends the wait, as with a real socket.
+     */
+    private class Scripted(private val silentMs: Long, private val failure: IOException? = null) : Socket() {
+        override fun connect(endpoint: SocketAddress, timeout: Int) {
+            val deadline = System.nanoTime() + silentMs * 1_000_000
+            while (System.nanoTime() < deadline) {
+                if (isClosed) throw SocketException("Socket closed")
+                Thread.sleep(5)
+            }
+            if (failure != null) throw failure
+            super.connect(endpoint, timeout)
+        }
+    }
+
+    /** The hook chooses a network for every socket, and the sockets are these, in this order. */
+    private fun chosenNetworkWith(vararg sockets: Socket): List<Socket> {
+        val next = AtomicInteger()
+        LanSockets.newSocket = { track(sockets[next.getAndIncrement()]) }
+        LanSockets.chooseNetwork = { _, _ -> true }
+        return sockets.toList()
+    }
+
+    private inline fun <T> timed(block: () -> T): Pair<T, Long> {
+        val start = System.nanoTime()
+        val result = block()
+        return Pair(result, (System.nanoTime() - start) / 1_000_000)
+    }
+
+    @Test
+    fun aChosenNetworkThatConnectsIsTheOnlyWayTried() {
+        val server = listening()
+        val (chosen, other) = chosenNetworkWith(Socket(), Socket())
+        val socket = LanSockets.connect(loopback, server.localPort, 5_000)
+        assertSame(chosen, socket)
+        assertTrue(socket.isConnected)
+        assertFalse("a second way was tried although the first one worked", other.isConnected || other.isClosed)
+    }
+
+    @Test
+    fun whereTheChosenNetworkFailsAtOnceThePhonesOwnChoiceIsTriedWithoutWaiting() {
+        val server = listening()
+        LanSockets.headStartMs = 20_000
+        val (chosen, own) = chosenNetworkWith(Scripted(0, IOException("ENETUNREACH (Network is unreachable)")), Socket())
+        val (socket, tookMs) = timed { LanSockets.connect(loopback, server.localPort, 30_000) }
+        assertSame(own, socket)
+        assertTrue(socket.isConnected)
+        assertTrue(chosen.isClosed)
+        assertTrue("waited $tookMs ms for a network that had failed already", tookMs < 5_000)
+    }
+
+    @Test
+    fun whereTheChosenNetworkDoesNotAnswerThePhonesOwnChoiceIsTriedAfterTheHeadStart() {
+        val server = listening()
+        LanSockets.headStartMs = 300
+        val (chosen, own) = chosenNetworkWith(Scripted(60_000), Socket())
+        val seen = CopyOnWriteArrayList<Socket>()
+        val (socket, tookMs) = timed { LanSockets.connect(loopback, server.localPort, 30_000) { seen.add(it) } }
+        assertSame(own, socket)
+        assertTrue(socket.isConnected)
+        assertTrue("the second way was tried after $tookMs ms, before the head start was over", tookMs >= 250)
+        assertTrue("took $tookMs ms", tookMs < 10_000)
+        waitFor("the attempt in the chosen network to be ended") { chosen.isClosed }
+        assertEquals("whoever wants to end the attempt is shown both sockets", listOf(chosen, own), seen.toList())
+    }
+
+    @Test
+    fun anAddressReachedByThePhonesOwnChoiceIsNotWaitedForAgain() {
+        val server = listening()
+        LanSockets.headStartMs = 300
+        chosenNetworkWith(Scripted(60_000), Socket(), Scripted(60_000), Socket(), Socket(), Socket())
+        LanSockets.connect(loopback, server.localPort, 30_000)
+
+        // the next connection to the address tries both ways at once
+        LanSockets.headStartMs = 20_000
+        val (socket, tookMs) = timed { LanSockets.connect(loopback, server.localPort, 30_000) }
+        assertTrue(socket.isConnected)
+        assertTrue("waited $tookMs ms for the network that did not answer the last time", tookMs < 5_000)
+
+        // and where both ways work, the connection comes about at once by one of them
+        val (again, againMs) = timed { LanSockets.connect(loopback, server.localPort, 30_000) }
+        assertTrue(again.isConnected)
+        assertTrue("took $againMs ms", againMs < 5_000)
+    }
+
+    @Test
+    fun aSlowChosenNetworkStillMakesTheConnectionWhereThePhonesOwnChoiceFails() {
+        val server = listening()
+        LanSockets.headStartMs = 100
+        val (chosen, own) = chosenNetworkWith(Scripted(700), Scripted(0, IOException("own choice")))
+        val socket = LanSockets.connect(loopback, server.localPort, 30_000)
+        assertSame(chosen, socket)
+        assertTrue(socket.isConnected)
+        assertTrue(own.isClosed)
+    }
+
+    @Test
+    fun whereBothWaysFailTheFailureNamesBoth() {
+        LanSockets.headStartMs = 20_000
+        val (chosen, own) = chosenNetworkWith(Scripted(0, IOException("in the chosen network")), Scripted(0, IOException("by the phone's own choice")))
+        try {
+            LanSockets.connect(loopback, 9, 30_000)
+            fail("connected although both ways fail")
+        } catch (e: IOException) {
+            assertEquals("in the chosen network", e.message)
+            assertEquals("by the phone's own choice", e.suppressed.single().message)
+            assertEquals("in the chosen network | the phone's own route: by the phone's own choice", LanSockets.describe(e))
+        }
+        assertTrue(chosen.isClosed)
+        assertTrue(own.isClosed)
+    }
+
+    @Test
+    fun aFailureIsDescribedByWhatTheSystemSaid() {
+        assertEquals("connect timed out", LanSockets.describe(java.net.SocketTimeoutException("connect timed out")))
+        assertEquals("EOFException", LanSockets.describe(java.io.EOFException()))
+    }
+
+    // ------------------------------------------------------------ is it this printer?
+
+    @Test
+    fun aPrinterIsKnownByItsCertificateWithoutALogin() {
+        val broker = track(StandInBroker(identity().context, loopback))
+        val nothing = ServerSocket(0, 1, loopback).use { it.localPort }
+
+        assertTrue(PrinterSession.isPrinterAt(endpoint(mqttPort = broker.port)))
+        assertFalse("another certificate than the one the printer is known by", PrinterSession.isPrinterAt(endpoint(mqttPort = broker.port).copy(pinnedCertificate = "00".repeat(32))))
+        assertFalse("a certificate that Bambu Lab did not sign", PrinterSession.isPrinterAt(endpoint(mqttPort = broker.port).copy(pinnedCertificate = null)))
+        assertFalse("nothing answers there", PrinterSession.isPrinterAt(endpoint(mqttPort = nothing)))
+        assertFalse("not an address of a local network", PrinterSession.isPrinterAt(endpoint(mqttPort = broker.port).copy(ip = "8.8.8.8")))
+        assertEquals("a login was sent, and with it the access code", 0, broker.count(StandInBroker.CONNECT))
     }
 
     // ------------------------------------------------------------ the connections
@@ -288,7 +450,7 @@ class LanSocketsTest {
     @Test
     fun aHookThatFailsChangesNothingForTheConnections() {
         val failed = CopyOnWriteArrayList<Socket>()
-        LanSockets.beforeConnect = { socket, _ ->
+        LanSockets.chooseNetwork = { socket, _ ->
             failed.add(socket)
             throw IOException("Binding socket to network 101 failed: EPERM (Operation not permitted)")
         }

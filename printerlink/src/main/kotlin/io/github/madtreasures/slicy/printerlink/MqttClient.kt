@@ -7,7 +7,6 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -81,10 +80,9 @@ class MqttClient(
      * @throws IOException for network and TLS errors
      */
     fun connect(clientId: String, username: String, password: String) {
-        val plain = LanSockets.create(address)
+        val plain = LanSockets.connect(address, port, connectTimeoutMs)
         val tls: SSLSocket
         try {
-            plain.connect(InetSocketAddress(address, port), connectTimeoutMs)
             plain.tcpNoDelay = true
             tls = context.socketFactory.createSocket(plain, address.hostAddress, port, true) as SSLSocket
             tls.enabledProtocols = PrinterTls.protocols

@@ -227,7 +227,8 @@
     <string name="link_connecting">Connecting…</string>
     <string name="link_online">Connected</string>
     <string name="link_unreachable">The printer does not answer at %1$s.</string>
-    <string name="link_unreachable_info">Is it switched on, and in the same Wi-Fi network as this phone?</string>
+    <string name="link_unreachable_info">Is it switched on, and in the same Wi-Fi network as this phone? If it has got a new address there, as in the hotspot of a phone, Slicy looks for it by itself and remembers the new address.</string>
+    <string name="link_system_message_info">Message of the system: %1$s</string>
     <string name="link_access_code">The printer rejects the access code.</string>
     <string name="link_access_code_info">The current code is shown on the printer\'s screen.</string>
     <string name="link_certificate_unknown">The certificate of the device is unknown.</string>

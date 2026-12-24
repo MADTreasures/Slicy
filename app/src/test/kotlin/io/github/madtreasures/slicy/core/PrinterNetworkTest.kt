@@ -83,7 +83,7 @@ class PrinterNetworkTest {
     private val app: Application get() = ApplicationProvider.getApplicationContext()
     private val manager: ConnectivityManager get() = app.getSystemService(ConnectivityManager::class.java)
     private val closeables = ArrayList<Closeable>()
-    private val hookBefore = LanSockets.beforeConnect
+    private val hookBefore = LanSockets.chooseNetwork
     private val printer: InetAddress = InetAddress.getByName("192.168.77.1")
 
     @Before
@@ -94,7 +94,7 @@ class PrinterNetworkTest {
     @After
     fun tearDown() {
         for (closeable in closeables.reversed()) runCatching { closeable.close() }
-        LanSockets.beforeConnect = hookBefore
+        LanSockets.chooseNetwork = hookBefore
         LanGuard.allowLoopback = false
     }
 

@@ -7,7 +7,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
@@ -66,9 +65,8 @@ class FtpsClient(
 
     /** Connects and logs in. Throws [FtpException] with code 530 if the access code is wrong. */
     fun connect(user: String, password: String) {
-        val socket = LanSockets.create(address)
+        val socket = LanSockets.connect(address, port, connectTimeoutMs)
         try {
-            socket.connect(InetSocketAddress(address, port), connectTimeoutMs)
             socket.soTimeout = replyTimeoutMs
             socket.tcpNoDelay = true
             val tls = newEngineSocket(socket)
@@ -479,10 +477,9 @@ class FtpsClient(
 
     private fun openDataConnection(commandLine: String): TlsEngineSocket {
         val dataPort = passivePort()
-        val socket = LanSockets.create(address)
+        // Always connect to the printer's own address, whatever address the reply contains.
+        val socket = LanSockets.connect(address, dataPort, connectTimeoutMs)
         try {
-            // Always connect to the printer's own address, whatever address the reply contains.
-            socket.connect(InetSocketAddress(address, dataPort), connectTimeoutMs)
             socket.soTimeout = replyTimeoutMs
             var reply = command(commandLine)
             if (reply.code in 200..299) reply = readReply() // some servers send an extra 2xx first

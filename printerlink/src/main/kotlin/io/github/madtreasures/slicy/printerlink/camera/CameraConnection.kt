@@ -9,8 +9,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.X509ExtendedTrustManager
 
 /** The byte streams of a camera connection. */
@@ -27,21 +27,21 @@ internal interface CameraChannel {
  * socket is closed, which ends a blocked connect, handshake, read or write with an exception.
  */
 internal class Abort {
-    @Volatile
-    private var socket: Socket? = null
+    // A connection can be tried with two sockets at once (see LanSockets.connect).
+    private val sockets = CopyOnWriteArrayList<Socket>()
 
     @Volatile
     var requested = false
         private set
 
     fun attach(socket: Socket) {
-        this.socket = socket
+        sockets.add(socket)
         if (requested) closeQuietly(socket)
     }
 
     fun abort() {
         requested = true
-        socket?.let { closeQuietly(it) }
+        for (socket in sockets) closeQuietly(socket)
     }
 
     private fun closeQuietly(socket: Socket) {
@@ -85,12 +85,9 @@ internal class CameraConnection private constructor(private val socket: Socket, 
          */
         fun open(address: InetAddress, port: Int, trust: X509ExtendedTrustManager, connectTimeoutMs: Int, handshakeTimeoutMs: Int, abort: Abort): CameraConnection {
             require(LanGuard.isLocal(address)) { "Not an address in the local network" }
-            val socket = LanSockets.create(address)
-            abort.attach(socket)
-            try {
-                socket.connect(InetSocketAddress(address, port), connectTimeoutMs)
+            val socket = try {
+                LanSockets.connect(address, port, connectTimeoutMs, abort::attach)
             } catch (e: Exception) {
-                closeQuietly(socket)
                 throw CameraConnectException(CameraConnectException.Stage.CONNECT, e)
             }
             try {

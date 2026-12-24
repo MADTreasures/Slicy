@@ -222,7 +222,8 @@
     <string name="link_connecting">Verbindung wird aufgebaut …</string>
     <string name="link_online">Verbunden</string>
     <string name="link_unreachable">Der Drucker antwortet unter %1$s nicht.</string>
-    <string name="link_unreachable_info">Ist er eingeschaltet und im selben WLAN wie dieses Smartphone?</string>
+    <string name="link_unreachable_info">Ist er eingeschaltet und im selben WLAN wie dieses Smartphone? Hat er dort eine neue Adresse bekommen, etwa im Hotspot eines Smartphones, sucht Slicy ihn von selbst und merkt sich die neue Adresse.</string>
+    <string name="link_system_message_info">Meldung des Systems: %1$s</string>
     <string name="link_access_code">Der Drucker lehnt den Zugangscode ab.</string>
     <string name="link_access_code_info">Den aktuellen Code zeigt das Display des Druckers.</string>
     <string name="link_certificate_unknown">Das Zertifikat des Geräts ist unbekannt.</string>

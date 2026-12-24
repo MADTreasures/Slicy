@@ -19,18 +19,26 @@ import java.net.Socket
  * Where the phone's own choice works, nothing changes: a socket is only bound if the printer's
  * address lies in the subnet of a Wi-Fi or cable network of the phone and that network is not
  * the default one. While a VPN is the default network, the choice stays with the phone and the
- * VPN, as it was.
+ * VPN, as it was. A network that the phone itself provides, such as its own hotspot, is never
+ * bound to either: the phone reaches the devices in it without that.
+ *
+ * A bound socket is an addition, not a replacement: [io.github.madtreasures.slicy.printerlink.LanSockets]
+ * also tries the phone's own choice if the connection does not come about through the network
+ * chosen here.
  */
 internal class PrinterNetwork(context: Context) {
     private val connectivity: ConnectivityManager? = context.getSystemService(ConnectivityManager::class.java)
 
     /**
-     * For [io.github.madtreasures.slicy.printerlink.LanSockets.beforeConnect]: binds [socket],
-     * which is not connected yet, to the network that [route] names, if it names one. Whatever
-     * this throws (the phone may refuse to bind) makes the connection come about as without it.
+     * For [io.github.madtreasures.slicy.printerlink.LanSockets.chooseNetwork]: binds [socket],
+     * which is not connected yet, to the network that [route] names, and returns whether it
+     * names one. Whatever this throws (the phone may refuse to bind) makes the connection come
+     * about as without it.
      */
-    fun bind(socket: Socket, address: InetAddress) {
-        route(address)?.bindSocket(socket)
+    fun bind(socket: Socket, address: InetAddress): Boolean {
+        val network = route(address) ?: return false
+        network.bindSocket(socket)
+        return true
     }
 
     /**
@@ -54,10 +62,14 @@ internal class PrinterNetwork(context: Context) {
     }
 
     /** True if [network] is a Wi-Fi or cable network of the phone with [address] in its subnet. */
+    @Suppress("WrongConstant") // LOCAL_NETWORK has a name only from Android 16 on
     private fun holds(manager: ConnectivityManager, network: Network, address: InetAddress): Boolean {
         val capabilities = manager.getNetworkCapabilities(network) ?: return false
         // A VPN also names the network it runs over as a transport.
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
+        // The phone's own hotspot can be listed as a network too. Its devices are reached by
+        // the phone's own routing; a socket bound to it would gain nothing.
+        if (capabilities.hasCapability(LOCAL_NETWORK)) return false
         if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
             !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         ) {
@@ -68,6 +80,9 @@ internal class PrinterNetwork(context: Context) {
     }
 
     companion object {
+        /** NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK, which older versions of Android do not name. */
+        private const val LOCAL_NETWORK = 36
+
         /** True if [address] lies in the IPv4 subnet that [own] has with the first [prefixLength] bits. */
         internal fun inSubnet(own: InetAddress, prefixLength: Int, address: InetAddress): Boolean {
             if (own !is Inet4Address || address !is Inet4Address || prefixLength !in 1..32) return false

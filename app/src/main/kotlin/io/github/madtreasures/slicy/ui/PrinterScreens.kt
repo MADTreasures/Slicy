@@ -113,7 +113,12 @@ fun LocalNetworkPermission(printers: PrinterRepository, prefs: Prefs, wanted: Bo
 
 /** What is wrong with the connection: one line, and what is behind it. */
 fun linkProblemText(resources: Resources, problem: LinkProblem, detail: String, ip: String): Issue = when (problem) {
-    LinkProblem.UNREACHABLE -> Issue(resources.getString(R.string.link_unreachable, ip), resources.getString(R.string.link_unreachable_info))
+    // what the system said about the failure is for those who want to know
+    LinkProblem.UNREACHABLE -> Issue(
+        resources.getString(R.string.link_unreachable, ip),
+        resources.getString(R.string.link_unreachable_info) +
+            if (detail.isBlank()) "" else "\n\n" + resources.getString(R.string.link_system_message_info, detail.trim()),
+    )
     LinkProblem.ACCESS_CODE -> Issue(resources.getString(R.string.link_access_code), resources.getString(R.string.link_access_code_info))
     LinkProblem.CERTIFICATE_UNKNOWN ->
         Issue(resources.getString(R.string.link_certificate_unknown), resources.getString(R.string.link_certificate_unknown_info))

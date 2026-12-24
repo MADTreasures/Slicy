@@ -3,8 +3,6 @@ package io.github.madtreasures.slicy.printerlink
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -356,9 +354,7 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
             is MqttConnectException ->
                 if (e.badCredentials) LinkException(LinkProblem.ACCESS_CODE, "") else LinkException(LinkProblem.OTHER, e.message.orEmpty())
             is LanGuard.NotLocalException -> LinkException(LinkProblem.NOT_LOCAL, e.message.orEmpty())
-            is ConnectException, is NoRouteToHostException, is SocketTimeoutException ->
-                LinkException(LinkProblem.UNREACHABLE, e.message.orEmpty())
-            is IOException -> LinkException(LinkProblem.UNREACHABLE, e.message ?: e.javaClass.simpleName)
+            is IOException -> LinkException(LinkProblem.UNREACHABLE, LanSockets.describe(e))
             else -> LinkException(LinkProblem.OTHER, e.message ?: e.javaClass.simpleName)
         }
     }
@@ -985,6 +981,37 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         }
 
         /**
+         * Whether the printer of [endpoint] answers at the address of [endpoint]: connects once and
+         * checks the certificate exactly as a login does, without logging in, so the access code
+         * is not sent. Used to find a printer again that has got another address.
+         *
+         * @return false if nothing answers there, or something that cannot show the certificate
+         *         this printer is known by
+         */
+        fun isPrinterAt(endpoint: PrinterEndpoint, connectTimeoutMs: Int = 3_000, handshakeTimeoutMs: Int = 5_000): Boolean {
+            val plain = try {
+                LanSockets.connect(LanGuard.resolve(endpoint.ip), endpoint.mqttPort, connectTimeoutMs)
+            } catch (e: Exception) {
+                return false
+            }
+            try {
+                plain.soTimeout = handshakeTimeoutMs
+                val trust = PrinterTrustManager(endpoint.serial, endpoint.pinnedCertificate)
+                val tls = PrinterTls.context(trust).socketFactory.createSocket(plain, endpoint.ip, endpoint.mqttPort, true)
+                    as javax.net.ssl.SSLSocket
+                tls.enabledProtocols = PrinterTls.protocols
+                tls.useClientMode = true
+                tls.startHandshake()
+                runCatching { tls.close() }
+                return true
+            } catch (e: Exception) {
+                return false
+            } finally {
+                runCatching { plain.close() }
+            }
+        }
+
+        /**
          * Connects once to read the printer's certificate, without logging in. Used when a printer
          * is added by its IP address: the serial number is the certificate's common name.
          *
@@ -994,9 +1021,8 @@ class PrinterSession(val endpoint: PrinterEndpoint) : Closeable {
         fun probeCertificate(ip: String, timeoutMs: Int = 8_000, port: Int = 8883): Pair<CertificateInfo, Boolean> {
             val address = LanGuard.resolve(ip)
             val trust = PrinterTrustManager(serial = null, pinnedSha256 = null)
-            val plain = LanSockets.create(address)
+            val plain = LanSockets.connect(address, port, timeoutMs)
             try {
-                plain.connect(java.net.InetSocketAddress(address, port), timeoutMs)
                 plain.soTimeout = timeoutMs
                 val tls = PrinterTls.context(trust).socketFactory.createSocket(plain, address.hostAddress, port, true)
                     as javax.net.ssl.SSLSocket
